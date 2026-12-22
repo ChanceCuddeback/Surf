@@ -37,3 +37,7 @@ embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] 
 
 [package.metadata.docs.rs]
 features = ["std"]
+
+# The filter tests simulate thousands of runs.
+[profile.test]
+opt-level = 1

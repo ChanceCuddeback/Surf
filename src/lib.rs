@@ -11,6 +11,8 @@ extern crate std;
 pub mod align;
 pub mod clock;
 mod interpolate;
+#[cfg(feature = "nalgebra")]
+pub mod kalman;
 mod launch;
 mod merge;
 pub mod ops;
@@ -23,7 +25,7 @@ pub mod wave;
 
 pub use embassy_futures::select::Either;
 pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
-pub use merge::Merge;
+pub use merge::{InOrder, Merge};
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
