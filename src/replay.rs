@@ -1,0 +1,77 @@
+//! Run a pipeline on a host with recorded data in place of hardware.
+//!
+//! Swap the sensor for a [`Replay`] and the final sink for a [`Collect`], then
+//! drive everything with [`run_until_stalled`] (needs the `std` feature).
+
+use embassy_futures::yield_now;
+
+use crate::{Sink, Source};
+
+/// A source that plays back an iterator, then waits forever.
+///
+/// It yields to the other riders before each item, so a recording does not
+/// overrun a wave just because it is always ready.
+#[derive(Clone, Debug)]
+pub struct Replay<I>(I);
+
+impl<I: Iterator> Replay<I> {
+    /// Plays back `items` in order.
+    pub fn new(items: impl IntoIterator<IntoIter = I>) -> Self {
+        Self(items.into_iter())
+    }
+}
+
+impl<I: Iterator> Source for Replay<I> {
+    type Item = I::Item;
+
+    async fn next(&mut self) -> I::Item {
+        yield_now().await;
+        match self.0.next() {
+            Some(item) => item,
+            None => core::future::pending().await,
+        }
+    }
+}
+
+/// A sink that appends to any collection, such as a `Vec`.
+#[derive(Debug)]
+pub struct Collect<'a, C>(pub &'a mut C);
+
+impl<T, C: Extend<T>> Sink<T> for Collect<'_, C> {
+    async fn put(&mut self, item: T) {
+        self.0.extend(core::iter::once(item));
+    }
+}
+
+/// Polls `future` until it finishes or has nothing left to do.
+///
+/// Riders never finish, so for a pipeline fed by [`Replay`] this returns
+/// `Pending` once all the data has flowed through. Call it again after advancing
+/// a mock clock to continue. It never returns if a source is endless.
+#[cfg(feature = "std")]
+pub fn run_until_stalled<F: Future>(
+    mut future: core::pin::Pin<&mut F>,
+) -> core::task::Poll<F::Output> {
+    use core::{
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Poll, Waker},
+    };
+    use std::{sync::Arc, task::Wake};
+
+    struct Flag(AtomicBool);
+
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let flag = Arc::new(Flag(AtomicBool::new(true)));
+    let waker = Waker::from(flag.clone());
+    while flag.0.swap(false, Ordering::SeqCst) {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return Poll::Ready(out);
+        }
+    }
+    Poll::Pending
+}

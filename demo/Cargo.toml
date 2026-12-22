@@ -1,0 +1,15 @@
+# Standalone, because it needs a real clock and the library's tests use a mock one.
+[workspace]
+
+[package]
+name = "crabsurf-demo"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+crabsurf = { path = ".." }
+critical-section = { version = "1", features = ["std"] }
+embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
+embassy-sync = "0.8"
+embassy-time = { version = "0.5", features = ["std"] }
