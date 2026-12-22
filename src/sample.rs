@@ -1,6 +1,8 @@
 use embassy_time::{Duration, Instant};
 use num_traits::float::FloatCore;
 
+use crate::{Fraction, Interpolate};
+
 /// A value and the moment it was acquired.
 ///
 /// The timestamp travels with the value, so time spent waiting in a wave never
@@ -27,6 +29,27 @@ impl<T> Sample<T> {
             at: self.at,
             value: f(self.value),
         }
+    }
+}
+
+impl<T: Interpolate> Sample<T> {
+    /// The value at `at`, or `None` if `at` is not between the two samples.
+    pub(crate) fn between(before: &Self, after: &Self, at: Instant) -> Option<T> {
+        // Return measurements untouched when `at` lands on one.
+        if at == after.at {
+            return Some(after.value.clone());
+        }
+        if at == before.at {
+            return Some(before.value.clone());
+        }
+        let part = at.checked_duration_since(before.at)?;
+        let whole = after.at.checked_duration_since(before.at)?;
+        if part > whole {
+            return None;
+        }
+        before
+            .value
+            .interpolate(&after.value, Fraction::new(part, whole))
     }
 }
 

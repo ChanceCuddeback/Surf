@@ -6,7 +6,10 @@ use crate::{Ride, Sample, sample::seconds};
 /// A first-order low-pass filter with time constant `tau`.
 ///
 /// The smoothing factor comes from the real gap between samples, so jitter and
-/// dropouts do not change the filter's behaviour. The first sample passes through.
+/// dropouts do not change the filter's behavior. The first sample passes through.
+///
+/// Like any causal filter it lags: slow signals come out about `tau` late. Follow
+/// it with [`Latency`]`::new(tau)` if the timestamp has to be right.
 #[derive(Clone, Copy, Debug)]
 pub struct LowPass<T> {
     tau: Duration,
@@ -40,6 +43,34 @@ impl<T: FloatCore> Ride<Sample<T>> for LowPass<T> {
         };
         self.last = Some(out);
         Some(out)
+    }
+}
+
+/// Corrects timestamps for a known, constant delay.
+///
+/// A reading describes the world as it was some time before you received it: the
+/// sensor integrates, converts and filters first. Datasheets call this group
+/// delay, latency or response delay. For an averaging sensor it is half the
+/// integration time. Put this in the acquisition rider, where the hardware is known.
+///
+/// An uncorrected delay `d` causes an error of `d` times the signal's rate of
+/// change, which no later processing can see.
+#[derive(Clone, Copy, Debug)]
+pub struct Latency(Duration);
+
+impl Latency {
+    /// Moves timestamps `delay` into the past.
+    pub const fn new(delay: Duration) -> Self {
+        Self(delay)
+    }
+}
+
+impl<T> Ride<Sample<T>> for Latency {
+    type Out = Sample<T>;
+
+    /// Emits nothing for values measured before the clock started.
+    fn ride(&mut self, input: Sample<T>) -> Option<Sample<T>> {
+        Some(Sample::new(input.at.checked_sub(self.0)?, input.value))
     }
 }
 

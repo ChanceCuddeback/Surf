@@ -1,8 +1,7 @@
 use embassy_time::{Duration, Instant};
 use heapless::Deque;
-use num_traits::float::FloatCore;
 
-use crate::{Sample, sample::seconds};
+use crate::{Interpolate, Sample};
 
 /// The trail a rider leaves behind: its last `N` samples, oldest first.
 ///
@@ -83,22 +82,16 @@ impl<T, const N: usize> Wake<T, N> {
     }
 }
 
-impl<T: FloatCore, const N: usize> Wake<T, N> {
-    /// The value at `at`, linearly interpolated between its neighbours.
+impl<T: Interpolate, const N: usize> Wake<T, N> {
+    /// The value at `at`, interpolated between its neighbors.
     ///
-    /// Returns `None` outside the held range, because that would be a guess.
-    /// This is the building block for lining up sensors with different rates.
+    /// Returns `None` outside the held range, because that would be a guess. To put
+    /// several live sensors on one timeline, use [`Align`](crate::align::Align).
     pub fn value_at(&self, at: Instant) -> Option<T> {
         let mut before: Option<&Sample<T>> = None;
         for after in self.iter() {
-            if after.at == at {
-                return Some(after.value);
-            }
-            if after.at > at {
-                let before = before?;
-                let whole = seconds::<T>(after.at.checked_duration_since(before.at)?)?;
-                let part = seconds::<T>(at.checked_duration_since(before.at)?)?;
-                return Some(before.value + (after.value - before.value) * (part / whole));
+            if after.at >= at {
+                return Sample::between(before.unwrap_or(after), after, at);
             }
             before = Some(after);
         }

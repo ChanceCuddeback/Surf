@@ -8,6 +8,8 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod align;
+mod interpolate;
 mod launch;
 mod merge;
 pub mod ops;
@@ -19,7 +21,10 @@ mod wake;
 pub mod wave;
 
 pub use embassy_futures::select::Either;
+pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
 pub use merge::Merge;
+#[cfg(feature = "nalgebra")]
+pub use nalgebra;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::Sample;
 pub use wake::Wake;
