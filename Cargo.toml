@@ -3,6 +3,7 @@ name = "crabsurf"
 version = "0.1.0"
 edition = "2024"
 description = "Ride your data waves: event-driven, no_std time series pipelines on top of Embassy"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/ChanceCuddeback/Surf"
 readme = "README.md"
 keywords = ["embedded", "embassy", "timeseries", "sensor", "async"]

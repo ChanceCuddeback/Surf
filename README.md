@@ -108,3 +108,13 @@ crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
 cargo test --features std
 cd demo && cargo run
 ```
+
+## License
+
+Use it freely, including in commercial and closed-source products, under either
+the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your
+option.
+
+Unless you state otherwise, any contribution you intentionally submit for
+inclusion in this work, as defined in the Apache-2.0 license, is dual licensed as
+above, without additional terms.
