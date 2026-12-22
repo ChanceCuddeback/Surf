@@ -3,6 +3,38 @@ use num_traits::float::FloatCore;
 
 use crate::{Fraction, Interpolate};
 
+/// How far a timestamp may be off, in either direction.
+///
+/// It is a limit and not an average. Zero means that nothing was stated, or that the
+/// error is below the clock's resolution. Stored in 32 bits so that a `Sample<f32>` stays
+/// at 16 bytes. Longer errors saturate, at over an hour with a 1 MHz clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct TimeError(u32);
+
+impl TimeError {
+    /// No error worth mentioning.
+    pub const NONE: Self = Self(0);
+
+    /// The largest error, as a duration.
+    pub const fn as_duration(self) -> Duration {
+        Duration::from_ticks(self.0 as u64)
+    }
+
+    /// The error `part` of the way from this one to `other`. Rounds up.
+    pub(crate) fn blend<T: FloatCore>(self, other: Self, part: T) -> Self {
+        let ticks = |e: Self| T::from(e.0).unwrap_or_else(T::max_value);
+        let mixed = ticks(self) + (ticks(other) - ticks(self)) * part;
+        Self(FloatCore::ceil(mixed).to_u32().unwrap_or(u32::MAX))
+    }
+}
+
+impl From<Duration> for TimeError {
+    fn from(error: Duration) -> Self {
+        Self(u32::try_from(error.as_ticks()).unwrap_or(u32::MAX))
+    }
+}
+
 /// A value and the moment it was acquired.
 ///
 /// The timestamp travels with the value, so time spent waiting in a wave never
@@ -13,20 +45,33 @@ use crate::{Fraction, Interpolate};
 pub struct Sample<T> {
     /// When the value was acquired.
     pub at: Instant,
+    /// How far off `at` may be.
+    pub timing: TimeError,
     /// The value itself.
     pub value: T,
 }
 
 impl<T> Sample<T> {
-    /// Pairs a value with its acquisition time.
+    /// Pairs a value with its acquisition time, which is taken to be exact.
     pub const fn new(at: Instant, value: T) -> Self {
-        Self { at, value }
+        Self {
+            at,
+            timing: TimeError::NONE,
+            value,
+        }
+    }
+
+    /// States how far off the timestamp may be.
+    pub fn give_or_take(mut self, error: impl Into<TimeError>) -> Self {
+        self.timing = error.into();
+        self
     }
 
     /// Transforms the value and keeps the timestamp.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Sample<U> {
         Sample {
             at: self.at,
+            timing: self.timing,
             value: f(self.value),
         }
     }

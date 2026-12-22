@@ -5,7 +5,7 @@ use std::{pin::pin, task::Poll};
 
 use embassy_futures::join::join;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
-use embassy_time::{Duration, Instant, MockDriver};
+use embassy_time::{Duration, Instant, MockDriver, Timer};
 use surf::{
     Either, InOrder, Pass, Rider, Sample, Sink, Source,
     replay::{Collect, run_until_stalled},
@@ -14,6 +14,17 @@ use surf::{
 };
 
 struct Counter(u32);
+
+/// Takes 4 ms to convert a value.
+struct Slow;
+
+impl Sensor for Slow {
+    type Value = ();
+
+    async fn read(&mut self) {
+        Timer::after_millis(4).await;
+    }
+}
 
 impl Sensor for Counter {
     type Value = u32;
@@ -65,10 +76,12 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
         Poll::Ready(Sample {
             at,
             value: Either::First(n),
+            ..
         }) => Some(("a", at.as_millis(), n)),
         Poll::Ready(Sample {
             at,
             value: Either::Second(n),
+            ..
         }) => Some(("b", at.as_millis(), n)),
         Poll::Pending => None,
     };
@@ -87,4 +100,18 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
     send(&b, 70, 3);
     send(&a, 75, 4);
     assert_eq!(poll(), Some(("b", 70, 3)));
+
+    // A slow reading happened somewhere in its 4 ms, so it is stamped in the middle.
+    let start = Instant::now();
+    let mut slow = Sampler::every(ms(10), Slow);
+    let mut next = pin!(slow.next());
+    for wait in [0, 10, 4] {
+        clock.advance(ms(wait));
+        match run_until_stalled(next.as_mut()) {
+            Poll::Pending => assert!(wait != 4),
+            Poll::Ready(sample) => {
+                assert_eq!(sample, Sample::new(start + ms(12), ()).give_or_take(ms(2)));
+            }
+        }
+    }
 }

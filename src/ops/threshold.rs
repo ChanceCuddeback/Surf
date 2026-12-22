@@ -1,4 +1,6 @@
-use crate::{Ride, Sample};
+use num_traits::float::FloatCore;
+
+use crate::{Ride, Sample, Uncertain};
 
 /// Which way a signal crossed a [`Threshold`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,21 +33,70 @@ impl<T> Threshold<T> {
             state: None,
         }
     }
+
+    /// Reacts only when an [`Uncertain`] value is past the limit almost certainly.
+    ///
+    /// `sigmas` sets how certain. The value has to be past the limit by that many of its
+    /// own standard deviations:
+    ///
+    /// | `sigmas` | Certainty |
+    /// |---|---|
+    /// | 1.28 | 90% |
+    /// | 2.33 | 99% |
+    /// | 3.09 | 99.9% |
+    ///
+    /// Each is the chance that the true value is past the limit, for a value sitting
+    /// exactly on the edge. It applies to one value at a time. Over many values that sit
+    /// close to the edge, one of them will be wrong sooner or later.
+    pub const fn when_sure(self, sigmas: T) -> SureThreshold<T> {
+        SureThreshold {
+            threshold: self,
+            sigmas,
+        }
+    }
 }
 
-impl<T: PartialOrd> Ride<Sample<T>> for Threshold<T> {
-    type Out = Sample<Crossing>;
-
-    fn ride(&mut self, input: Sample<T>) -> Option<Sample<Crossing>> {
-        let now = if input.value >= self.high {
+impl<T: PartialOrd> Threshold<T> {
+    /// Handles a value that lies between `least` and `most`.
+    fn cross<V>(&mut self, input: Sample<V>, least: &T, most: &T) -> Option<Sample<Crossing>> {
+        let now = if *least >= self.high {
             Crossing::Rising
-        } else if input.value <= self.low {
+        } else if *most <= self.low {
             Crossing::Falling
         } else {
             return None;
         };
         let changed = self.state != Some(now);
         self.state = Some(now);
-        changed.then_some(Sample::new(input.at, now))
+        changed.then_some(input.map(|_| now))
+    }
+}
+
+impl<T: PartialOrd + Copy> Ride<Sample<T>> for Threshold<T> {
+    type Out = Sample<Crossing>;
+
+    fn ride(&mut self, input: Sample<T>) -> Option<Sample<Crossing>> {
+        self.cross(input, &input.value, &input.value)
+    }
+}
+
+/// A [`Threshold`] that waits until it is sure. See [`Threshold::when_sure`].
+///
+/// While it is not sure it says nothing and the last event stands. If doing nothing is
+/// not safe, watch for silence with a [`Watchdog`](crate::time::Watchdog).
+#[derive(Clone, Copy, Debug)]
+pub struct SureThreshold<T> {
+    threshold: Threshold<T>,
+    sigmas: T,
+}
+
+impl<T: FloatCore> Ride<Sample<Uncertain<T>>> for SureThreshold<T> {
+    type Out = Sample<Crossing>;
+
+    fn ride(&mut self, input: Sample<Uncertain<T>>) -> Option<Sample<Crossing>> {
+        let Uncertain { value, sigma } = input.value;
+        let margin = sigma * self.sigmas;
+        self.threshold
+            .cross(input, &(value - margin), &(value + margin))
     }
 }

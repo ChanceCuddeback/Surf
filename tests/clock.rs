@@ -254,7 +254,10 @@ fn the_readme_sensor_settles_within_its_limit() {
                     received,
                     value,
                 }) {
-                    assert!((s.at.as_micros() as f64 - s.value).abs() <= 2_000.0);
+                    let promised = s.timing.as_duration();
+                    assert!(promised <= ms(2) && promised > us(0));
+                    let error = (s.at.as_micros() as f64 - s.value).abs();
+                    assert!(error <= promised.as_micros() as f64);
                     out += 1;
                 }
             }

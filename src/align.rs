@@ -63,7 +63,7 @@ use core::{
 
 use embassy_time::{Duration, Instant};
 
-use crate::{Fraction, Interpolate, Linear, Sample, Source};
+use crate::{Fraction, Interpolate, Linear, Sample, Source, TimeError};
 
 /// One output time, and the period around it.
 ///
@@ -102,9 +102,10 @@ pub trait Track {
     /// Waits for more data. Called only while [`Status::Waiting`]. Cancel safe.
     async fn pull(&mut self, cell: &Cell);
 
-    /// The value for `cell`. Called only when [`Status::Ready`]. `None` means the
-    /// samples do not determine one, and the row is skipped.
-    fn value(&self, cell: &Cell) -> Option<Self::Value>;
+    /// The value for `cell`, and the largest timing error of the samples behind it. Called
+    /// only when [`Status::Ready`]. `None` means the samples do not determine a value,
+    /// and the row is skipped.
+    fn value(&self, cell: &Cell) -> Option<(Self::Value, TimeError)>;
 }
 
 /// The two samples around the time of interest. This is all the history needed,
@@ -182,9 +183,12 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
         self.0.shift(sample);
     }
 
-    fn value(&self, cell: &Cell) -> Option<T> {
+    fn value(&self, cell: &Cell) -> Option<(T, TimeError)> {
         let after = self.0.after.as_ref()?;
-        Sample::between(self.0.before.as_ref().unwrap_or(after), after, cell.at)
+        let before = self.0.before.as_ref().filter(|_| after.at > cell.at);
+        let before = before.unwrap_or(after);
+        let value = Sample::between(before, after, cell.at)?;
+        Some((value, before.timing.max(after.timing)))
     }
 }
 
@@ -211,8 +215,16 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
 /// ```
 pub struct Averaged<S, T> {
     bracket: Bracket<S, T>,
-    /// The mean so far, how much time it covers, and which cell it belongs to.
-    partial: Option<(T, Duration, Instant)>,
+    /// What has been averaged so far, and the cell it belongs to.
+    partial: Option<(Partial<T>, Instant)>,
+}
+
+/// The mean over a part of a cell.
+#[derive(Clone)]
+struct Partial<T> {
+    mean: T,
+    time: Duration,
+    timing: TimeError,
 }
 
 impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
@@ -226,13 +238,10 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
         }
     }
 
-    /// The mean and coverage of `cell` up to the newest sample.
-    fn covered(&self, cell: &Cell) -> Option<(T, Duration)> {
-        let earlier = self
-            .partial
-            .as_ref()
-            .filter(|(_, _, at)| *at == cell.at)
-            .map(|(mean, time, _)| (mean.clone(), *time));
+    /// The mean of `cell` up to the newest sample.
+    fn covered(&self, cell: &Cell) -> Option<Partial<T>> {
+        let earlier = self.partial.as_ref().filter(|(_, at)| *at == cell.at);
+        let earlier = earlier.map(|(partial, _)| partial.clone());
 
         let Some((before, after)) = self.bracket.segment() else {
             return earlier;
@@ -246,15 +255,19 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
         let half = Fraction::new(Duration::from_ticks(1), Duration::from_ticks(2));
         let mean = Sample::between(before, after, from)?
             .interpolate(&Sample::between(before, after, to)?, half)?;
+        let timing = before.timing.max(after.timing);
 
-        match earlier {
-            None => Some((mean, time)),
-            Some((so_far, covered)) => {
-                let total = covered + time;
-                let mean = so_far.interpolate(&mean, Fraction::new(time, total))?;
-                Some((mean, total))
-            }
-        }
+        let Some(earlier) = earlier else {
+            return Some(Partial { mean, time, timing });
+        };
+        let total = earlier.time + time;
+        Some(Partial {
+            mean: earlier
+                .mean
+                .interpolate(&mean, Fraction::new(time, total))?,
+            time: total,
+            timing: timing.max(earlier.timing),
+        })
     }
 }
 
@@ -283,13 +296,13 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Track for Averaged<S, T> {
     async fn pull(&mut self, cell: &Cell) {
         let sample = self.bracket.newer().await;
         // Bank the segment that is about to be forgotten.
-        self.partial = self.covered(cell).map(|(mean, time)| (mean, time, cell.at));
+        self.partial = self.covered(cell).map(|partial| (partial, cell.at));
         self.bracket.shift(sample);
     }
 
-    fn value(&self, cell: &Cell) -> Option<T> {
-        let (mean, time) = self.covered(cell)?;
-        (time == cell.end - cell.start).then_some(mean)
+    fn value(&self, cell: &Cell) -> Option<(T, TimeError)> {
+        let all = self.covered(cell)?;
+        (all.time == cell.end - cell.start).then_some((all.mean, all.timing))
     }
 }
 
@@ -324,8 +337,14 @@ macro_rules! tuple {
                 .await
             }
 
-            fn value(&self, cell: &Cell) -> Option<Self::Value> {
-                Some(($(self.$i.value(cell)?,)+))
+            fn value(&self, cell: &Cell) -> Option<(Self::Value, TimeError)> {
+                let mut worst = TimeError::NONE;
+                let row = ($({
+                    let (value, timing) = self.$i.value(cell)?;
+                    worst = worst.max(timing);
+                    value
+                },)+);
+                Some((row, worst))
             }
         }
     };
@@ -355,6 +374,9 @@ impl Status {
 /// Rows fall on whole multiples of the period since the clock started, so separate
 /// aligners with the same period agree on their timestamps. See the
 /// [module docs](self) for what the numbers mean.
+///
+/// A row's [`timing`](Sample::timing) is that of its least certain sample. The values were
+/// taken at the row's time, give or take that much.
 ///
 /// Cancel safe, so it can go inside [`Merge`](crate::Merge) or a
 /// [`Watchdog`](crate::time::Watchdog). Use a watchdog if a dead sensor matters:
@@ -403,8 +425,8 @@ impl<T: Track> Source for Align<T> {
                 Status::Waiting => self.tracks.pull(&cell).await,
                 Status::Ready => {
                     self.index += 1;
-                    if let Some(value) = self.tracks.value(&cell) {
-                        return Sample::new(cell.at, value);
+                    if let Some((value, timing)) = self.tracks.value(&cell) {
+                        return Sample::new(cell.at, value).give_or_take(timing);
                     }
                 }
                 // Jump over the gap in one go, however long it was.

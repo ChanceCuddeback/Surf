@@ -1,7 +1,7 @@
 use embassy_time::{Duration, Instant};
 use heapless::Deque;
 
-use crate::{Interpolate, Sample};
+use crate::{Interpolate, Sample, TimeError};
 
 /// The trail a rider leaves behind: its last `N` samples, oldest first.
 ///
@@ -59,6 +59,11 @@ impl<T, const N: usize> Wake<T, N> {
             (Some(a), Some(b)) => b.at.saturating_duration_since(a.at),
             _ => Duration::from_ticks(0),
         }
+    }
+
+    /// The largest timing error among the samples held.
+    pub fn timing(&self) -> TimeError {
+        self.iter().map(|s| s.timing).max().unwrap_or_default()
     }
 
     /// How many samples are held.

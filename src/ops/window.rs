@@ -45,7 +45,8 @@ where
     fn ride(&mut self, input: Sample<T>) -> Option<Sample<Out>> {
         let at = input.at;
         self.wake.push(input);
-        Some(Sample::new(at, (self.f)(&self.wake)?))
+        let out = Sample::new(at, (self.f)(&self.wake)?);
+        Some(out.give_or_take(self.wake.timing()))
     }
 }
 
@@ -109,7 +110,7 @@ impl<T: FloatCore, const N: usize> Ride<Sample<T>> for RollingMean<T, N> {
         } else {
             input.at
         };
-        Some(Sample::new(at, mean(&self.wake)?))
+        Some(Sample::new(at, mean(&self.wake)?).give_or_take(self.wake.timing()))
     }
 }
 
@@ -160,6 +161,6 @@ impl<T: FloatCore, const N: usize> Ride<Sample<T>> for RollingStats<T, N> {
             stats.max = stats.max.max(s.value);
         }
         stats.variance = stats.variance / T::from(N)?;
-        Some(Sample::new(input.at, stats))
+        Some(Sample::new(input.at, stats).give_or_take(self.0.timing()))
     }
 }

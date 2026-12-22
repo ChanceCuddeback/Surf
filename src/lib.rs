@@ -10,6 +10,8 @@ extern crate std;
 
 pub mod align;
 pub mod clock;
+#[cfg(feature = "nalgebra")]
+pub mod health;
 mod interpolate;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
@@ -20,6 +22,7 @@ pub mod replay;
 mod rider;
 mod sample;
 pub mod time;
+mod uncertain;
 mod wake;
 pub mod wave;
 
@@ -29,5 +32,6 @@ pub use merge::{InOrder, Merge};
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
-pub use sample::Sample;
+pub use sample::{Sample, TimeError};
+pub use uncertain::Uncertain;
 pub use wake::Wake;

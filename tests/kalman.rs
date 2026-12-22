@@ -7,10 +7,11 @@ use embassy_time::{Duration, Instant};
 use surf::{
     Either, Ride, Sample,
     kalman::{
-        Estimate, Fused, Kalman, LinearMotion, LinearSensor, Motion, Prediction, ScalarSensor,
-        SensorModel, Step,
+        Correction, Estimate, Fused, Kalman, LinearMotion, LinearSensor, Motion, Offset,
+        Prediction, ScalarSensor, SensorModel, Step,
     },
     nalgebra::{Matrix1, Matrix2, RowVector1, RowVector2, SMatrix, Vector1, Vector2},
+    ops::{Crossing, Threshold},
 };
 
 struct Rng(u64);
@@ -32,6 +33,10 @@ impl Rng {
     fn normal(&mut self) -> f64 {
         (-2.0 * self.uniform().ln()).sqrt() * (TAU * self.uniform()).cos()
     }
+}
+
+const fn ms(t: u64) -> Duration {
+    Duration::from_millis(t)
 }
 
 fn us(t: u64) -> Instant {
@@ -400,13 +405,44 @@ fn single_precision_stays_valid_over_many_steps() {
     assert!(last.mean.amax() < 0.01, "{}", last.mean);
 }
 
+#[test]
+fn single_precision_copes_with_timing_errors() {
+    let sensors = (
+        ScalarSensor::new(RowVector2::new(1.0_f32, 0.0), 1e-3),
+        ScalarSensor::new(RowVector2::new(0.0_f32, 1.0), 1e-3),
+    );
+    let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 1e4);
+    let mut filter = Kalman::new(LinearMotion::constant_velocity(1e-3), sensors, start);
+    let mut rng = Rng::new(4);
+    for i in 0..200_000_u64 {
+        let t = i as f64 * 1e-3;
+        let noise = 1e-3 * rng.normal();
+        // Swings back and forth, with timestamps 5 ms late.
+        let value = if i % 2 == 0 {
+            Either::First((0.01 * (0.1 * (t - 0.005)).sin() + noise) as f32)
+        } else {
+            Either::Second((0.001 * (0.1 * (t - 0.005)).cos() + noise) as f32)
+        };
+        let reading = Sample::new(us(i * 1_000), value).give_or_take(ms(5));
+        let out = filter.ride(reading).unwrap().value;
+        assert!(out.verdict.accepted, "step {i}");
+        assert!(out.estimate.covariance.cholesky().is_some(), "step {i}");
+    }
+}
+
 /// Range and bearing from the origin to a point: nonlinear, and the bearing wraps.
 struct Radar;
 
 impl SensorModel<f64, 2> for Radar {
     type Value = Vector2<f64>;
+    type Shared = Offset<f64, 2>;
 
-    fn update(&self, value: &Vector2<f64>, prediction: Prediction<'_, f64, 2>) -> Fused<f64, 2> {
+    fn update(
+        &self,
+        value: &Vector2<f64>,
+        prediction: Prediction<'_, f64, 2>,
+        shared: &mut Offset<f64, 2>,
+    ) -> Correction<f64, 2> {
         let (x, y) = (prediction.state()[0], prediction.state()[1]);
         let range = x.hypot(y);
         let turn = value[1] - y.atan2(x);
@@ -417,6 +453,7 @@ impl SensorModel<f64, 2> for Radar {
             residual,
             jacobian,
             Matrix2::new(0.05 * 0.05, 0.0, 0.0, 0.01 * 0.01),
+            shared,
         )
     }
 }
@@ -465,6 +502,115 @@ fn custom_nonlinear_models_work_across_the_angle_wrap() {
     assert!(wraps > 30);
     let mean = total / 9_899.0;
     assert!((mean - 2.0).abs() < 0.4, "{mean}");
+}
+
+/// Mean error over many worlds in which the position sensor's timestamps are off by a
+/// fixed amount. The filter is told `stated` and the truth is `actual`, in microseconds.
+fn error_with_offset(stated: u64, actual: impl Fn(&mut Rng) -> f64) -> f64 {
+    let runs = 3_000;
+    let mut total = 0.0;
+    for seed in 1..=runs {
+        let mut cart = Cart::new(seed);
+        // Fast enough for timing to matter: tens of meters per second.
+        cart.truth[1] *= 15.0;
+        let start = Estimate::new(
+            Vector2::zeros(),
+            Matrix2::new(START, 0.0, 0.0, 225.0 * START),
+        );
+        let sensors = (
+            ScalarSensor::new(RowVector2::new(1.0, 0.0), POSITION),
+            ScalarSensor::new(RowVector2::new(0.0, 1.0), SPEED),
+        );
+        let mut filter = Kalman::new(cart.motion, sensors, start);
+        let late = actual(&mut cart.rng) / 1e6;
+        let mut out = None;
+        for _ in 0..150 {
+            let mut reading = cart.reading();
+            if let Either::First(position) = &mut reading.value {
+                // What it saw was the position a little later or earlier.
+                *position += cart.truth[1] * late;
+                reading = reading.give_or_take(Duration::from_micros(stated));
+            }
+            out = filter.ride(reading);
+        }
+        total += error(&out.unwrap().value.estimate, cart.truth);
+    }
+    total / runs as f64
+}
+
+#[test]
+fn a_constant_timing_offset_is_accounted_for() {
+    let anywhere = |rng: &mut Rng| 20_000.0 * (2.0 * rng.uniform() - 1.0);
+    // Stated honestly, the claimed uncertainty is right although 150 readings share an error.
+    let honest = error_with_offset(20_000, anywhere);
+    assert!((honest - 2.0).abs() < 0.2, "{honest}");
+    // Not stated, the filter is badly overconfident.
+    let silent = error_with_offset(0, anywhere);
+    assert!(silent > 5.0, "{silent}");
+    // Stating an error that is not there only makes it cautious.
+    let cautious = error_with_offset(20_000, |_| 0.0);
+    assert!(cautious < 2.0, "{cautious}");
+}
+
+#[test]
+fn a_timing_error_does_not_average_out() {
+    // Moving at a known 10 m/s with timestamps off by up to 30 ms: 0.3 m at most, which has
+    // a standard deviation of 0.3 / sqrt(3). No number of readings gets below that.
+    let start = Estimate::new(Vector2::new(0.0, 10.0), Matrix2::new(100.0, 0.0, 0.0, 0.0));
+    let sensor = ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.5);
+    let mut filter = Kalman::new(LinearMotion::constant_velocity(0.0), sensor, start);
+    let mut sigma = 0.0;
+    for i in 0..100_000_u64 {
+        let reading = Sample::new(us(i * 1_000), i as f64 * 0.01).give_or_take(ms(30));
+        sigma = filter.ride(reading).unwrap().value.estimate.sigma(0);
+    }
+    assert!((sigma - 0.3 / 3_f64.sqrt()).abs() < 1e-3, "{sigma}");
+}
+
+#[test]
+fn confident_decisions_are_as_reliable_as_they_claim() {
+    // Is the cart past 1 m? Ask once per world, right after a few readings.
+    let limit = 1.0;
+    let (mut hasty, mut sure, mut undecided) = ([0, 0], [0, 0], 0);
+    for seed in 1..=20_000 {
+        let mut cart = Cart::new(seed);
+        let mut filter = cart.filter();
+        let mut out = None;
+        for _ in 0..6 {
+            out = filter.ride(cart.reading());
+        }
+        let position = out.unwrap().map(|f| f.estimate.element(0));
+        let truth = if cart.truth[0] > limit {
+            Crossing::Rising
+        } else {
+            Crossing::Falling
+        };
+        // The hardest cases are the ones that count.
+        let hard = (position.value.value - limit).abs() < 4.0 * position.value.sigma;
+        if !hard {
+            continue;
+        }
+        let bare = Threshold::new(limit, limit).ride(position.map(|p| p.value));
+        hasty[usize::from(bare.unwrap().value != truth)] += 1;
+        match Threshold::new(limit, limit).when_sure(2.33).ride(position) {
+            Some(event) => sure[usize::from(event.value != truth)] += 1,
+            None => undecided += 1,
+        }
+    }
+    let rate = |[right, wrong]: [u32; 2]| f64::from(wrong) / f64::from(right + wrong);
+    assert!(rate(hasty) > 0.05, "{hasty:?}");
+    assert!(rate(sure) < 0.01, "{sure:?}");
+    assert!(sure[0] > 1_000 && undecided > 1_000, "{sure:?} {undecided}");
+}
+
+#[test]
+fn a_weighted_sum_uses_the_correlation() {
+    let covariance = Matrix2::new(4.0, 3.9, 3.9, 4.0);
+    let estimate = Estimate::new(Vector2::new(5.0, 3.0), covariance);
+    let difference = estimate.weighted(&RowVector2::new(1.0, -1.0));
+    assert!((difference.value - 2.0_f64).abs() < 1e-12);
+    assert!((difference.sigma - 0.2_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(estimate.element(0).sigma, 2.0);
 }
 
 #[cfg(feature = "std")]
