@@ -121,7 +121,7 @@ let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 100.0);
 launch!(spawner, fuse = Rider::new(
     InOrder::new(BARO.rx().unwrap(), CLIMB.rx().unwrap()),
     Kalman::new(motion, sensors, start).with_gate(4.0),  // ignore glitches
-    STATE.tx(),
+    STATE.tx(Overflow::DropOldest).unwrap(),             // read by several riders
 ));
 ```
 
@@ -129,9 +129,41 @@ launch!(spawner, fuse = Rider::new(
 - Feed it raw readings. Rows from `Align` would count a slow sensor's readings several
   times and make the filter overconfident.
 - Time steps are solved exactly, so noise settings do not depend on sample rates.
+- Timing errors count. If timestamps may be off, the uncertainty reflects it, and it does
+  not shrink away by averaging.
 - Every output reports how surprising the reading was, so you can check that your
   noise figures are right.
 - Implement `Motion` or `SensorModel` yourself for nonlinear physics.
+
+## Deciding when it is safe to decide
+
+Each `Sample` states how far off its timestamp may be. Clock sync and slow reads fill
+that in, and operators pass it on. An `Uncertain` value also knows its own standard
+deviation, so a decision can wait until it is sure:
+
+```rust,ignore
+let height = ride_fn(|s: Sample<Fused<f32, 2>>| Some(s.map(|f| f.estimate.element(0))));
+launch!(spawner, decide = Rider::new(
+    STATE.rx().unwrap(),
+    height.then(Threshold::new(1.0, 2.0).when_sure(2.33)),  // 99%
+    LANDING_GEAR.tx(),
+));
+```
+
+## Noticing a bad sensor
+
+`Health` listens to the same filter output and reports when a sensor starts reading high
+or low, scatters more than it should, or goes suspiciously quiet:
+
+```rust,ignore
+launch!(spawner, watch = Rider::new(
+    STATE.rx().unwrap(),
+    Health::<f32, 2>::new(100, 4.0),  // 2 sensors, judged on every 100 readings of each
+    ALARMS.tx(Overflow::DropOldest),
+));
+```
+
+Two sensors that disagree show that something is wrong, but not which of them it is.
 
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
@@ -154,9 +186,11 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Several inputs** as they arrive through `Merge`, sorted by timestamp through
   `InOrder`, or on one timeline through `Align`.
 - **Clock sync** with a hard error bound through `Synced`.
-- **Sensor fusion** with an honest uncertainty through `Kalman`.
+- **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
+  sensors.
+- **Uncertainty** in time and value that travels with the data.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
-  `Decimate`, `Threshold` with hysteresis, and `Windowed` for your own math over
+  `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
 - **Replay:** run a whole lineup against recorded data on your computer.
 

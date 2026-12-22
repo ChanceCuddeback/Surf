@@ -1,7 +1,7 @@
 use embassy_time::Duration;
 use num_traits::float::FloatCore;
 
-use crate::{Ride, Sample, sample::seconds};
+use crate::{Ride, Sample, Uncertain, sample::seconds};
 
 /// A first-order low-pass filter with time constant `tau`.
 ///
@@ -38,7 +38,9 @@ impl<T: FloatCore> Ride<Sample<T>> for LowPass<T> {
                 } else {
                     T::one()
                 };
-                input.map(|v| last.value + (v - last.value) * alpha)
+                let mut out = input.map(|v| last.value + (v - last.value) * alpha);
+                out.timing = last.timing.blend(input.timing, alpha);
+                out
             }
         };
         self.last = Some(out);
@@ -56,12 +58,25 @@ impl<T: FloatCore> Ride<Sample<T>> for LowPass<T> {
 /// An uncorrected delay `d` causes an error of `d` times the signal's rate of
 /// change, which no later processing can see.
 #[derive(Clone, Copy, Debug)]
-pub struct Latency(Duration);
+pub struct Latency {
+    delay: Duration,
+    spread: Duration,
+}
 
 impl Latency {
     /// Moves timestamps `delay` into the past.
     pub const fn new(delay: Duration) -> Self {
-        Self(delay)
+        Self {
+            delay,
+            spread: Duration::from_ticks(0),
+        }
+    }
+
+    /// States that the delay itself is only known to within `spread`. It is added to each
+    /// sample's timing error.
+    pub const fn give_or_take(mut self, spread: Duration) -> Self {
+        self.spread = spread;
+        self
     }
 }
 
@@ -70,7 +85,9 @@ impl<T> Ride<Sample<T>> for Latency {
 
     /// Emits nothing for values measured before the clock started.
     fn ride(&mut self, input: Sample<T>) -> Option<Sample<T>> {
-        Some(Sample::new(input.at.checked_sub(self.0)?, input.value))
+        let error = input.timing.as_duration() + self.spread;
+        let at = input.at.checked_sub(self.delay)?;
+        Some(Sample::new(at, input.value).give_or_take(error))
     }
 }
 
@@ -101,7 +118,9 @@ impl<T: FloatCore> Ride<Sample<T>> for Rate<T> {
     fn ride(&mut self, input: Sample<T>) -> Option<Sample<T>> {
         let last = self.last.replace(input)?;
         let dt = seconds::<T>(input.at.saturating_duration_since(last.at))?;
-        (dt > T::zero()).then(|| input.map(|v| (v - last.value) / dt))
+        let mut out = input.map(|v| (v - last.value) / dt);
+        out.timing = input.timing.max(last.timing);
+        (dt > T::zero()).then_some(out)
     }
 }
 
@@ -131,5 +150,25 @@ impl<T> Ride<T> for Decimate {
             self.seen = 0;
         }
         keep.then_some(input)
+    }
+}
+
+/// Attaches a sensor's noise to its values, for logic that needs to know it.
+#[derive(Clone, Copy, Debug)]
+pub struct WithSigma<T>(T);
+
+impl<T> WithSigma<T> {
+    /// `sigma` is the standard deviation of the noise, in the unit of the values.
+    pub const fn new(sigma: T) -> Self {
+        Self(sigma)
+    }
+}
+
+impl<T: Copy> Ride<Sample<T>> for WithSigma<T> {
+    type Out = Sample<Uncertain<T>>;
+
+    fn ride(&mut self, input: Sample<T>) -> Option<Self::Out> {
+        let sigma = self.0;
+        Some(input.map(|value| Uncertain { value, sigma }))
     }
 }

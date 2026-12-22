@@ -98,7 +98,7 @@ fn straight_lines_are_exact_whatever_the_rates_and_jitter() {
         let expected: Vec<_> = (first..=end.as_micros() / 10_000).map(|k| k * 10).collect();
         assert_eq!(at_ms(&out), expected, "seed {seed}");
 
-        for Sample { at, value } in out {
+        for Sample { at, value, .. } in out {
             let t = secs(at);
             assert!((value.0 - (3.0 * t - 1.0)).abs() < 1e-9);
             assert!((value.1 - (5.0 - 2.0 * t)).abs() < 1e-9);
@@ -182,6 +182,31 @@ fn dropouts_leave_holes_and_are_never_bridged() {
     assert_eq!(
         at_ms(&rows(ms(20), (point(&a, ms(5)), averaged(&b, ms(10))))),
         expected
+    );
+}
+
+#[test]
+fn rows_carry_the_worst_timing_error_behind_them() {
+    // The third sample of `a` has a bad timestamp. `b` is always off by 1 ms.
+    let mut a = sampled((0..10).map(|i| i * 10_000), |t| t);
+    let b = sampled((0..20).map(|i| i * 5_000), |t| t);
+    let b: Vec<_> = b.into_iter().map(|s| s.give_or_take(ms(1))).collect();
+    a[2] = a[2].give_or_take(ms(3));
+    let errors = |rows: Vec<Sample<(f64, f64)>>| -> Vec<u64> {
+        rows.iter()
+            .take(5)
+            .map(|r| r.timing.as_duration().as_millis())
+            .collect()
+    };
+    // Rows at 5, 10, 15, 20 and 25 ms. Only those next to 20 ms are affected.
+    assert_eq!(
+        errors(rows(ms(5), (point(&a, ms(10)), point(&b, ms(5))))),
+        [1, 1, 3, 3, 3]
+    );
+    // Rows at 10, 20, 30, 40, 50 ms, each covering 5 ms on either side.
+    assert_eq!(
+        errors(rows(ms(10), (averaged(&a, ms(10)), point(&b, ms(5))))),
+        [3, 3, 3, 1, 1]
     );
 }
 
@@ -331,7 +356,10 @@ mod with_nalgebra {
 
         let out = rows(ms(10), (point(&q, ms(33)), averaged(&v, ms(5))));
         assert!(out.len() > 150);
-        for Sample { at, value: (q, v) } in out {
+        for Sample {
+            at, value: (q, v), ..
+        } in out
+        {
             assert!(q.angle_to(&attitude(secs(at))) < 1e-7);
             assert!((q.norm() - 1.0).abs() < 1e-12);
             assert!((v - accel(secs(at))).norm() < 1e-9);

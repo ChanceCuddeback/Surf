@@ -51,14 +51,22 @@
 //! - **It can be checked.** Every output carries its [`Verdict::surprise`]. Averaged
 //!   over time this equals the number of measured values if your noise figures are
 //!   right. Well above means the filter is overconfident, well below that it is too
-//!   cautious.
+//!   cautious. [`Health`](crate::health::Health) does this for you while running.
 //!
 //! # What it assumes
 //!
 //! Noise is independent between readings, zero on average and roughly Gaussian. A
 //! constant sensor bias is none of these. Add the bias to the state if another sensor
-//! can reveal it. A timing error of standard deviation `s` acts like extra noise of `s`
-//! times the signal's rate of change, so add its square to the variance if it matters.
+//! can reveal it.
+//!
+//! # Timing errors
+//!
+//! If a sample states a [`timing`](Sample::timing) error, the filter takes it into
+//! account. It assumes the worst: that all timestamps of one sensor are off by the same
+//! unknown share of the stated error, for good. That is how clock offsets and latencies
+//! behave. Such an error does not average out, so the uncertainty stops shrinking at the
+//! level that the timing allows. (This is known as a Schmidt-Kalman filter.) It costs
+//! extra work only for samples that state an error.
 //!
 //! The state is a plain vector. Orientation in 3D does not fit in one and needs a
 //! different kind of filter.
@@ -67,14 +75,14 @@ use embassy_time::Instant;
 use nalgebra::{RealField, RowSVector, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
-use crate::{Either, Ride, Sample, sample::seconds};
+use crate::{Either, Ride, Sample, TimeError, Uncertain, sample::seconds};
 
 /// A float the filter can compute with: `f32` or `f64`.
 pub trait Real: RealField + FloatCore {}
 
 impl<T: RealField + FloatCore> Real for T {}
 
-fn real<T: Real>(value: f64) -> T {
+pub(crate) fn real<T: Real>(value: f64) -> T {
     nalgebra::convert(value)
 }
 
@@ -104,6 +112,28 @@ impl<T: Real, const N: usize> Estimate<T, N> {
     /// If `index` is not below `N`.
     pub fn sigma(&self, index: usize) -> T {
         nalgebra::ComplexField::sqrt(self.covariance[(index, index)])
+    }
+
+    /// One element with its uncertainty, ready for a decision.
+    ///
+    /// # Panics
+    ///
+    /// If `index` is not below `N`.
+    pub fn element(&self, index: usize) -> Uncertain<T> {
+        Uncertain {
+            value: self.mean[index],
+            sigma: self.sigma(index),
+        }
+    }
+
+    /// A weighted sum of the state with its uncertainty, for instance the difference
+    /// between two elements. Accounts for how their errors are related.
+    pub fn weighted(&self, weights: &RowSVector<T, N>) -> Uncertain<T> {
+        let variance = (weights * self.covariance).dot(weights);
+        Uncertain {
+            value: weights.dot(&self.mean.transpose()),
+            sigma: nalgebra::ComplexField::sqrt(FloatCore::max(variance, T::zero())),
+        }
     }
 }
 
@@ -234,12 +264,19 @@ impl<T: Real, const N: usize> Motion<T, N> for LinearMotion<T, N> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Verdict<T> {
+    /// Which sensor it came from, counting from 0 in the order the models are written.
+    pub sensor: usize,
     /// Whether the reading was used. If not, the estimate is a pure prediction.
     pub accepted: bool,
     /// The squared distance between reading and prediction, relative to its expected
     /// size (also called NIS). It averages `values` in a filter with correct noise
     /// figures. Infinite for a reading that makes no sense, such as NaN.
     pub surprise: T,
+    /// Which way the reading was off, relative to its expected size. Positive means that
+    /// it was higher than predicted. In a filter with correct noise figures it averages 0
+    /// with a standard deviation of 1. For readings of several numbers it combines them
+    /// all, so its sign has no simple meaning.
+    pub lean: T,
     /// How many numbers the reading had.
     pub values: usize,
 }
@@ -253,11 +290,68 @@ pub struct Fused<T, const N: usize> {
     pub verdict: Verdict<T>,
 }
 
+/// How the errors of the estimate are tied to errors that a sensor repeats in every
+/// reading. This is what stops the filter from averaging them away.
+pub trait Shared<T, const N: usize>: Copy + core::fmt::Debug + Default {
+    /// Applies a linear change of the state's error.
+    fn transform(&mut self, change: &SMatrix<T, N, N>);
+}
+
+/// The [`Shared`] error of a single sensor: its timing offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offset<T, const N: usize>(
+    /// Covariance between the state and the offset, as a share of the stated error.
+    SVector<T, N>,
+);
+
+impl<T: Real, const N: usize> Default for Offset<T, N> {
+    fn default() -> Self {
+        Self(SVector::zeros())
+    }
+}
+
+impl<T: Real, const N: usize> Shared<T, N> for Offset<T, N> {
+    fn transform(&mut self, change: &SMatrix<T, N, N>) {
+        self.0 = change * self.0;
+    }
+}
+
+impl<T, const N: usize, A: Shared<T, N>, B: Shared<T, N>> Shared<T, N> for (A, B) {
+    fn transform(&mut self, change: &SMatrix<T, N, N>) {
+        self.0.transform(change);
+        self.1.transform(change);
+    }
+}
+
+/// How the state changes over the largest possible timing error.
+#[derive(Clone, Copy, Debug)]
+struct Slip<T, const N: usize> {
+    /// The expected change.
+    shift: SVector<T, N>,
+    /// Covariance of the part that cannot be foreseen: from not knowing the state's rate
+    /// of change exactly, and from randomness during that time.
+    spread: SMatrix<T, N, N>,
+}
+
 /// What is expected just before a reading is used. See [`SensorModel`].
 #[derive(Clone, Copy, Debug)]
 pub struct Prediction<'a, T, const N: usize> {
     estimate: &'a Estimate<T, N>,
+    slip: Slip<T, N>,
     gate: Option<T>,
+}
+
+/// The result of [`Prediction::correct`], for a [`SensorModel`] to return.
+#[derive(Clone, Copy, Debug)]
+pub struct Correction<T, const N: usize> {
+    fused: Fused<T, N>,
+    /// How the correction changed the state's previous error.
+    kept: SMatrix<T, N, N>,
+}
+
+/// The variance of an unknown share between -1 and 1 of the stated timing error.
+fn share<T: Real>() -> T {
+    real(1.0 / 3.0)
 }
 
 impl<T: Real, const N: usize> Prediction<'_, T, N> {
@@ -271,51 +365,84 @@ impl<T: Real, const N: usize> Prediction<'_, T, N> {
     /// - `residual`: the reading minus what `state` predicts. Wrap it if it is an angle.
     /// - `jacobian`: how the reading responds to small changes in the state.
     /// - `noise`: the reading's covariance.
+    /// - `offset`: passed in from [`SensorModel::update`].
     pub fn correct<const M: usize>(
         self,
         residual: SVector<T, M>,
         jacobian: SMatrix<T, M, N>,
         noise: SMatrix<T, M, M>,
-    ) -> Fused<T, N> {
+        offset: &mut Offset<T, N>,
+    ) -> Correction<T, N> {
         let Estimate { mean, covariance } = *self.estimate;
-        let reject = |surprise| Fused {
-            estimate: *self.estimate,
-            verdict: Verdict {
-                accepted: false,
-                surprise,
-                values: M,
+        let reject = |surprise| Correction {
+            fused: Fused {
+                estimate: *self.estimate,
+                verdict: Verdict {
+                    sensor: 0,
+                    accepted: false,
+                    surprise,
+                    lean: T::zero(),
+                    values: M,
+                },
             },
+            kept: SMatrix::identity(),
         };
 
-        let shared = jacobian * covariance;
-        let expected = shared * jacobian.transpose() + noise;
+        // The reading is `jacobian * state + push * share + noise`, where the share of the
+        // timing error is unknown, never changes and is never estimated.
+        let push = jacobian * self.slip.shift;
+        let noise = noise + jacobian * self.slip.spread * jacobian.transpose();
+        let shared = jacobian * covariance + push * offset.0.transpose();
+        let expected = shared * jacobian.transpose()
+            + (jacobian * offset.0 + push * share::<T>()) * push.transpose()
+            + noise;
         // Fails if the noise or the covariance is not a valid one, or contains NaN.
-        let Some(expected) = expected.cholesky() else {
+        let Some(expected) = symmetric(expected).cholesky() else {
             return reject(T::infinity());
         };
-        let surprise = residual.dot(&expected.solve(&residual));
+        // In units where a normal reading has independent errors of size 1.
+        let Some(scaled) = expected.l().solve_lower_triangular(&residual) else {
+            return reject(T::infinity());
+        };
+        let surprise = scaled.norm_squared();
         if !FloatCore::is_finite(surprise) {
             return reject(T::infinity());
         }
+        let lean = scaled.sum() / nalgebra::ComplexField::sqrt(real::<T>(M as f64));
         if self.gate.is_some_and(|sigmas| surprise > limit(sigmas, M)) {
-            return reject(surprise);
+            let mut rejected = reject(surprise);
+            rejected.fused.verdict.lean = lean;
+            return rejected;
         }
 
         let gain = expected.solve(&shared).transpose();
-        // The Joseph form. It costs more than the textbook one, but rounding cannot make
-        // the covariance invalid, which matters with `f32`.
-        let keep = SMatrix::<T, N, N>::identity() - gain * jacobian;
-        let covariance = keep * covariance * keep.transpose() + gain * noise * gain.transpose();
-        Fused {
-            estimate: Estimate {
-                mean: mean + gain * residual,
-                covariance: symmetric(covariance),
+        // The Joseph form. It costs more than the textbook one, but it is far less
+        // sensitive to rounding, which matters with `f32`.
+        let kept = SMatrix::<T, N, N>::identity() - gain * jacobian;
+        let pushed = gain * push;
+        let tied = kept * offset.0;
+        let cross = tied * pushed.transpose();
+        let covariance = kept * covariance * kept.transpose()
+            + gain * noise * gain.transpose()
+            + pushed * pushed.transpose() * share::<T>()
+            - cross
+            - cross.transpose();
+        offset.0 = tied - pushed * share::<T>();
+        Correction {
+            fused: Fused {
+                estimate: Estimate {
+                    mean: mean + gain * residual,
+                    covariance: symmetric(covariance),
+                },
+                verdict: Verdict {
+                    sensor: 0,
+                    accepted: true,
+                    surprise,
+                    lean,
+                    values: M,
+                },
             },
-            verdict: Verdict {
-                accepted: true,
-                surprise,
-                values: M,
-            },
+            kept,
         }
     }
 }
@@ -327,7 +454,7 @@ fn symmetric<T: Real, const N: usize>(m: SMatrix<T, N, N>) -> SMatrix<T, N, N> {
 
 /// The surprise that `values` Gaussian numbers exceed as rarely as one Gaussian number
 /// exceeds `sigmas` on one side (Wilson and Hilferty's approximation).
-fn limit<T: Real>(sigmas: T, values: usize) -> T {
+pub(crate) fn limit<T: Real>(sigmas: T, values: usize) -> T {
     let n = real::<T>(values as f64);
     let spread = real::<T>(2.0 / 9.0) / n;
     let root = T::one() - spread + sigmas * nalgebra::ComplexField::sqrt(spread);
@@ -346,8 +473,19 @@ pub trait SensorModel<T, const N: usize> {
     /// What the sensor reports.
     type Value;
 
+    /// Errors that repeat in every reading. Use [`Offset`].
+    type Shared: Shared<T, N>;
+
+    /// How many sensors this describes. Leave it at 1 for your own model.
+    const SENSORS: usize = 1;
+
     /// Corrects the prediction with a reading.
-    fn update(&self, value: &Self::Value, prediction: Prediction<'_, T, N>) -> Fused<T, N>;
+    fn update(
+        &self,
+        value: &Self::Value,
+        prediction: Prediction<'_, T, N>,
+        shared: &mut Self::Shared,
+    ) -> Correction<T, N>;
 }
 
 /// A sensor that reports one number: a weighted sum of the state, plus noise.
@@ -370,10 +508,17 @@ impl<T: Real, const N: usize> ScalarSensor<T, N> {
 
 impl<T: Real, const N: usize> SensorModel<T, N> for ScalarSensor<T, N> {
     type Value = T;
+    type Shared = Offset<T, N>;
 
-    fn update(&self, value: &T, prediction: Prediction<'_, T, N>) -> Fused<T, N> {
+    fn update(
+        &self,
+        value: &T,
+        prediction: Prediction<'_, T, N>,
+        shared: &mut Offset<T, N>,
+    ) -> Correction<T, N> {
         let residual = SVector::<T, 1>::new(*value) - self.weights * prediction.state();
-        prediction.correct(residual, self.weights, SMatrix::from_element(self.variance))
+        let noise = SMatrix::from_element(self.variance);
+        prediction.correct(residual, self.weights, noise, shared)
     }
 }
 
@@ -394,20 +539,45 @@ impl<T: Real, const N: usize, const M: usize> LinearSensor<T, N, M> {
 
 impl<T: Real, const N: usize, const M: usize> SensorModel<T, N> for LinearSensor<T, N, M> {
     type Value = SVector<T, M>;
+    type Shared = Offset<T, N>;
 
-    fn update(&self, value: &Self::Value, prediction: Prediction<'_, T, N>) -> Fused<T, N> {
+    fn update(
+        &self,
+        value: &Self::Value,
+        prediction: Prediction<'_, T, N>,
+        shared: &mut Offset<T, N>,
+    ) -> Correction<T, N> {
         let residual = value - self.weights * prediction.state();
-        prediction.correct(residual, self.weights, self.noise)
+        prediction.correct(residual, self.weights, self.noise, shared)
     }
 }
 
 impl<T, const N: usize, A: SensorModel<T, N>, B: SensorModel<T, N>> SensorModel<T, N> for (A, B) {
     type Value = Either<A::Value, B::Value>;
+    type Shared = (A::Shared, B::Shared);
 
-    fn update(&self, value: &Self::Value, prediction: Prediction<'_, T, N>) -> Fused<T, N> {
+    const SENSORS: usize = A::SENSORS + B::SENSORS;
+
+    fn update(
+        &self,
+        value: &Self::Value,
+        prediction: Prediction<'_, T, N>,
+        shared: &mut Self::Shared,
+    ) -> Correction<T, N> {
+        // Correcting the state with one sensor also changes how its error relates to the
+        // offsets of the others.
         match value {
-            Either::First(value) => self.0.update(value, prediction),
-            Either::Second(value) => self.1.update(value, prediction),
+            Either::First(value) => {
+                let correction = self.0.update(value, prediction, &mut shared.0);
+                shared.1.transform(&correction.kept);
+                correction
+            }
+            Either::Second(value) => {
+                let mut correction = self.1.update(value, prediction, &mut shared.1);
+                shared.0.transform(&correction.kept);
+                correction.fused.verdict.sensor += A::SENSORS;
+                correction
+            }
         }
     }
 }
@@ -417,10 +587,11 @@ impl<T, const N: usize, A: SensorModel<T, N>, B: SensorModel<T, N>> SensorModel<
 /// Emits an updated estimate for every reading. Readings must come in time order. One
 /// that is older than the last is dropped, because the state has already moved on.
 #[derive(Clone, Copy, Debug)]
-pub struct Kalman<T, const N: usize, P, S> {
+pub struct Kalman<T, const N: usize, P, S: SensorModel<T, N>> {
     motion: P,
     sensors: S,
     estimate: Estimate<T, N>,
+    shared: S::Shared,
     /// When `estimate` is valid. `None` until the first reading.
     at: Option<Instant>,
     gate: Option<T>,
@@ -428,11 +599,12 @@ pub struct Kalman<T, const N: usize, P, S> {
 
 impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N, P, S> {
     /// `start` is what you know at the time of the first reading.
-    pub const fn new(motion: P, sensors: S, start: Estimate<T, N>) -> Self {
+    pub fn new(motion: P, sensors: S, start: Estimate<T, N>) -> Self {
         Self {
             motion,
             sensors,
             estimate: start,
+            shared: S::Shared::default(),
             at: None,
             gate: None,
         }
@@ -458,15 +630,41 @@ impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N
     /// Use it to look ahead, for instance to make up for an actuator's delay. Returns
     /// `None` before the first reading, or for a time before the last one.
     pub fn predict(&self, at: Instant) -> Option<Estimate<T, N>> {
+        Some(self.advance(at)?.0)
+    }
+
+    /// The estimate at `at`, and how its error follows from the present one.
+    fn advance(&self, at: Instant) -> Option<(Estimate<T, N>, SMatrix<T, N, N>)> {
         let dt = seconds(at.checked_duration_since(self.at?)?)?;
         if dt == T::zero() {
-            return Some(self.estimate);
+            return Some((self.estimate, SMatrix::identity()));
         }
         let step = self.motion.step(&self.estimate.mean, dt);
         let moved = step.transition * self.estimate.covariance * step.transition.transpose();
-        Some(Estimate {
+        let estimate = Estimate {
             mean: step.state,
             covariance: symmetric(moved + step.noise),
+        };
+        Some((estimate, step.transition))
+    }
+
+    /// How far the state can move during the largest possible timing error.
+    fn slip(&self, estimate: &Estimate<T, N>, error: TimeError) -> Option<Slip<T, N>> {
+        if error == TimeError::NONE {
+            return Some(Slip {
+                shift: SVector::zeros(),
+                spread: SMatrix::zeros(),
+            });
+        }
+        let step = self
+            .motion
+            .step(&estimate.mean, seconds(error.as_duration())?);
+        let change = step.transition - SMatrix::identity();
+        let unforeseen = change * estimate.covariance * change.transpose() * share::<T>();
+        Some(Slip {
+            shift: step.state - estimate.mean,
+            // Randomness builds up over half the error on average.
+            spread: unforeseen + step.noise * real::<T>(0.5),
         })
     }
 }
@@ -481,14 +679,19 @@ where
 
     fn ride(&mut self, input: Sample<S::Value>) -> Option<Self::Out> {
         self.at.get_or_insert(input.at);
-        let estimate = self.predict(input.at)?;
+        let (estimate, transition) = self.advance(input.at)?;
         let prediction = Prediction {
             estimate: &estimate,
+            slip: self.slip(&estimate, input.timing)?,
             gate: self.gate,
         };
-        let fused = self.sensors.update(&input.value, prediction);
-        self.estimate = fused.estimate;
+        self.shared.transform(&transition);
+        let correction = self
+            .sensors
+            .update(&input.value, prediction, &mut self.shared);
+        self.estimate = correction.fused.estimate;
         self.at = Some(input.at);
-        Some(Sample::new(input.at, fused))
+        // The estimate already accounts for the timing error.
+        Some(Sample::new(input.at, correction.fused))
     }
 }

@@ -18,11 +18,11 @@ Rules that apply to every step:
 
 ## Where we are
 
-Done: riders, waves, timing events, history, operators, replay, alignment, clock sync and
-a Kalman filter. Everything builds for four chip families in CI. Nothing has run on
+Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
+Kalman filter, and steps 1 and 2 below. Everything builds for four chip families in CI. Nothing has run on
 real hardware yet.
 
-## Step 1: uncertainty that travels with the data
+## Step 1: uncertainty that travels with the data (done)
 
 **Problem.** `Synced` knows how far off each timestamp can be and then throws that away. The
 filter assumes perfect timestamps. Decisions compare a bare number with a limit.
@@ -45,9 +45,9 @@ filter assumes perfect timestamps. Decisions compare a bare number with a limit.
   covariance.
 - Wrong decisions near a limit occur no more often than the chosen confidence allows.
 
-## Step 2: sensor health
+## Step 2: sensor health (done)
 
-This was the fourth idea on the list. It comes second because it judges readings
+It comes right after step 1 because it judges readings
 against their claimed uncertainty, which step 1 changes.
 
 **Problem.** Sensors rarely die at once. They drift, get noisy or freeze first.
@@ -62,7 +62,10 @@ against their claimed uncertainty, which step 1 changes.
 
 - A healthy sensor is flagged no more often than documented.
 - Drift, extra noise and a frozen output are each detected and told apart.
-- One glitch does not count as a failing sensor.
+- One glitch rarely counts as a failing sensor, and the docs say how rarely.
+
+**Good to know.** A window of 50 readings with one glitch is still reported about 1 time in
+110. Longer windows make that rarer.
 
 **Limit.** Two sensors that disagree show that something is wrong, not which of them it
 is. That takes a third sensor or a good motion model.

@@ -18,8 +18,13 @@ pub trait Sensor {
 
 /// Reads a [`Sensor`] on a fixed period and timestamps each reading.
 ///
-/// The timestamp is taken just before the read starts. The period does not drift
-/// with read time. If a read overruns, the missed ticks fire back to back.
+/// The measurement happened at some point during the read. The timestamp is the middle of
+/// it, and half its duration is the timing error. That holds for sensors that convert on
+/// request. If yours returns an older reading, correct for that with
+/// [`Latency`](crate::ops::Latency).
+///
+/// The period does not drift with read time. If a read overruns, the missed ticks fire
+/// back to back.
 ///
 /// Not cancel safe, because a read could be abandoned halfway. Give it its own
 /// rider and merge downstream of a wave.
@@ -43,8 +48,11 @@ impl<S: Sensor> Source for Sampler<S> {
 
     async fn next(&mut self) -> Self::Item {
         self.ticker.next().await;
-        let at = Instant::now();
-        Sample::new(at, self.sensor.read().await)
+        let start = Instant::now();
+        let value = self.sensor.read().await;
+        let end = Instant::now();
+        let middle = start + (end - start) / 2;
+        Sample::new(middle, value).give_or_take(end - middle)
     }
 }
 

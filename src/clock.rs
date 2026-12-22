@@ -458,6 +458,9 @@ pub struct Stamped<T> {
 /// better, merge in precise fixes: it accepts `Either<Fix, Stamped<T>>`, which is what
 /// [`Merge`](crate::Merge) gives you for a wave of fixes and a wave of values.
 ///
+/// The error of each timestamp goes into [`Sample::timing`], where the Kalman filter picks
+/// it up.
+///
 /// Values whose timestamp is not known to within `max_error` are dropped, so expect
 /// silence until sync has settled. Consecutive values more than twice `max_error`
 /// apart always come out in order. Put a [`Watchdog`](crate::time::Watchdog)
@@ -512,7 +515,8 @@ impl<T> Ride<Stamped<T>> for Synced {
         self.clock.observe(&fix);
         let near = midpoint(fix.not_before, fix.not_after);
         let time = self.clock.local(input.ticks, near)?;
-        (time.error <= self.max_error).then_some(Sample::new(time.at, input.value))
+        (time.error <= self.max_error)
+            .then_some(Sample::new(time.at, input.value).give_or_take(time.error))
     }
 }
 

@@ -2,8 +2,10 @@
 
 use embassy_time::{Duration, Instant};
 use surf::{
-    Ride, Sample, Wake,
-    ops::{Crossing, Decimate, LowPass, Rate, RollingStats, Threshold},
+    Fraction, Interpolate, Ride, Sample, TimeError, Uncertain, Wake,
+    ops::{
+        Crossing, Decimate, Latency, LowPass, Rate, RollingMean, RollingStats, Threshold, WithSigma,
+    },
 };
 
 fn at(ms: u64, value: f64) -> Sample<f64> {
@@ -85,4 +87,91 @@ fn decimate_keeps_the_first_of_each_group() {
     assert_eq!(kept, [0, 3, 6]);
     let mut all = Decimate::new(0);
     assert_eq!((0..3).filter_map(|n| all.ride(n)).count(), 3);
+}
+
+const fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+#[test]
+fn samples_stay_small() {
+    assert_eq!(size_of::<Sample<f32>>(), 16);
+}
+
+#[test]
+fn timing_errors_travel_through_operators() {
+    let off = |t, v, error| at(t, v).give_or_take(ms(error));
+    let error = |s: Option<TimeError>| s.unwrap().as_duration();
+
+    // Several samples: the worst one counts, until it leaves the window.
+    let mut mean = RollingMean::<f64, 2>::new();
+    let mut rate = Rate::new();
+    let mut out = vec![];
+    for (t, e) in [(0, 1), (10, 5), (20, 2), (30, 2)] {
+        let s = off(t, t as f64, e);
+        out.push((
+            mean.ride(s).map(|s| s.timing),
+            rate.ride(s).map(|s| s.timing),
+        ));
+    }
+    let worst: Vec<_> = out[1..].iter().map(|o| (error(o.0), error(o.1))).collect();
+    assert_eq!(worst, [(ms(5), ms(5)), (ms(5), ms(5)), (ms(2), ms(2))]);
+
+    // A filter with memory forgets a bad timestamp as it forgets the value.
+    let mut lp = LowPass::new(ms(10));
+    lp.ride(off(0, 0.0, 8));
+    assert_eq!(error(lp.ride(at(10, 0.0)).map(|s| s.timing)), ms(4));
+
+    // Decisions pass it on, and an uncertain latency adds to it.
+    let event = Threshold::new(0.0, 1.0).ride(off(0, 2.0, 3));
+    assert_eq!(error(event.map(|s| s.timing)), ms(3));
+    let moved = Latency::new(ms(20))
+        .give_or_take(ms(2))
+        .ride(off(100, 0.0, 3))
+        .unwrap();
+    assert_eq!(
+        (moved.at, moved.timing),
+        (Instant::from_millis(80), ms(5).into())
+    );
+    // Too long for 32 bits: still never too small.
+    assert!(
+        TimeError::from(Duration::from_secs(1 << 40)).as_duration() > Duration::from_secs(3_600)
+    );
+}
+
+#[test]
+fn sure_thresholds_wait_for_certainty() {
+    let mut sure = Threshold::new(10.0, 10.0).when_sure(2.0);
+    let mut go = |value, sigma| {
+        let sample = WithSigma::new(sigma).ride(at(0, value)).unwrap();
+        sure.ride(sample).map(|s| s.value)
+    };
+    assert_eq!(go(11.0, 1.0), None);
+    assert_eq!(go(12.0, 1.0), Some(Crossing::Rising));
+    assert_eq!(go(9.0, 1.0), None);
+    assert_eq!(go(9.0, 0.5), Some(Crossing::Falling));
+    assert_eq!(go(100.0, f64::NAN), None);
+    assert_eq!(go(100.0, f64::INFINITY), None);
+}
+
+#[test]
+fn uncertainty_is_interpolated_without_wishful_thinking() {
+    let (a, b) = (
+        Uncertain {
+            value: 0.0,
+            sigma: 1.0,
+        },
+        Uncertain {
+            value: 4.0,
+            sigma: 3.0,
+        },
+    );
+    let middle = a.interpolate(&b, Fraction::new(ms(1), ms(2))).unwrap();
+    assert_eq!(
+        middle,
+        Uncertain {
+            value: 2.0,
+            sigma: 2.0
+        }
+    );
 }
