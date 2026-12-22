@@ -39,8 +39,9 @@
 //!
 //! # What it needs from you
 //!
-//! - **One clock.** Every timestamp must come from the same clock. Two chips or a
-//!   sensor's internal counter drift apart, and nothing here corrects for that.
+//! - **One clock.** Every timestamp must come from the same clock. If a sensor or a
+//!   second chip stamps its own data, translate it first with
+//!   [`Synced`](crate::clock::Synced).
 //! - **Honest timestamps.** Remove known delays with
 //!   [`Latency`](crate::ops::Latency) and stamp as close to the measurement as you
 //!   can. Jitter of `j` in a timestamp costs `j` times the rate of change.

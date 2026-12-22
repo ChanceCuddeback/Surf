@@ -84,6 +84,26 @@ It aims to be physically honest:
 
 The `align` module docs give the error bounds and what it needs from you.
 
+### Sensors with their own clock
+
+Many sensors stamp data with an internal counter that starts at a random time, runs
+fast or slow, and drifts. `Synced` translates it to local time:
+
+```rust,ignore
+let spec = ClockSpec::new(40_000, 24, 10_000);       // 25 us ticks, 24 bits, 1%
+launch!(spawner, sync = Rider::new(
+    IMU.rx().unwrap(),                               // `Stamped` values
+    Synced::new(spec, ms(0)..=ms(8), ms(2)),         // delay range, largest error
+    IMU_LOCAL.tx(Overflow::DropOldest).unwrap(),     // ordinary `Sample`s
+));
+```
+
+It keeps a guaranteed error bound, not an average: every timestamp is within the
+stated error, or it is not emitted. That holds as long as the clock and the delays
+stay within the limits you give it. The data alone is enough to sync, and a sync
+pulse or a counter you can read makes it much tighter. It handles counter rollover,
+and it starts over by itself when a sensor restarts.
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -104,6 +124,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   `Watchdog` to turn a silent sensor into an event.
 - **Several inputs** as they arrive through `Merge`, or on one timeline through
   `Align`.
+- **Clock sync** with a hard error bound through `Synced`.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `Threshold` with hysteresis, and `Windowed` for your own math over
   history.
@@ -115,15 +136,15 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   not promise which task starts first, so do not rely on the very first sample.
 - A sink that blocks delays only its own rider. Give slow storage its own rider
   and a wave deep enough to cover the stall.
-- All timestamps must come from one clock. Nothing corrects for clock drift yet.
+- `Synced` uses `f64`, which most microcontrollers compute in software. Its cost on
+  real chips has not been measured yet.
 - Operators need `f32` or `f64`. Fixed-point is not supported yet.
 
 ## Roadmap
 
-1. Clock synchronization, for sensors and chips that keep their own time
-2. Fusion: a Kalman filter that weighs aligned sensors by their noise
-3. Buffered storage sinks for flash
-4. Fixed-point operators
+1. Fusion: a Kalman filter that weighs aligned sensors by their noise
+2. Buffered storage sinks for flash
+3. Fixed-point operators
 
 ## Using it
 
