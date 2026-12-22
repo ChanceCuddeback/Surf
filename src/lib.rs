@@ -21,6 +21,8 @@ pub mod ops;
 pub mod replay;
 mod rider;
 mod sample;
+#[cfg(feature = "std")]
+pub mod stress;
 pub mod time;
 mod uncertain;
 mod wake;
