@@ -9,6 +9,7 @@
 extern crate std;
 
 pub mod align;
+pub mod clock;
 mod interpolate;
 mod launch;
 mod merge;
