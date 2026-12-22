@@ -1,3 +1,4 @@
+use embassy_time::Duration;
 use num_traits::float::FloatCore;
 
 use crate::{Ride, Sample, Wake};
@@ -58,13 +59,33 @@ fn mean<T: FloatCore, const N: usize>(wake: &Wake<T, N>) -> Option<T> {
 ///
 /// Sums the window every time. That costs `N` additions, but unlike a running
 /// total it cannot accumulate rounding error over months of uptime.
+///
+/// A mean of past samples describes the middle of the window, not its end. With
+/// [`new`](Self::new) the output carries the newest timestamp, so it lags the
+/// real signal by half a window. Use [`centered`](Self::centered) when the
+/// timestamp has to be right, above all before [`Align`](crate::align::Align).
 #[derive(Clone, Debug, Default)]
-pub struct RollingMean<T, const N: usize>(Wake<T, N>);
+pub struct RollingMean<T, const N: usize> {
+    wake: Wake<T, N>,
+    centered: bool,
+}
 
 impl<T, const N: usize> RollingMean<T, N> {
-    /// An empty window.
+    /// Stamps each mean with the time of the newest sample.
     pub const fn new() -> Self {
-        Self(Wake::new())
+        Self {
+            wake: Wake::new(),
+            centered: false,
+        }
+    }
+
+    /// Stamps each mean with the mean time of its samples, which removes the lag
+    /// from the data. The output is no fresher, only correctly labelled.
+    pub const fn centered() -> Self {
+        Self {
+            wake: Wake::new(),
+            centered: true,
+        }
     }
 }
 
@@ -72,11 +93,23 @@ impl<T: FloatCore, const N: usize> Ride<Sample<T>> for RollingMean<T, N> {
     type Out = Sample<T>;
 
     fn ride(&mut self, input: Sample<T>) -> Option<Sample<T>> {
-        self.0.push(input);
-        if !self.0.is_full() {
+        self.wake.push(input);
+        if !self.wake.is_full() {
             return None;
         }
-        Some(Sample::new(input.at, mean(&self.0)?))
+        let at = if self.centered {
+            // Average offsets rather than absolute times, so the sum cannot overflow.
+            let start = self.wake.oldest()?.at;
+            let offsets = self
+                .wake
+                .iter()
+                .map(|s| s.at.saturating_duration_since(start));
+            let total: u64 = offsets.map(|d| d.as_ticks()).sum();
+            start + Duration::from_ticks(total / self.wake.len() as u64)
+        } else {
+            input.at
+        };
+        Some(Sample::new(at, mean(&self.wake)?))
     }
 }
 

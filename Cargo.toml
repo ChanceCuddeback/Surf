@@ -14,7 +14,9 @@ publish = false
 name = "surf"
 
 [features]
-default = []
+default = ["nalgebra"]
+# Interpolation and averaging for `nalgebra` vectors, matrices and rotations.
+nalgebra = ["dep:nalgebra"]
 # Host-side helpers for running pipelines in tests (`surf::replay::run_until_stalled`).
 std = []
 # `defmt::Format` for the public data types.
@@ -26,6 +28,7 @@ embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
 heapless = "0.9"
+nalgebra = { version = "0.35", default-features = false, features = ["libm"], optional = true }
 num-traits = { version = "0.2", default-features = false }
 
 [dev-dependencies]

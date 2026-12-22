@@ -40,7 +40,7 @@ fn wake_interpolates_but_never_extrapolates() {
 }
 
 #[test]
-fn stats_summarise_a_full_window() {
+fn stats_summarize_a_full_window() {
     let mut stats = RollingStats::<f64, 4>::new();
     for v in [2., 4., 4.] {
         assert_eq!(stats.ride(at(0, v)), None);
