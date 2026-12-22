@@ -1,0 +1,131 @@
+# Roadmap
+
+What we want to add next, in which order, and how we will know that it works.
+
+## The idea
+
+Every decision should know how old its data is and how certain it is. Plenty of
+libraries move samples around or offer a Kalman filter. crabsurf should be the one you
+use when a wrong or late reading must not lead to a wrong action.
+
+Rules that apply to every step:
+
+- **Claims are bounds or tested statistics.** If the library says 99%, a simulation with
+  a known truth has to show 99%.
+- **Pay for what you use.** No heap, no `unsafe`, and no cost for features left out.
+- **Everything runs on a host.** Hardware is for measuring, not for finding out whether
+  the logic is right.
+
+## Where we are
+
+Done: riders, waves, timing events, history, operators, replay, alignment, clock sync and
+a Kalman filter. Everything builds for four chip families in CI. Nothing has run on
+real hardware yet.
+
+## Step 1: uncertainty that travels with the data
+
+**Problem.** `Synced` knows how far off each timestamp can be and then throws that away. The
+filter assumes perfect timestamps. Decisions compare a bare number with a limit.
+
+**What we add**
+
+- Every `Sample` carries a `TimeError`: how far off its timestamp can be. Sources fill
+  it in and operators pass it on.
+- `Uncertain<T>`: a value with its standard deviation.
+- The filter turns timing errors into state uncertainty. It treats them as an offset that
+  stays the same between readings, because that is what clock and latency errors do.
+  Averaging many readings must not make such an error disappear.
+- `Threshold::when_sure`: act only if the value is past the limit with a chosen
+  confidence.
+
+**Done when**
+
+- A `Sample<f32>` takes no more memory than before.
+- In simulations with a hidden constant timing offset, real errors match the claimed
+  covariance.
+- Wrong decisions near a limit occur no more often than the chosen confidence allows.
+
+## Step 2: sensor health
+
+This was the fourth idea on the list. It comes second because it judges readings
+against their claimed uncertainty, which step 1 changes.
+
+**Problem.** Sensors rarely die at once. They drift, get noisy or freeze first.
+
+**What we add**
+
+- Every filter output says which sensor it came from and which way the reading leaned.
+- `Health`: logic that watches those outputs and reports when a sensor starts leaning
+  high or low, gets noisier than specified, or goes suspiciously quiet.
+
+**Done when**
+
+- A healthy sensor is flagged no more often than documented.
+- Drift, extra noise and a frozen output are each detected and told apart.
+- One glitch does not count as a failing sensor.
+
+**Limit.** Two sensors that disagree show that something is wrong, not which of them it
+is. That takes a third sensor or a good motion model.
+
+## Step 3: stress tester
+
+**Problem.** A pipeline that works on one recording can be a hair away from failing.
+
+**What we add** (host only, behind the `std` feature)
+
+- Wrappers that disturb a recording: timestamp jitter, delay, dropouts, clock drift,
+  noise, glitches, stuck values and reordering. All are seeded, so a failure can be
+  repeated.
+- A search that raises one disturbance until the decisions differ from the undisturbed
+  run, and reports the margin: "safe up to 41 ms of jitter".
+- A way to say when two runs count as the same, for example the same events within
+  50 ms.
+
+**Done when**
+
+- Margins match hand-computed ones on simple pipelines.
+- The same seed always gives the same report.
+- It fits in a normal `cargo test`, so CI can fail when a margin shrinks.
+
+**Open question.** Margins are not always monotonic: 40 ms of jitter may fail where 50 ms
+passes. The report has to say what was tested and not suggest a guarantee.
+
+## Step 4: black box
+
+**Problem.** When a device does something odd in the field, the data that explains it is
+gone.
+
+**What we add**
+
+- A recorder that keeps the last few seconds of raw input in a fixed RAM buffer, and
+  goes on for a moment after a trigger.
+- Triggers are ordinary riders: a decision, a health report or a gap.
+- A compact, versioned format that holds raw inputs and timestamps, including the clock
+  fixes and losses, so that a replay sees exactly what the device saw.
+- A host tool that feeds a recording through the same riders.
+
+**Done when**
+
+- A replayed recording gives the same outputs as the original run, bit for bit on a host.
+- A power cut while saving never damages an earlier recording.
+- Recording has a known, fixed cost in RAM and time per sample.
+
+**Build on, not from scratch.** `sequential-storage` for flash. Compare `gortsz` and
+`tsz-compress` before writing any compression.
+
+**Open question.** Chips and hosts can round floats differently, for example through fused
+multiply-add. Replays may match closely and not exactly. Raw inputs are exact either way.
+
+## Later
+
+- Measure speed and memory on real chips. This may change the filter and clock sync.
+- A constant bias per sensor as part of the filter's uncertainty. Step 1 lays the
+  groundwork.
+- A filter for 3D orientation.
+- Fixed-point operators.
+
+## Not planned
+
+- A scheduler, a robotics framework or a message format between machines. Embassy and
+  other projects do these well.
+- Our own matrix, compression or flash library.

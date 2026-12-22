@@ -173,10 +173,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
 ## Roadmap
 
-1. Measure speed and memory on real chips
-2. Buffered storage sinks for flash
-3. A filter for 3D orientation
-4. Fixed-point operators
+See [ROADMAP.md](https://github.com/ChanceCuddeback/Surf/blob/main/ROADMAP.md) for what
+comes next and why.
 
 ## Using it
 
