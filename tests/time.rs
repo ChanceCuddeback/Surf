@@ -1,13 +1,13 @@
 //! Timing events on a mock clock. One test, because the clock is global.
 #![cfg(feature = "std")]
 
-use std::pin::pin;
+use std::{pin::pin, task::Poll};
 
 use embassy_futures::join::join;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant, MockDriver};
 use surf::{
-    Pass, Rider, Sample, Sink,
+    Either, InOrder, Pass, Rider, Sample, Sink, Source,
     replay::{Collect, run_until_stalled},
     time::{Sampler, Sensor, Watchdog, Watched},
     wave::{Overflow, Queue},
@@ -54,4 +54,37 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
     assert_eq!(samples, expected);
     // The item at 20 ms moves the deadline to 45 ms, noticed at the 50 ms step.
     assert_eq!(seen, [Watched::Item(42), Watched::Silent]);
+
+    // Same clock, now at 60 ms. `b` is silent, so `a` may go once it is 20 ms old.
+    let (a, b) = (
+        Queue::<M, Sample<u32>, 4>::new(),
+        Queue::<M, Sample<u32>, 4>::new(),
+    );
+    let mut merged = InOrder::new(a.rx(), b.rx()).with_patience(ms(20));
+    let mut poll = || match run_until_stalled(pin!(merged.next())) {
+        Poll::Ready(Sample {
+            at,
+            value: Either::First(n),
+        }) => Some(("a", at.as_millis(), n)),
+        Poll::Ready(Sample {
+            at,
+            value: Either::Second(n),
+        }) => Some(("b", at.as_millis(), n)),
+        Poll::Pending => None,
+    };
+    let send = |wave: &Queue<M, Sample<u32>, 4>, at, value| {
+        let sample = Sample::new(Instant::from_millis(at), value);
+        assert!(run_until_stalled(pin!(wave.tx(Overflow::Block).put(sample))).is_ready());
+    };
+    send(&a, 60, 1);
+    assert_eq!(poll(), None);
+    clock.advance(ms(19));
+    assert_eq!(poll(), None);
+    clock.advance(ms(1));
+    assert_eq!(poll(), Some(("a", 60, 1)));
+    // Too late for its place in line, so it is dropped. The next one is fine.
+    send(&b, 55, 2);
+    send(&b, 70, 3);
+    send(&a, 75, 4);
+    assert_eq!(poll(), Some(("b", 70, 3)));
 }

@@ -67,7 +67,7 @@ let align = Align::every(Duration::from_millis(10), (
     Averaged::new(GYRO.rx().unwrap(), Duration::from_millis(3)),   // 1 kHz vector
     Point::new(ATTITUDE.rx().unwrap(), Duration::from_millis(60)), // 20 Hz quaternion
 ));
-launch!(spawner, fuse = Rider::new(align, MyEstimator::new(), STATE.tx()));
+launch!(spawner, control = Rider::new(align, MyController::new(), MOTORS.tx()));
 ```
 
 It aims to be physically honest:
@@ -104,6 +104,35 @@ stay within the limits you give it. The data alone is enough to sync, and a sync
 pulse or a counter you can read makes it much tighter. It handles counter rollover,
 and it starts over by itself when a sensor restarts.
 
+## Fusing sensors
+
+`Kalman` combines noisy sensors into one estimate and says how sure it is. You inject
+how the state moves and what each sensor measures:
+
+```rust,ignore
+// State: height in m and climb rate in m/s.
+let motion = LinearMotion::constant_velocity(0.5);
+let sensors = (
+    ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.8),   // barometer, 0.8 m noise
+    ScalarSensor::new(RowVector2::new(0.0, 1.0), 0.1),   // climb rate, 0.1 m/s noise
+);
+let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 100.0);
+
+launch!(spawner, fuse = Rider::new(
+    InOrder::new(BARO.rx().unwrap(), CLIMB.rx().unwrap()),
+    Kalman::new(motion, sensors, start).with_gate(4.0),  // ignore glitches
+    STATE.tx(),
+));
+```
+
+- Each reading is used at its own timestamp. Rates may differ and jitter is fine.
+- Feed it raw readings. Rows from `Align` would count a slow sensor's readings several
+  times and make the filter overconfident.
+- Time steps are solved exactly, so noise settings do not depend on sample rates.
+- Every output reports how surprising the reading was, so you can check that your
+  noise figures are right.
+- Implement `Motion` or `SensorModel` yourself for nonlinear physics.
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -122,9 +151,10 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   `DropOldest`) and a count of what was lost.
 - **Timing events:** `Sampler` for periodic reads, `Ticks` for periodic work, and
   `Watchdog` to turn a silent sensor into an event.
-- **Several inputs** as they arrive through `Merge`, or on one timeline through
-  `Align`.
+- **Several inputs** as they arrive through `Merge`, sorted by timestamp through
+  `InOrder`, or on one timeline through `Align`.
 - **Clock sync** with a hard error bound through `Synced`.
+- **Sensor fusion** with an honest uncertainty through `Kalman`.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `Threshold` with hysteresis, and `Windowed` for your own math over
   history.
@@ -136,15 +166,17 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   not promise which task starts first, so do not rely on the very first sample.
 - A sink that blocks delays only its own rider. Give slow storage its own rider
   and a wave deep enough to cover the stall.
-- `Synced` uses `f64`, which most microcontrollers compute in software. Its cost on
-  real chips has not been measured yet.
+- `Synced` uses `f64`, which most microcontrollers compute in software. `Kalman` works
+  with `f32`, but multiplies many matrices per reading. Neither has been measured on
+  real chips yet.
 - Operators need `f32` or `f64`. Fixed-point is not supported yet.
 
 ## Roadmap
 
-1. Fusion: a Kalman filter that weighs aligned sensors by their noise
+1. Measure speed and memory on real chips
 2. Buffered storage sinks for flash
-3. Fixed-point operators
+3. A filter for 3D orientation
+4. Fixed-point operators
 
 ## Using it
 
