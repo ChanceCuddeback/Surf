@@ -276,6 +276,9 @@ fn it_leaves_as_little_tilt_as_documented() {
     }
 }
 
+/// When the calibrator has nothing to say.
+const NOTHING: [Progress<f64>; 0] = [];
+
 fn waiting(progress: Option<&Progress<f64>>) -> Poses {
     match progress {
         Some(Progress::Waiting(poses)) => *poses,
@@ -288,7 +291,7 @@ fn it_guides_through_the_sides_in_any_order() {
     let mut bench = cheap(1);
     let mut calibrator = Calibrator::new();
     // Nothing happens before the start.
-    assert!(bench.hold(&mut calibrator, Vector3::z(), 2.0).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, Vector3::z(), 2.0), NOTHING);
 
     let first = bench.start(&mut calibrator);
     let poses = waiting(Some(&first));
@@ -307,15 +310,15 @@ fn it_guides_through_the_sides_in_any_order() {
     }
     // The same side again says nothing new.
     let again = Side::ZUp.up::<f64>() + Vector3::x() * 0.2;
-    assert!(bench.hold(&mut calibrator, again, 2.0).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, again, 2.0), NOTHING);
     // Too short.
     let last = Side::YDown.up::<f64>();
-    assert!(bench.hold(&mut calibrator, last, 0.8).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, last, 0.8), NOTHING);
 
     let said = bench.hold(&mut calibrator, last, 1.2);
     assert!(matches!(said[..], [Progress::Done(_)]), "{said:?}");
     // Then it rests.
-    assert!(bench.hold(&mut calibrator, Vector3::z(), 2.0).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, Vector3::z(), 2.0), NOTHING);
 }
 
 #[test]
@@ -345,7 +348,7 @@ fn it_waits_only_so_long() {
     }
     let said = bench.hold(&mut calibrator, Vector3::z(), 11.0);
     assert_eq!(said, [Progress::Failed(Failure::TooSlow)]);
-    assert!(bench.hold(&mut calibrator, Vector3::x(), 2.0).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, Vector3::x(), 2.0), NOTHING);
 }
 
 #[test]
@@ -396,7 +399,7 @@ fn a_device_on_a_turntable_is_not_still() {
     let mut calibrator = Calibrator::new();
     bench.start(&mut calibrator);
     bench.truth.gyro_offset = Vector3::new(0.0, 0.0, 0.5);
-    assert!(bench.hold(&mut calibrator, Vector3::z(), 3.0).is_empty());
+    assert_eq!(bench.hold(&mut calibrator, Vector3::z(), 3.0), NOTHING);
 }
 
 #[test]
