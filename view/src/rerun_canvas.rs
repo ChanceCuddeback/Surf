@@ -3,7 +3,12 @@ use std::{collections::HashSet, path::PathBuf};
 use anyhow::Context;
 use rerun::{RecordingStream, RecordingStreamBuilder};
 
+use surf::nalgebra::Isometry3;
+
 use crate::Canvas;
+
+/// Everything that has a place in space is below this, so that it shares one 3D view.
+const SPACE: &str = "space";
 
 /// Where the pictures go.
 #[derive(Clone, Debug)]
@@ -60,6 +65,16 @@ impl RerunCanvas {
         Ok(self.stream.flush_blocking()?)
     }
 
+    /// Tells the viewer which way is up.
+    fn upright(&mut self) {
+        if self.styled.insert(SPACE.into()) {
+            let up = rerun::ViewCoordinates::RIGHT_HAND_Z_UP();
+            if let Err(error) = self.stream.log_static(SPACE, &up) {
+                eprintln!("could not set the directions: {error}");
+            }
+        }
+    }
+
     fn log(&self, path: &str, what: &impl rerun::AsComponents) {
         if let Err(error) = self.stream.log(path, what) {
             eprintln!("could not draw {path}: {error}");
@@ -87,6 +102,46 @@ impl Canvas for RerunCanvas {
 
     fn list(&mut self, path: &str, values: &[f64]) {
         self.log(path, &rerun::BarChart::new(values.to_vec()));
+    }
+
+    fn points(&mut self, path: &str, points: &[[f32; 3]], brightness: Option<&[f32]>) {
+        self.upright();
+        // Not below the pose, since they are already where they belong.
+        let path = format!("{SPACE}/points/{path}");
+        if points.is_empty() {
+            return self.log(&path, &rerun::Clear::flat());
+        }
+        let gray = |b: &f32| {
+            // Dark ones should be visible too.
+            let b = (55.0 + 200.0 * b) as u8;
+            rerun::Color::from_rgb(b, b, b)
+        };
+        // One screen unit is a pixel, more or less.
+        let mut cloud = rerun::Points3D::new(points.iter().copied())
+            .with_radii([rerun::Radius::new_ui_points(1.5)]);
+        if let Some(brightness) = brightness {
+            cloud = cloud.with_colors(brightness.iter().map(gray));
+        }
+        self.log(&path, &cloud);
+    }
+
+    fn pose(&mut self, path: &str, pose: &Isometry3<f64>) {
+        self.upright();
+        let path = format!("{SPACE}/poses/{path}");
+        let [x, y, z] = pose.translation.vector.cast::<f32>().into();
+        let [i, j, k, w] = pose.rotation.coords.cast::<f32>().into();
+        let turned = rerun::Quaternion::from_xyzw([i, j, k, w]);
+        let moved = rerun::Transform3D::from_translation_rotation([x, y, z], turned);
+        self.log(&path, &moved);
+        if self.styled.insert(path.clone()) {
+            // Red points forward, green to the left, blue up.
+            let axes =
+                rerun::Arrows3D::from_vectors([[0.3, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0, 0.0, 0.3]])
+                    .with_colors([0xE0_30_30_FF, 0x30_B0_30_FF, 0x30_60_E0_FF]);
+            if let Err(error) = self.stream.log_static(path.as_str(), &axes) {
+                eprintln!("could not draw {path}: {error}");
+            }
+        }
     }
 
     fn text(&mut self, path: &str, text: &str, alarm: bool) {

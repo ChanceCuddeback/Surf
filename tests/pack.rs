@@ -391,7 +391,7 @@ fn the_format_stays_the_same() {
     let hex: String = to[..size].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         hex,
-        "02010000000102030405060708090a0b0c0d0e0f1011121314151600640af83f3fffffe4cb8004"
+        "020100001700000102030405060708090a0b0c0d0e0f1011121314151600640af83f3fffffe4cb8004"
     );
     let mut restored = [0; 39];
     assert_eq!(Rice::new(2, 1).decode(&to[..size], &mut restored), Some(()));

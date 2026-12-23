@@ -20,5 +20,8 @@ rerun = { version = "=0.40.0", default-features = false, features = ["sdk"] }
 serialport = { version = "4", default-features = false }
 
 [dev-dependencies]
+critical-section = { version = "1", features = ["std"] }
+embassy-sync = "0.8"
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+embedded-io-async = "0.7"
 postcard-schema = { version = "0.2.6", features = ["derive"] }

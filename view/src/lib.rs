@@ -18,10 +18,12 @@
 //! ```
 
 mod rerun_canvas;
+mod space;
 
 use std::collections::HashMap;
 
 use surf::link::{Event, Value};
+use surf::nalgebra::Isometry3;
 use surf::{Sample, postcard_schema::Schema, serde::Serialize};
 
 pub use rerun_canvas::{RerunCanvas, Target};
@@ -44,6 +46,13 @@ pub trait Canvas {
     /// Replaces the list of numbers called `path`.
     fn list(&mut self, path: &str, values: &[f64]);
 
+    /// Replaces the points called `path`, in meters. `brightness` is from 0 to 1. Without any
+    /// points, the old ones go away.
+    fn points(&mut self, path: &str, points: &[[f32; 3]], brightness: Option<&[f32]>);
+
+    /// Moves the thing called `path` in the same space.
+    fn pose(&mut self, path: &str, pose: &Isometry3<f64>);
+
     /// Adds a line of text. `alarm` marks bad news.
     fn text(&mut self, path: &str, text: &str, alarm: bool);
 
@@ -56,6 +65,7 @@ pub struct Painter<C> {
     canvas: C,
     /// The last text of each path, to show only changes.
     texts: HashMap<String, String>,
+    space: space::Space,
     started: bool,
     damaged: u32,
 }
@@ -66,13 +76,15 @@ impl<C: Canvas> Painter<C> {
         Self {
             canvas,
             texts: HashMap::new(),
+            space: space::Space::default(),
             started: false,
             damaged: 0,
         }
     }
 
-    /// Gives back the canvas.
-    pub fn finish(self) -> C {
+    /// Draws what is left, and gives back the canvas.
+    pub fn finish(mut self) -> C {
+        self.place(f64::INFINITY);
         self.canvas
     }
 
@@ -81,6 +93,8 @@ impl<C: Canvas> Painter<C> {
         match event {
             Event::Started { version } => {
                 if self.started {
+                    self.place(f64::INFINITY);
+                    self.space = space::Space::default();
                     self.canvas.restart();
                     self.texts.clear();
                 }
@@ -126,6 +140,8 @@ impl<C: Canvas> Painter<C> {
     }
 
     /// Draws samples whose type is known to this program, such as those of a recording.
+    ///
+    /// Begin with the poses, because scans need to know where the scanner was.
     pub fn samples<T: Serialize + Schema>(
         &mut self,
         name: &str,
@@ -145,15 +161,39 @@ impl<C: Canvas> Painter<C> {
     }
 
     fn sample(&mut self, name: &str, at: f64, timing: f64, tick: f64, value: &Value) {
-        self.canvas.time(at);
         let path = clean(name);
-        if self.batch(&path, at, tick, value).is_none() {
-            self.draw(&path, value);
+        if let Some(pose) = space::pose(value) {
+            let pose = self.space.moved(&path, at, pose);
+            self.place(at);
+            self.canvas.time(at);
+            self.canvas.pose(&path, &pose);
+        } else if let Some(old) = self.space.seen(&path, at, tick, value) {
+            self.canvas.time(at);
+            for sector in old {
+                self.canvas.points(&sector, &[], None);
+            }
+            self.place(at);
+            self.canvas.time(at);
+        } else {
+            self.canvas.time(at);
+            if self.batch(&path, at, tick, value).is_none() {
+                self.draw(&path, value);
+            }
         }
         if timing > 0.0 {
             // Next to the others, since it is about time and not about the value.
             self.canvas
                 .number(&format!("timing_error_ms/{path}"), timing * 1e3);
+        }
+    }
+
+    /// Draws the points whose place in space is known by now.
+    fn place(&mut self, now: f64) {
+        for picture in self.space.ready(now) {
+            self.canvas.time(picture.time);
+            let brightness = picture.brightness.as_deref();
+            self.canvas
+                .points(&picture.path, &picture.points, brightness);
         }
     }
 

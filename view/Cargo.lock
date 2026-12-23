@@ -763,7 +763,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crabsurf",
+ "critical-section",
+ "embassy-sync",
  "embassy-time",
+ "embedded-io-async",
  "postcard-schema",
  "rerun",
  "serialport",
