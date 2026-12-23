@@ -228,7 +228,8 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// changes, and about once per second for those who connect late.
 ///
 /// Read it with [`get`](Self::get) wherever you need it, or let it be the [`Source`] of one rider.
-/// That gets the default first, and then every message that arrives.
+/// That gets every value that a computer sends, but not the default. So a guarded output stays
+/// off until someone has asked for something.
 ///
 /// ```no_run
 /// # use surf::{Pass, Rider, Sample, launch, link::{Link, Setting}, wave::Latest};
@@ -273,7 +274,7 @@ impl<T, M: RawMutex> Setting<T, M> {
         Self {
             state: Mutex::new(RefCell::new(SettingState {
                 current: Sample::new(Instant::MIN, default),
-                fresh: true,
+                fresh: false,
                 news: false,
                 memory: Memory::new(),
                 rider: WakerRegistration::new(),
