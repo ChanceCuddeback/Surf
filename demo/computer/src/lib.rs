@@ -1,7 +1,5 @@
-//! What the programs in this package share.
+//! What the plotter draws, apart from its program so that it can be tested.
 
-mod device;
 mod plot;
 
-pub use device::Device;
 pub use plot::{Action, Plot};

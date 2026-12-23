@@ -52,7 +52,7 @@ describe its types. See the documentation of `crabsurf_view`.
 
 A channel can use any algorithm: `LINK.tx("status").with(Heatshrink)`. To add one, implement
 `surf::codec::Codec` for it: an id, a function to compress and one to restore. Give the
-same type to `Receiver::with` on the computer. Rules:
+same type to `Client::with_codec` on the computer. Rules:
 
 - Every block stands alone, since blocks can get lost.
 - A block that does not get smaller is sent as it is.
@@ -221,7 +221,7 @@ launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins)
     .guarded_by(&HALT));
 
-select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+LINK.connect(&mut usb_tx, &mut usb_rx).await; // both directions, until the cable is unplugged
 ```
 
 **If a function is enough,** no rider is needed. What it returns is the answer:
@@ -237,8 +237,22 @@ runs. An empty line shows what the device takes. For scripts there is `--send`:
 cargo run -- serial:/dev/ttyACM0 --send "gain 0.5" "valve Close"
 ```
 
-In your own program, use `surf::link::Remote`. Define the messages once for both sides, and the
+In your own program, use `surf::link::Client`. Define the messages once for both sides, and the
 compiler checks names and types. See [SHARED_MESSAGES.md](SHARED_MESSAGES.md).
+
+```rust
+let mut pump = Client::connect(port, &PUMP)?;               // or `Client::tcp(address, &PUMP)`
+let answer = pump.ask(PUMP.valve, &Valve::Close, limit, |_| {})?;
+```
+
+- `connect` compares the definitions with those of the device. What arrives meanwhile comes with
+  the first `poll`.
+- `poll` hands over what has arrived and sends what is due. Call it all the time.
+- `send` does not wait, and `answer_to` gives you the answer later. `ask` waits for it.
+- The port has to give up reading after about 20 ms. `Client::tcp` sets that. For a serial port, do
+  it yourself: `serialport::new(path, 115_200).timeout(Duration::from_millis(20)).open()?`.
+- If the cable was unplugged, put a new port in place: `*pump.port_mut() = port`.
+- For async programs, `Receiver` and `Remote` do the same without any input or output.
 
 ### Settings and commands
 
@@ -299,7 +313,9 @@ same clock tick as in the run before.
 - `CAP` is the number of commands that can wait. A finished one also keeps its place until its
   time limit or until the next one from the same computer. If several computers send
   commands, use short time limits.
-- The buffer for `listen` has to be as large as the largest message, plus 48 bytes.
+- `LINK.connect` needs the size of a frame as memory for messages. To save some, use `LINK.run` and
+  `LINK.listen` side by side. The buffer for `listen` has to be as large as the largest message, plus
+  48 bytes.
 - The black box does not record messages by itself. Record what your rider makes of them.
 
 ## Still open

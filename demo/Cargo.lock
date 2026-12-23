@@ -216,7 +216,6 @@ dependencies = [
  "crabsurf",
  "critical-section",
  "embassy-executor",
- "embassy-futures",
  "embassy-time",
  "fan-messages",
  "port",

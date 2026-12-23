@@ -44,9 +44,12 @@ let valve = LINK.rx(PUMP.valve, &VALVE);
 The program on the computer:
 
 ```rust
-let receipt = remote.send(PUMP.valve, &Valve::Close, limit, now)?;
-let answer = remote.answer_to(receipt);               // Option<Answer<Result<(), Jammed>>>
-let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
+let mut pump = Client::tcp(address, &PUMP)?;          // compares the definitions
+let receipt = pump.send(PUMP.valve, &Valve::Close, limit)?;
+pump.poll(|event| {
+    let reading = PUMP.temperature.read(event);       // Option<Reading<f32>>
+})?;
+let answer = pump.answer_to(receipt);                 // Option<Answer<Result<(), Jammed>>>
 ```
 
 ## What is checked, and when
@@ -57,7 +60,7 @@ let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
 | two messages in the same direction with the same name | when compiling |
 | firmware and program built from different versions | when connecting |
 
-For the last one there is `remote.check(&PUMP)`. It compares names, kinds and types with
+A `Client` does the last one when it connects, with `Remote::check`. That compares names, kinds and types with
 what the device has announced, and lists the differences, such as "gain: f64 on the device, f32
 in this program" or "valve: the device does not have it". It needs one full round of
 announcements, which takes up to a second. Messages that only the device knows are fine. It

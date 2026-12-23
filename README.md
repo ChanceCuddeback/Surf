@@ -292,7 +292,7 @@ launch!(spawner, filter = Rider::new(
     my_filter(),
     (SMOOTH.tx(), LINK.tx("smooth")),
 ));
-LINK.run(&mut usb).await; // or a serial port, or a network socket
+LINK.connect(usb_tx, usb_rx).await; // or a serial port, or a network socket
 ```
 
 Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Surf/tree/main/view),
@@ -342,10 +342,23 @@ surf::messages! {
 }
 
 LINK.rx(PUMP.valve, &VALVE);                                   // firmware
-remote.send(PUMP.valve, &Valve::Close, limit, now)?;           // computer
+pump.send(PUMP.valve, &Valve::Close, limit)?;                  // computer
 ```
 
 See [docs/SHARED_MESSAGES.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/SHARED_MESSAGES.md).
+
+Your own program on the computer needs only a few lines:
+
+```rust,ignore
+let mut pump = Client::tcp("192.168.1.20:9870", &PUMP)?; // or `connect` with a serial port
+loop {
+    pump.poll(|event| {
+        if let Some(reading) = PUMP.temperature.read(event) {
+            println!("{:.1} C", reading.value);
+        }
+    })?;
+}
+```
 
 Type `gain 0.5` in the viewer's terminal to send it. A command is carried out at most once, and
 the answer says whether it was, even if the connection drops data or the device restarts.

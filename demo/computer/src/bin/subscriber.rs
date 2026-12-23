@@ -4,12 +4,13 @@
 
 use std::time::{Duration, Instant};
 
-use fan_computer::Device;
+use anyhow::Context;
 use fan_messages::FAN;
-use surf::link::Answer;
+use surf::link::{Answer, Client};
 
 fn main() -> anyhow::Result<()> {
-    let mut device = Device::connect("127.0.0.1:9870", &FAN)?;
+    let device = Client::tcp("127.0.0.1:9870", &FAN);
+    let mut device = device.context("start the controller first, with `cargo run`")?;
     println!("connected");
 
     let mut next = Instant::now();
@@ -48,9 +49,9 @@ fn main() -> anyhow::Result<()> {
 
         if next <= Instant::now() {
             next += Duration::from_secs(5);
-            asked = Some(device.send(FAN.peak, &())?);
+            asked = Some(device.send(FAN.peak, &(), Duration::from_secs(1))?);
         }
-        if let Some(answer) = asked.and_then(|asked| device.remote.answer_to(asked)) {
+        if let Some(answer) = asked.and_then(|asked| device.answer_to(asked)) {
             match answer {
                 Answer::Done(Some(peak)) => println!("           highest so far: {peak:.1} C"),
                 Answer::Done(None) => println!("           nothing measured since"),

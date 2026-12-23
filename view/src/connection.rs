@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::TcpStream,
     path::PathBuf,
     time::Duration,
@@ -19,9 +19,6 @@ pub(crate) enum Source {
     Serial(String, u32),
     File(PathBuf),
 }
-
-/// The second one is missing if messages cannot be sent there.
-pub(crate) type Connection = (Box<dyn Read>, Option<Box<dyn Write>>);
 
 impl Source {
     pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
@@ -40,7 +37,7 @@ impl Source {
         })
     }
 
-    pub(crate) fn open(&self) -> anyhow::Result<Connection> {
+    fn open(&self) -> anyhow::Result<Ends> {
         Ok(match self {
             Self::Tcp(address) => {
                 let stream = TcpStream::connect(address)?;
@@ -57,19 +54,66 @@ impl Source {
     }
 }
 
-/// Reads what is there, or nothing if that takes too long. `None` at the end.
-pub(crate) fn read(from: &mut dyn Read, buffer: &mut [u8]) -> std::io::Result<Option<usize>> {
-    match from.read(buffer) {
-        Ok(0) => Ok(None),
-        Ok(size) => Ok(Some(size)),
-        Err(e)
-            if matches!(
-                e.kind(),
-                ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
-            ) =>
-        {
-            Ok(Some(0))
+/// The second one is missing if messages cannot be sent there.
+type Ends = (Box<dyn Read>, Option<Box<dyn Write>>);
+
+/// A connection that can be plugged in again, and that keeps a copy of what comes in.
+#[derive(Default)]
+pub(crate) struct Cable {
+    ends: Option<Ends>,
+    record: Option<File>,
+    /// Why the copy could not be written. This should end the program.
+    failed: Option<io::Error>,
+}
+
+impl Cable {
+    pub(crate) fn new(record: Option<File>) -> Self {
+        Self {
+            record,
+            ..Self::default()
         }
-        Err(error) => Err(error),
+    }
+
+    pub(crate) fn plug(&mut self, source: &Source) -> anyhow::Result<()> {
+        self.ends = Some(source.open()?);
+        Ok(())
+    }
+
+    /// Reports whether the copy is complete so far.
+    pub(crate) fn recorded(&mut self) -> anyhow::Result<()> {
+        match self.failed.take() {
+            Some(error) => Err(error).context("cannot record"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Read for Cable {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let (from, _) = self.ends.as_mut().ok_or(ErrorKind::NotConnected)?;
+        let size = from.read(to)?;
+        if let Some(file) = &mut self.record
+            && let Err(error) = file.write_all(&to[..size])
+        {
+            self.failed = Some(error);
+        }
+        Ok(size)
+    }
+}
+
+impl Write for Cable {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match &mut self.ends {
+            Some((_, Some(to))) => to.write(bytes),
+            Some((_, None)) => Err(io::Error::other("a file does not take messages")),
+            None => Err(ErrorKind::NotConnected.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.ends {
+            Some((_, Some(to))) => to.flush(),
+            _ => Ok(()),
+        }
     }
 }

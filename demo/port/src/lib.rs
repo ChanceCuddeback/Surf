@@ -1,5 +1,5 @@
-//! Stands in for the USB or serial port of a chip: whoever connects gets what is sent from then on, and can
-//! send something back.
+//! Stands in for the USB or serial port of a chip: whoever connects gets what is sent from then
+//! on, and can send something back.
 
 use std::{
     convert::Infallible,

@@ -75,7 +75,6 @@ default-run = "crabsurf-demo"
 crabsurf = { workspace = true, features = ["heatshrink", "std"] }
 critical-section.workspace = true
 embassy-executor.workspace = true
-embassy-futures.workspace = true
 embassy-time.workspace = true
 fan-messages.workspace = true
 port.workspace = true
