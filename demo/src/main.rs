@@ -1,14 +1,15 @@
-//! A fan controller you can run on your computer: `cargo run` in this folder.
+//! The firmware of a fan controller, which also runs on your computer.
 //!
-//! After a few seconds the thermometer dies. Watch the fan go to its safe state, which is
-//! not "off", while the rest keeps running.
+//! Start these in the `demo` folder, each in its own terminal:
 //!
-//! It also streams everything to port 9870. To see it live, start this in the `view` folder:
-//! `cargo run -- tcp:127.0.0.1:9870`. There you can type messages to the fan controller:
+//! - `cargo run` for this one
+//! - `cargo run --bin plotter` to see a plot, and to change settings with keys
+//! - `cargo run --bin subscriber` for a small program to copy from
 //!
-//! - `fan_on_above 30` changes the temperature at which the fan starts.
-//! - `peak` asks for the highest temperature so far and forgets it.
-//! - `stop` puts everything into its safe state. Nothing can undo that but a restart.
+//! What they say to each other is defined once, in `messages/src/lib.rs`.
+//!
+//! After a minute the thermometer dies. Watch the fan go to its safe state, which is not
+//! "off", while the rest keeps running.
 //!
 //! On a chip, only `Thermometer`, `Fan`, `Port`, the watchdog and the executor setup would
 //! change.
@@ -18,9 +19,8 @@ mod port;
 use embassy_executor::Spawner;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
-use embassy_time::{Duration, Instant};
-use postcard_schema::Schema;
-use serde::Serialize;
+use embassy_time::{Duration, Instant, Timer};
+use fan_messages::{FAN, FAN_ON_ABOVE, Fault};
 use surf::{
     Either, Merge, Pass, RideExt, Rider, Sample, Sink, Uncertain,
     codec::{Heatshrink, Plain},
@@ -35,18 +35,11 @@ use surf::{
 
 use crate::port::{Ear, Port};
 
-#[derive(Clone, Copy, Debug, Serialize, Schema)]
-enum Fault {
-    Requested,
-    NoTemperature,
-    RiderStuck,
-}
-
 static HALT: Halt<Raw, Fault, 1> = Halt::new();
 static LINK: Link<Raw, 8_192> = Link::new(1);
 
 /// In degrees Celsius. The check keeps typing mistakes away from the fan.
-static FAN_ON_ABOVE: Setting<Raw, f32> = Setting::checked(|t| (15.0..=40.0).contains(t));
+static LIMIT: Setting<Raw, f32> = Setting::checked(|t| (15.0..=40.0).contains(t));
 static PEAK: Commands<Raw, (), Option<f32>> = Commands::new();
 static STOP: Commands<Raw, ()> = Commands::new();
 
@@ -66,7 +59,7 @@ impl Sensor for Thermometer {
 
     async fn read(&mut self) -> f32 {
         self.reads += 1;
-        if self.reads > 200 {
+        if self.reads > 1_200 {
             std::future::pending::<()>().await;
         }
         let noise = if self.reads.is_multiple_of(2) {
@@ -81,13 +74,14 @@ impl Sensor for Thermometer {
 struct Fan {
     on: bool,
     link: Tx<bool>,
+    /// Shows the limit that counts right now, whoever has changed it.
+    limit: Tx<f32>,
 }
 
 impl Fan {
     fn switch(&mut self, on: bool) {
         self.on = on;
         let now = Instant::now();
-        self.link.send(&Sample::new(now, on));
         let state = if on { "ON" } else { "OFF" };
         println!("{:>6} ms  fan {state}", now.as_millis());
     }
@@ -96,9 +90,11 @@ impl Fan {
 /// Gets every temperature, so that silence means something is wrong.
 impl Sink<Sample<Uncertain<f32>>> for Fan {
     async fn put(&mut self, temperature: Sample<Uncertain<f32>>) {
-        let limit = FAN_ON_ABOVE.get().map_or(27.0, |limit| limit.value);
+        let value = temperature.value.value;
+        let limit = LIMIT.get().map_or(FAN_ON_ABOVE, |limit| limit.value);
+        self.limit.send(&temperature.map(|_| limit));
         // Between the two limits it stays as it is.
-        let on = match temperature.value.value {
+        let on = match value {
             t if t >= limit => true,
             t if t <= limit - 3.0 => false,
             _ => self.on,
@@ -106,6 +102,8 @@ impl Sink<Sample<Uncertain<f32>>> for Fan {
         if on != self.on {
             self.switch(on);
         }
+        // Even if nothing has changed, because someone may have just started to listen.
+        self.link.send(&temperature.map(|_| on));
     }
 }
 
@@ -113,6 +111,7 @@ impl SafeState for Fan {
     async fn make_safe(&mut self) {
         // Nobody knows how hot it is now, so cool as much as possible.
         self.switch(true);
+        self.link.send(&Sample::new(Instant::now(), true));
     }
 }
 
@@ -150,7 +149,7 @@ async fn main(spawner: Spawner) {
     launch!(spawner, acquire[thermometer: Thermometer] = Rider::new(
         Sampler::every(Duration::from_millis(50), thermometer),
         Pass,
-        (RAW.tx(Overflow::DropOldest).unwrap(), LINK.tx("temperature")),
+        (RAW.tx(Overflow::DropOldest).unwrap(), LINK.tx(FAN.temperature)),
     ));
     launch!(
         spawner,
@@ -165,7 +164,7 @@ async fn main(spawner: Spawner) {
             })),
             (
                 SMOOTH.tx(Overflow::DropOldest).unwrap(),
-                LINK.tx("smooth").with(Heatshrink)
+                LINK.tx(FAN.smooth).with(Heatshrink)
             ),
         )
     );
@@ -176,7 +175,8 @@ async fn main(spawner: Spawner) {
             Pass,
             Fan {
                 on: false,
-                link: LINK.tx("fan")
+                link: LINK.tx(FAN.on),
+                limit: LINK.tx(FAN.limit)
             }
         )
         .guarded_by(&HALT)
@@ -189,14 +189,14 @@ async fn main(spawner: Spawner) {
     launch!(
         spawner,
         peak = Rider::new(
-            Merge::new(SMOOTH.rx().unwrap(), LINK.rx("peak", &PEAK)),
+            Merge::new(SMOOTH.rx().unwrap(), LINK.rx(FAN.peak, &PEAK)),
             Pass,
             Peak(None)
         )
     );
-    LINK.rx("fan_on_above", &FAN_ON_ABOVE);
-    spawner.spawn(stop(LINK.rx("stop", &STOP)).unwrap());
-    spawner.spawn(report(LINK.tx("fault")).unwrap());
+    LINK.rx(FAN.fan_on_above, &LIMIT);
+    spawner.spawn(stop(LINK.rx(FAN.stop, &STOP)).unwrap());
+    spawner.spawn(report(LINK.tx(FAN.fault)).unwrap());
     spawner.spawn(stream(Port::open("127.0.0.1:9870")).unwrap());
 
     // On a chip, the closure would feed the hardware watchdog.
@@ -210,6 +210,11 @@ async fn report(link: Tx<Fault>) {
     let fault = HALT.tripped().await;
     link.send(&Sample::new(Instant::now(), fault));
     println!("           FAULT: {fault:?}");
+    loop {
+        // For those who start to listen later.
+        Timer::after(Duration::from_secs(1)).await;
+        link.send(&Sample::new(Instant::now(), fault));
+    }
 }
 
 #[embassy_executor::task]

@@ -1,0 +1,11 @@
+[package]
+name = "fan-messages"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "What the fan controller says and hears, for both sides"
+
+[dependencies]
+crabsurf = { path = "../..", features = ["stream"] }
+postcard-schema = { version = "0.2.6", features = ["derive"] }
+serde = { version = "1", default-features = false, features = ["derive"] }

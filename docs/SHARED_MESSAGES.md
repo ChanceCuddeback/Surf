@@ -1,11 +1,11 @@
 # Shared message definitions
 
-**Status: proposal.** Nothing of this is built yet.
+**Status: done.** The fan controller in `demo` uses it, with two programs on the computer.
 
 ## Why
 
-Firmware and the program on the computer have to agree on names and types. Today each side
-writes them down by itself, so a typo or a changed type is noticed only when the program runs.
+Firmware and the program on the computer have to agree on names and types. If each
+side writes them down by itself, a typo or a changed type is noticed only when the program runs.
 Older projects solved this with a table of message ids, which has to be kept in step by hand.
 
 **Goal:** every message is defined once, and the compiler checks both sides against it.
@@ -42,7 +42,7 @@ The program on the computer:
 
 ```rust
 let receipt = remote.send(PUMP.valve, &Valve::Close, limit, now)?;
-let answer = remote.answer_to(&receipt);              // Option<Answer<Result<(), Jammed>>>
+let answer = remote.answer_to(receipt);               // Option<Answer<Result<(), Jammed>>>
 let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
 ```
 
@@ -51,19 +51,19 @@ let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
 | Mistake | Noticed |
 |---|---|
 | typo in a name, wrong type, sending to a stream | when compiling |
-| two messages with the same field name | when compiling |
-| two fields with the same `= "name"` | when the device starts |
+| two messages in the same direction with the same name | when compiling |
 | firmware and program built from different versions | when connecting |
 
 For the last one there is `remote.check(&PUMP)`. It compares names, kinds and types with
-what the device has announced, and lists the differences, such as "gain: the device takes
-f64, this program sends f32" or "the device has no valve". It needs one full round of
+what the device has announced, and lists the differences, such as "gain: f64 on the device, f32
+in this program" or "valve: the device does not have it". It needs one full round of
 announcements, which takes up to a second. Messages that only the device knows are fine.
 
 ## What stays the same
 
 - **The bytes on the wire.** A message still carries a channel number of 1 byte, which the
-  device assigns when it starts. Nobody has to write that number down.
+  device assigns when it starts. Nobody has to write that number down. The only addition is a
+  short record that ends each round of announcements.
 - **The viewer.** It still works with any firmware, because the device describes itself.
 - **Settings and commands** keep their guarantees, such as at most once.
 - **Plain names.** `LINK.tx::<f32>("temperature")` still works, for quick experiments.
@@ -97,10 +97,20 @@ two hashes: it shows what is different.
 - **Other languages.** If they come, a program can export the definitions, because they include
   the full types.
 
-## How it gets tested
+## The demo
 
-- Examples that must not compile: wrong type, wrong kind, unknown name, duplicate name.
-- Through a simulated link: all three kinds from a definition to a definition.
-- `check` against firmware with a missing, a changed and an additional message.
-- The tests for commands in bad connections stay and use definitions.
-- The fan controller in `demo` gets a shared crate, and a small program that uses it.
+| Folder | What it is |
+|---|---|
+| `demo/messages` | the definitions, used by all others |
+| `demo` | the firmware: `cargo run` |
+| `demo/computer` | `cargo run --bin subscriber`, the short one to copy from |
+| | `cargo run --bin plotter`, a live plot in the terminal that is controlled with keys |
+
+Start each one in its own terminal, all in the `demo` folder. Rerun works as before: run
+`cargo run -- tcp:127.0.0.1:9870` in `view`.
+
+## Good to know
+
+- `Stream::read` gives you values that own their data. A `Strip` of a camera image borrows it, so
+  use the viewer for images, or read the event yourself.
+- A `Remote` keeps up to 1000 answers that nobody has asked for.

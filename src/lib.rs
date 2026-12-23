@@ -16,6 +16,8 @@ pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;
+#[cfg(feature = "stream")]
+pub mod def;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod halt;

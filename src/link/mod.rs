@@ -91,14 +91,17 @@ use crate::{
     Sample, Sink,
     black_box::CHECKSUM,
     codec::{Codec, Plain},
+    def::{self, Definition},
     ring::{FRAME as RING_FRAME, Ring, frame},
 };
 use inbox::Envelope;
-pub use inbox::{Commands, Inbox, Kind, Order, Outcome, Setting, Ticket};
+pub use inbox::{Commands, Defined, Inbox, Kind, Order, Outcome, Setting, Ticket};
 #[cfg(feature = "std")]
 pub use receiver::{Channel, Event, Input, Receiver};
 #[cfg(feature = "std")]
-pub use remote::{Answer, Receipt, Refusal, Remote, Reply, SendError};
+pub use remote::{
+    Answer, Difference, Mismatch, Reading, Receipt, Refusal, Remote, Reply, SendError,
+};
 #[cfg(feature = "std")]
 pub use value::Value;
 
@@ -152,6 +155,8 @@ enum Control<'a> {
         number: u32,
         outcome: Outcome,
     },
+    /// That was everything: so many channels and inputs.
+    Described { channels: u8, inputs: u8 },
 }
 
 /// Messages to the device about the stream itself. New ones go at the end.
@@ -278,21 +283,24 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         self.state.lock(|state| f(&mut state.borrow_mut()))
     }
 
-    /// Opens a channel for samples of `T`.
+    /// Opens a channel for samples of `T`. `definition` comes from
+    /// [`messages!`](crate::messages), or is just a name.
     ///
     /// `T` needs `Serialize` from `serde` and `Schema` from `postcard-schema`, both of which can
     /// be derived. `Schema` does not know `usize`, so use a `u32` in your types.
     ///
     /// # Panics
     ///
-    /// If there are more channels than `CHANNELS`, or if the description of the type does not
-    /// fit into a frame.
+    /// If there are more channels than `CHANNELS`, if there is another one with this name, or if
+    /// the description of the type does not fit into a frame.
     pub fn tx<T: Serialize + Schema>(
         &self,
-        name: &'static str,
+        definition: impl Into<def::Stream<T>>,
     ) -> LinkTx<'_, T, Plain, M, BYTES, FRAME, CHANNELS> {
-        let schema = T::SCHEMA;
+        let (name, schema) = (definition.into().name(), T::SCHEMA);
         let channel = self.with(|state| {
+            let known = state.channels.iter().any(|c| c.name == name);
+            assert!(!known, "two channels have the same name");
             let channel = state.channels.len() as u8;
             let added = state.channels.push(Announcement { name, schema });
             added.is_ok().then_some(channel)
@@ -316,17 +324,25 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     }
 
     /// Opens an input, so that a computer can send messages to `inbox`. Gives it back as the
-    /// source for a rider.
+    /// source for a rider. `definition` comes from [`messages!`](crate::messages), or is just a
+    /// name.
     ///
     /// The names of inputs and channels do not get into each other's way, so a setting and
     /// a channel that shows it can have the same name. [`listen`](Self::listen) has to run.
     ///
     /// # Panics
     ///
-    /// If there are more inputs than `CHANNELS`, or if the description of a type does not fit
-    /// into a frame.
-    pub fn rx<I: Inbox>(&self, name: &'static str, inbox: &'static I) -> &'static I {
+    /// If there are more inputs than `CHANNELS`, if there is another one with this name, or if
+    /// the description of a type does not fit into a frame.
+    pub fn rx<I: Defined>(
+        &self,
+        definition: impl Into<I::Definition>,
+        inbox: &'static I,
+    ) -> &'static I {
+        let name = definition.into().describe().name;
         let input = self.with(|state| {
+            let known = state.inputs.iter().any(|input| input.name == name);
+            assert!(!known, "two inputs have the same name");
             let input = state.inputs.len() as u8;
             let added = state.inputs.push(Entrance { name, inbox });
             added.is_ok().then_some(input)
@@ -678,7 +694,11 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             self.control(out, &answers).await?;
             self.control(out, &takes).await?;
         }
-        Ok(())
+        let described = self.with(|state| Control::Described {
+            channels: state.channels.len() as u8,
+            inputs: state.inputs.len() as u8,
+        });
+        self.control(out, &described).await
     }
 
     async fn control<W: Write>(&self, out: &mut W, message: &Control<'_>) -> Result<(), W::Error> {

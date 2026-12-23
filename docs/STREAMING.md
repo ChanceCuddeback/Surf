@@ -17,6 +17,8 @@ cd demo && cargo run                        # terminal 1
 cd view && cargo run -- tcp:127.0.0.1:9870  # terminal 2
 ```
 
+Without Rerun, `cargo run --bin plotter` in `demo` draws a live plot in the terminal.
+
 The viewer needs Rerun 0.40.0: `cargo install rerun-cli@0.40.0 --locked` or
 `pip install rerun-sdk==0.40.0`. Without it, add `--save out.rrd` and open the file later or
 elsewhere. For a real device use `serial:/dev/ttyACM0` or similar.
@@ -204,8 +206,8 @@ runs. An empty line shows what the device takes. For scripts there is `--send`:
 cargo run -- serial:/dev/ttyACM0 --send "gain 0.5" "valve Close"
 ```
 
-In your own program, use `surf::link::Remote`. It checks the type before anything is sent. Try
-it with the fan controller in `demo`.
+In your own program, use `surf::link::Remote`. Define the messages once for both sides, and the
+compiler checks names and types. See [SHARED_MESSAGES.md](SHARED_MESSAGES.md).
 
 ### Settings and commands
 

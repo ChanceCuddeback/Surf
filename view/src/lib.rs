@@ -135,7 +135,10 @@ impl<C: Canvas> Painter<C> {
                 self.canvas.text("link", &text, false);
             }
             // Those are for whoever sends messages.
-            Event::Clock { .. } | Event::Welcome { .. } | Event::Answer { .. } => {}
+            Event::Described
+            | Event::Clock { .. }
+            | Event::Welcome { .. }
+            | Event::Answer { .. } => {}
             Event::Dropped(records) => {
                 let text = format!("the device dropped {records} records, the link is too slow");
                 self.canvas.text("link", &text, true);

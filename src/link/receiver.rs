@@ -42,6 +42,10 @@ enum Control {
         number: u32,
         outcome: Outcome,
     },
+    Described {
+        channels: u8,
+        inputs: u8,
+    },
 }
 
 /// What a device said about one of its channels.
@@ -93,6 +97,9 @@ pub enum Event<'a> {
     },
     /// The device takes messages for this input. See [`Remote`](super::Remote).
     Accepts(&'a Input),
+    /// The device has described all its channels and inputs, and nothing of that got lost. Comes
+    /// about once per second.
+    Described,
     /// What the clock of the device showed when it sent this, about once per second.
     Clock {
         /// In ticks since the start.
@@ -378,6 +385,12 @@ impl Receiver {
                 outcome,
                 answer: rest,
             }),
+            Control::Described { channels, inputs } => {
+                let known = (self.channels.len(), self.inputs.len());
+                if self.device.is_some() && known == (channels.into(), inputs.into()) {
+                    each(Event::Described);
+                }
+            }
             Control::Lost(total) => {
                 if let Some(device) = &mut self.device {
                     let new = total.saturating_sub(device.lost);

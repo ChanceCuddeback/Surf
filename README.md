@@ -287,6 +287,24 @@ launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 LINK.rx("valve", &VALVE).serve(async |valve| pins.turn(valve).await).await;
 ```
 
+Define the messages once, in a crate that firmware and computer share, and the compiler checks
+both sides:
+
+```rust,ignore
+surf::messages! {
+    pub PUMP: Pump {
+        temperature: Stream<f32>,
+        gain: Setting<f32>,
+        valve: Command<Valve, Result<(), Jammed>>,
+    }
+}
+
+LINK.rx(PUMP.valve, &VALVE);                                   // firmware
+remote.send(PUMP.valve, &Valve::Close, limit, now)?;           // computer
+```
+
+See [docs/SHARED_MESSAGES.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/SHARED_MESSAGES.md).
+
 Type `gain 0.5` in the viewer's terminal to send it. A command is carried out at most once, and
 the answer says whether it was, even if the connection drops data or the device restarts.
 
