@@ -43,7 +43,11 @@ pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
 pub use merge::{Either, InOrder, Merge};
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
+#[cfg(feature = "stream")]
+pub use postcard_schema;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
 pub use uncertain::Uncertain;
 pub use wake::Wake;
+#[cfg(feature = "black-box")]
+pub use {postcard, serde};

@@ -19,7 +19,7 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and all five steps below. Everything builds for four chip families in CI. Nothing has run on
+Kalman filter, and steps 1 to 5 below. Everything builds for four chip families in CI. Nothing has run on
 real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
@@ -144,6 +144,16 @@ shows whether they did.
 **Still to do.** Measure how long it takes to record one item on a real chip. Compression:
 timestamps take almost half the space, so `gortsz` or `tsz-compress` may be worth a look.
 
+## Step 6: streaming
+
+The design is in [docs/STREAMING.md](docs/STREAMING.md).
+
+1. A stream format, pluggable compression and a viewer. **Done.**
+2. A codec for sensors, and batches of samples. Also for the black box.
+3. Lidar: point clouds.
+4. Cameras: images in strips.
+5. Messages to the device, with riders as the hooks.
+
 ## Later
 
 - Measure speed and memory on real chips. This may change the filter and clock sync.
@@ -154,6 +164,6 @@ timestamps take almost half the space, so `gortsz` or `tsz-compress` may be wort
 
 ## Not planned
 
-- A scheduler, a robotics framework or a message format between machines. Embassy and
-  other projects do these well.
-- Our own matrix, compression or flash library.
+- A scheduler or a robotics framework. Embassy and other projects do these well.
+- Our own matrix or flash library, or general-purpose compression. A small codec for sensor
+  data is the exception, because existing libraries hardly shrink noisy readings.

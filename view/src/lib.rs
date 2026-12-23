@@ -1,0 +1,263 @@
+//! Shows streams and recordings from `crabsurf` devices in the Rerun viewer.
+//!
+//! The program in this package does it for live streams, without knowing the firmware. Use the
+//! library to show other things, such as a black box recording whose types your program
+//! knows:
+//!
+//! ```no_run
+//! # fn main() -> anyhow::Result<()> {
+//! use crabsurf_view::{Painter, RerunCanvas, Target};
+//! use surf::{Sample, black_box::Recording};
+//!
+//! let bytes = std::fs::read("fault.bin")?;
+//! let recording = Recording::parse(&bytes)?;
+//! let mut painter = Painter::new(RerunCanvas::new("fault", Target::Spawn)?);
+//! painter.samples("temperature", recording.items::<Sample<f32>>(0))?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod rerun_canvas;
+
+use std::collections::HashMap;
+
+use surf::link::{Event, Value};
+use surf::{Sample, postcard_schema::Schema, serde::Serialize};
+
+pub use rerun_canvas::{RerunCanvas, Target};
+
+/// How far the lines around an uncertain value are from it, in standard deviations. The true
+/// value is between them about 95% of the time.
+const BAND: f64 = 2.0;
+
+/// Lists that are longer become one picture instead of one line per element.
+const LINES: usize = 16;
+
+/// Where things get drawn.
+pub trait Canvas {
+    /// Everything after this happened at `seconds` since the device started.
+    fn time(&mut self, seconds: f64);
+
+    /// Adds a point to the line called `path`. Slashes group lines that belong together.
+    fn number(&mut self, path: &str, value: f64);
+
+    /// Replaces the list of numbers called `path`.
+    fn list(&mut self, path: &str, values: &[f64]);
+
+    /// Adds a line of text. `alarm` marks bad news.
+    fn text(&mut self, path: &str, text: &str, alarm: bool);
+
+    /// The device restarted, so time starts again.
+    fn restart(&mut self);
+}
+
+/// Decides how each kind of value is drawn.
+pub struct Painter<C> {
+    canvas: C,
+    /// The last text of each path, to show only changes.
+    texts: HashMap<String, String>,
+    started: bool,
+    damaged: u32,
+}
+
+impl<C: Canvas> Painter<C> {
+    /// Draws on `canvas`.
+    pub fn new(canvas: C) -> Self {
+        Self {
+            canvas,
+            texts: HashMap::new(),
+            started: false,
+            damaged: 0,
+        }
+    }
+
+    /// Gives back the canvas.
+    pub fn finish(self) -> C {
+        self.canvas
+    }
+
+    /// Draws something that came through a link.
+    pub fn event(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Started { version } => {
+                if self.started {
+                    self.canvas.restart();
+                    self.texts.clear();
+                }
+                self.canvas.time(0.0);
+                let text = format!("firmware version {version} started");
+                self.canvas.text("link", &text, self.started);
+                self.started = true;
+            }
+            Event::Opened(channel) => {
+                let text = format!("channel {}: {}", channel.name, channel.schema);
+                self.canvas.text("link", &text, false);
+            }
+            Event::Sample {
+                channel,
+                at,
+                timing,
+                ..
+            } => {
+                let Some(value) = event.value() else {
+                    let text = format!("channel {}: cannot read this value", channel.name);
+                    self.change("link", &text, true);
+                    return;
+                };
+                self.sample(&channel.name, *at, *timing, &value);
+            }
+            Event::Dropped(records) => {
+                let text = format!("the device dropped {records} records, the link is too slow");
+                self.canvas.text("link", &text, true);
+            }
+            Event::Missing(frames) => {
+                self.canvas
+                    .text("link", &format!("{frames} frames got lost"), true);
+            }
+            Event::Damaged => {
+                // One is normal when joining in the middle.
+                self.damaged += 1;
+                if self.damaged > 1 {
+                    self.canvas.text("link", "a frame was damaged", true);
+                }
+            }
+        }
+    }
+
+    /// Draws samples whose type is known to this program, such as those of a recording.
+    pub fn samples<T: Serialize + Schema>(
+        &mut self,
+        name: &str,
+        samples: impl IntoIterator<Item = Sample<T>>,
+    ) -> anyhow::Result<()> {
+        let schema = T::SCHEMA.into();
+        for sample in samples {
+            let bytes = surf::postcard::to_allocvec(&sample.value)?;
+            let value = Value::read(&schema, &bytes)
+                .ok_or_else(|| anyhow::anyhow!("{name}: the type does not match its schema"))?;
+            let seconds = |micros: u64| micros as f64 / 1e6;
+            let timing = seconds(sample.timing.as_duration().as_micros());
+            self.sample(name, seconds(sample.at.as_micros()), timing, &value);
+        }
+        Ok(())
+    }
+
+    fn sample(&mut self, name: &str, at: f64, timing: f64, value: &Value) {
+        self.canvas.time(at);
+        let path = clean(name);
+        self.draw(&path, value);
+        if timing > 0.0 {
+            // Next to the others, since it is about time and not about the value.
+            self.canvas
+                .number(&format!("timing_error_ms/{path}"), timing * 1e3);
+        }
+    }
+
+    /// Adds a line of text if it differs from the last one.
+    fn change(&mut self, path: &str, text: &str, alarm: bool) {
+        if self.texts.get(path).is_none_or(|last| last != text) {
+            self.canvas.text(path, text, alarm);
+            self.texts.insert(path.into(), text.into());
+        }
+    }
+
+    fn band(&mut self, path: &str, value: f64, sigma: f64) {
+        self.canvas.number(&format!("{path}/value"), value);
+        self.canvas
+            .number(&format!("{path}/high"), value + BAND * sigma);
+        self.canvas
+            .number(&format!("{path}/low"), value - BAND * sigma);
+    }
+
+    fn draw(&mut self, path: &str, value: &Value) {
+        match value {
+            Value::Empty => {}
+            Value::Number(n) => self.canvas.number(path, *n),
+            Value::Bool(on) => self.canvas.number(path, f64::from(u8::from(*on))),
+            Value::Text(text) => self.change(path, text, false),
+            Value::Choice { name, value } => {
+                self.change(path, name, false);
+                self.draw(&format!("{path}/{}", clean(name)), value);
+            }
+            Value::List(items) => match numbers(items) {
+                Some(numbers) if numbers.len() > LINES => self.canvas.list(path, &numbers),
+                _ => {
+                    for (i, item) in items.iter().enumerate() {
+                        self.draw(&format!("{path}/{i}"), item);
+                    }
+                }
+            },
+            Value::Struct { name, fields } => {
+                if self.known(path, name, fields).is_none() {
+                    for (field, value) in fields {
+                        self.draw(&format!("{path}/{}", clean(field)), value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws types from `crabsurf` in a way that suits them. `None` if it is another one.
+    fn known(&mut self, path: &str, name: &str, fields: &[(String, Value)]) -> Option<()> {
+        match (name, fields) {
+            ("Uncertain", [(_, value), (_, sigma)]) => {
+                self.band(path, number(value)?, number(sigma)?);
+            }
+            ("Estimate", [(_, Value::List(mean)), (_, Value::List(covariance))]) => {
+                let mean = numbers(mean)?;
+                let variance = |(i, column): (usize, &Value)| match column {
+                    Value::List(column) => number(column.get(i)?),
+                    _ => None,
+                };
+                let variances = covariance.iter().enumerate().map(variance);
+                let variances: Vec<f64> = variances.collect::<Option<_>>()?;
+                for (i, (mean, variance)) in mean.iter().zip(variances).enumerate() {
+                    self.band(&format!("{path}/{i}"), *mean, variance.max(0.0).sqrt());
+                }
+            }
+            (
+                "Verdict",
+                [
+                    (_, sensor),
+                    (_, Value::Bool(accepted)),
+                    (_, surprise),
+                    (_, lean),
+                    _,
+                ],
+            ) => {
+                let path = format!("{path}/sensor_{}", number(sensor)?);
+                self.canvas
+                    .number(&format!("{path}/surprise"), number(surprise)?);
+                self.canvas.number(&format!("{path}/lean"), number(lean)?);
+                let text = if *accepted { "accepted" } else { "rejected" };
+                self.change(&path, text, !accepted);
+            }
+            ("Report", [(_, sensor), (_, Value::Choice { name, .. })]) => {
+                let sensor = number(sensor)?;
+                let text = format!("sensor {sensor}: {name}");
+                self.canvas.text(path, &text, name != "Healthy");
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn numbers(values: &[Value]) -> Option<Vec<f64>> {
+    values.iter().map(number).collect()
+}
+
+/// Makes a name safe to be used in a path.
+fn clean(name: &str) -> String {
+    let allowed = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+    name.chars()
+        .map(|c| if allowed(c) { c } else { '_' })
+        .collect()
+}
