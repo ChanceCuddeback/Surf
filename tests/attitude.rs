@@ -359,6 +359,137 @@ fn shaking_does_little_and_speeding_up_does_a_lot() {
     }
 }
 
+/// A board that swings around a joint, as everything does that a person holds. Unlike a push from
+/// outside, the acceleration belongs to the rotation, so it never averages out by itself.
+struct Swing {
+    /// From the joint to the board, in the board's axes and in m.
+    arm: Vector3<f64>,
+    /// Axis and size in rad, speed in rad/s, and where it starts.
+    parts: Vec<(Vector3<f64>, f64, f64)>,
+    /// When it begins and ends to move, in seconds.
+    during: (f64, f64),
+}
+
+impl Swing {
+    /// About 15 degrees around each axis, 0.3 to 1.5 times per second, never the same twice.
+    fn irregular(seed: u64, arm: Vector3<f64>, during: (f64, f64)) -> Self {
+        let mut rng = Rng::new(seed);
+        let part = |i: usize| {
+            let mut axis = Vector3::zeros();
+            axis[i % 3] = 15.0_f64.to_radians() * rng.normal() / 3.0_f64.sqrt();
+            (axis, TAU * (0.3 + 1.2 * rng.uniform()), TAU * rng.uniform())
+        };
+        let parts = (0..9).map(part).collect();
+        Self { arm, parts, during }
+    }
+
+    fn turned(&self, t: f64) -> Matrix3<f64> {
+        // It takes a second to get going, and one to stop.
+        let ramp = |t: f64| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+        };
+        let size = ramp(t - self.during.0) * (1.0 - ramp(t - self.during.1));
+        let sum =
+            |(axis, speed, start): &(Vector3<f64>, f64, f64)| axis * (speed * t + start).sin();
+        rotation(self.parts.iter().map(sum).sum::<Vector3<f64>>() * size)
+    }
+
+    /// The true up in the board's axes, and what perfect sensors read. The acceleration is the
+    /// second derivative of the position, so nothing here knows a formula for swinging.
+    fn at(&self, t: f64) -> (Vector3<f64>, Imu<f64>) {
+        let h = 1e-4;
+        let (before, now, after) = (self.turned(t - h), self.turned(t), self.turned(t + h));
+        let push = (before + after - now * 2.0) * self.arm / (h * h);
+        let up = now.transpose() * Vector3::z();
+        let gyro = angle(&(before.transpose() * after)) / (2.0 * h);
+        let accel = now.transpose() * push + up * GRAVITY;
+        (up, Imu { gyro, accel })
+    }
+}
+
+/// How the default filter did.
+struct Score {
+    /// Typical (rms) error of the tilt in degrees.
+    error: f64,
+    /// The mean of the squared error compared to what is claimed. Above 1, it claims too much.
+    ratio: f64,
+    /// The largest error of the bias at the end, in degrees per second.
+    bias: f64,
+}
+
+/// Follows a board for 2 minutes and judges the second one.
+fn follow(swing: &Swing, seed: u64) -> Score {
+    let mut rng = Rng::new(seed + 1000);
+    let bias = rng.vector(0.02);
+    let mut filter = AttitudeFilter::new(Noise::default());
+    let (mut square, mut ratio, mut last) = (0.0, 0.0, None);
+    for i in 0..200 * 120_u64 {
+        let (up, mut reading) = swing.at(i as f64 / 200.0);
+        reading.gyro += bias + rng.vector(0.002);
+        reading.accel += rng.vector(0.02);
+        let seen = filter
+            .ride(Sample::new(at(i * 5_000), reading))
+            .unwrap()
+            .value;
+        if i >= 200 * 60 {
+            let error = up.angle(&seen.up());
+            square += error * error / 12_000.0;
+            // Two horizontal axes.
+            ratio += error * error / (2.0 * seen.tilt_sigma().powi(2)) / 12_000.0;
+        }
+        last = Some(seen);
+    }
+    Score {
+        error: square.sqrt().to_degrees(),
+        ratio,
+        bias: (last.unwrap().bias - bias).amax().to_degrees(),
+    }
+}
+
+#[test]
+fn it_survives_a_swinging_arm() {
+    // It hangs down, stands up, or points to the side.
+    for (arm, most) in [
+        (Vector3::zeros(), 0.5),
+        (Vector3::new(0.0, 0.0, -0.1), 1.0),
+        (Vector3::new(0.0, 0.0, -0.2), 2.0),
+        (Vector3::new(0.0, 0.0, 0.2), 2.0),
+        (Vector3::new(0.0, 0.2, 0.0), 2.5),
+        (Vector3::new(0.0, 0.0, -0.35), 3.0),
+    ] {
+        let mut ratios = 0.0;
+        for seed in 0..20 {
+            let score = follow(&Swing::irregular(seed, arm, (5.0, 1e9)), seed);
+            assert!(score.error < most, "{arm:?}, {seed}: {}°", score.error);
+            // The filter starts out with 6 °/s, and may not know better about the vertical axis.
+            assert!(score.bias < 6.0, "{arm:?}, {seed}: {} °/s", score.bias);
+            ratios += score.ratio / 20.0;
+        }
+        assert!(ratios < 1.0, "{arm:?} claims too much: {ratios}");
+    }
+}
+
+#[test]
+fn it_never_loses_the_bias_even_without_a_still_moment() {
+    for seed in 0..20 {
+        let swing = Swing::irregular(seed, Vector3::new(0.0, 0.0, -0.2), (-9.0, 1e9));
+        let score = follow(&swing, seed);
+        assert!(score.error < 6.0, "{seed}: {}", score.error);
+        assert!(score.bias < 6.0, "{seed}: {}", score.bias);
+    }
+}
+
+#[test]
+fn after_swinging_it_settles_on_the_table() {
+    for seed in 0..10 {
+        let swing = Swing::irregular(seed, Vector3::new(0.0, 0.0, -0.2), (5.0, 60.0));
+        let score = follow(&swing, seed);
+        // The second minute, with the last second of movement.
+        assert!(score.error < 0.5, "{seed}: {}", score.error);
+    }
+}
+
 #[test]
 fn a_wrong_start_is_corrected_within_seconds() {
     // The first reading is taken while something pushes sideways, so it is 27 degrees off.
