@@ -20,6 +20,7 @@
 mod film;
 mod rerun_canvas;
 mod space;
+mod words;
 
 use std::collections::HashMap;
 
@@ -29,6 +30,7 @@ use surf::{Sample, postcard_schema::Schema, serde::Serialize};
 
 pub use film::Image;
 pub use rerun_canvas::{RerunCanvas, Target};
+pub use words::{describe, describe_input, parse};
 
 /// How far the lines around an uncertain value are from it, in standard deviations. The true
 /// value is between them about 95% of the time.
@@ -128,6 +130,12 @@ impl<C: Canvas> Painter<C> {
                 };
                 self.sample(&channel.name, *at, *timing, *tick, &value);
             }
+            Event::Accepts(input) => {
+                let text = format!("the device takes {}", describe_input(input));
+                self.canvas.text("link", &text, false);
+            }
+            // Those are for whoever sends messages.
+            Event::Clock { .. } | Event::Welcome { .. } | Event::Answer { .. } => {}
             Event::Dropped(records) => {
                 let text = format!("the device dropped {records} records, the link is too slow");
                 self.canvas.text("link", &text, true);

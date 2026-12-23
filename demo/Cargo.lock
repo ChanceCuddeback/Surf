@@ -83,6 +83,7 @@ dependencies = [
  "crabsurf",
  "critical-section",
  "embassy-executor",
+ "embassy-futures",
  "embassy-sync",
  "embassy-time",
  "embedded-io-async",

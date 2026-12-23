@@ -176,47 +176,96 @@ port at 921 600 baud carries 0.09 MB/s.
 
 ## Messages to the device
 
-**Status: proposal.** The format is ready for it, and nothing else is built.
-
-**A message is an input, and a rider is the hook.** Your code reacts to messages the way it
-reacts to sensors, so everything that works for riders works here: guards, recording,
-replay and tests.
+A computer can change settings and give commands. On the device they arrive as a source, so a
+rider reacts to a message the way it reacts to a sensor.
 
 ```rust
-let gain = LINK.rx::<Gain>("gain");       // a `Source`, like a wave
-launch!(spawner, tune = Rider::new(gain, CheckGain, GAIN.tx()));
+static GAIN: Setting<CriticalSectionRawMutex, f32> =
+    Setting::checked(|gain| (0.0..=2.0).contains(gain));
+static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
 
-LINK.listen(&mut usb_rx).await;           // next to `LINK.run`
+launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
+launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins)
+    .guarded_by(&HALT));
+
+select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
 ```
 
-For the simplest cases there will be a shortcut that calls a function for every message.
+**If a function is enough,** no rider is needed. What it returns is the answer:
 
-**The device says what it accepts.** It announces receiving channels with name and type, like
-the others. The computer looks a channel up by name and refuses to send a wrong type. A
-program that was built for older firmware fails with a clear message instead of
-sending nonsense.
+```rust
+VALVE.serve(async |valve| pins.turn(valve).await).await
+```
 
-**Two kinds of message,** because they fail differently:
+**From the computer,** type `gain 0.5` or `valve {"Open": {"percent": 40}}` while the viewer
+runs. An empty line shows what the device takes. For scripts there is `--send`:
 
-| | Setting | Command |
+```sh
+cargo run -- serial:/dev/ttyACM0 --send "gain 0.5" "valve Close"
+```
+
+In your own program, use `surf::link::Remote`. It checks the type before anything is sent. Try
+it with the fan controller in `demo`.
+
+### Settings and commands
+
+| | `Setting` | `Commands` |
 |---|---|---|
 | Example | gain = 0.5 | open the valve |
 | If two arrive | the newer one counts | both count, in order |
-| If one gets lost | send the current one again | it must be noticed and repeated |
-| Built on | `Latest` | `Queue`, with a number and an answer |
+| "Done" means | the value was accepted | a rider has carried it out |
+| Answer | none | any type you like |
 
-A command carries a number. The device answers when a rider has handled it, with the result.
-The computer repeats it until then, and the device recognizes repetitions by the number, so
-that a valve is never opened twice.
+Both are sent again until there is an answer.
 
-**Safety rules**
+### What the answer means
 
-- A command has a time limit. One that was stuck somewhere for ten seconds is not carried out.
-- A message can trip a `Halt`, but no message can clear it.
-- Values are checked by a rider before they reach an actuator. Coming from the computer
-  does not make them right.
-- The link has no passwords or encryption. Anyone who can connect can send. On a network,
+| Answer | Meaning |
+|---|---|
+| done | it happened once |
+| not done | it did not happen and never will |
+| started | a rider took it and stopped halfway, for example because of a fault |
+| unknown | it happened once or not at all, so have a look before you send it again |
+
+"Unknown" cannot be avoided. If the device loses power right after it opened a valve, nobody can
+tell the computer.
+
+### Why a valve never opens twice
+
+- **Numbers.** Every message has a number that is used once. The device remembers the highest
+  one from each computer, for the last four of them. It repeats the answer to a copy, but not the action.
+- **Time limits.** Every message says when it expires, by the clock of the device. One that
+  was stuck in a buffer for ten seconds is not carried out.
+- **Restarts.** A computer has to join before it can send. Every message repeats what the
+  device said then, and that is different after a restart. So nothing from before a restart
+  counts, even if it was still in a cable's buffer.
+
+This was tested with 1.4 million simulated commands from up to six computers, over
+connections that lose, damage, delay and repeat data, to a device that restarts at any moment. No
+answer contradicted what had happened.
+
+It relies on one thing: a restarted device must not let the same computer join at exactly the
+same clock tick as in the run before.
+
+### Safety rules
+
+- **A message can stop the device, but not start it again.** Let a rider trip a `Halt` when it
+  gets a certain command. Nothing can clear it, so commands after that are refused.
+- **Check settings** with `Setting::checked`. Coming from the computer does not make a
+  value right.
+- **Notice silence.** For anything that moves or heats, send a setting regularly and use
+  `within` on the guarded rider. If the computer or the cable fails, the output becomes safe.
+- **There are no passwords and no encryption.** Anyone who can connect can send. On a network,
   protect the connection itself, for example with TLS.
+
+### Good to know
+
+- Settings are gone after a restart, so have a default on the device.
+- `CAP` is the number of commands that can wait. A finished one also keeps its place until its
+  time limit or until the next one from the same computer. If several computers send
+  commands, use short time limits.
+- The buffer for `listen` has to be as large as the largest message, plus 48 bytes.
+- The black box does not record messages by itself. Record what your rider makes of them.
 
 ## Still open
 

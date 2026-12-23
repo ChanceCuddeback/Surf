@@ -769,6 +769,8 @@ dependencies = [
  "embedded-io-async",
  "postcard-schema",
  "rerun",
+ "serde",
+ "serde_json",
  "serialport",
 ]
 

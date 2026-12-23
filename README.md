@@ -275,6 +275,21 @@ try it without hardware: `cd demo && cargo run --bin robot`.
 Cameras work too: images travel in strips, wait for room instead of pushing out other data,
 and appear in the viewer. See `surf::camera`, or run `cargo run --bin camera` in `demo`.
 
+It works in both directions. A computer can change settings and give commands, and a rider or a
+function reacts to them:
+
+```rust,ignore
+static GAIN: Setting<CriticalSectionRawMutex, f32> =
+    Setting::checked(|gain| (0.0..=2.0).contains(gain));
+static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+
+launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
+LINK.rx("valve", &VALVE).serve(async |valve| pins.turn(valve).await).await;
+```
+
+Type `gain 0.5` in the viewer's terminal to send it. A command is carried out at most once, and
+the answer says whether it was, even if the connection drops data or the device restarts.
+
 Compression is pluggable per channel. The built-in `Rice` codec is made for sensors: in a
 simulation it shrank lidar scans to 43% and motion readings from 16 to 4.5 bytes, without
 losing anything.
@@ -304,6 +319,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
+- **Messages to the device** through `Setting` and `Commands`.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.

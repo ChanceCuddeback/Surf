@@ -3,7 +3,7 @@ use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use postcard_schema::schema::owned::OwnedNamedType;
 use serde::Deserialize;
 
-use super::{CHECK, CONTROL, FORMAT, HEAD, RECORD_HEAD, Value};
+use super::{CHECK, CONTROL, FORMAT, HEAD, Kind, Outcome, RECORD_HEAD, Value};
 use crate::{black_box::CHECKSUM, codec::Codec};
 
 /// The receiving side of the messages in the parent module.
@@ -20,6 +20,28 @@ enum Control {
         schema: OwnedNamedType,
     },
     Lost(u32),
+    Answers {
+        input: u8,
+        schema: OwnedNamedType,
+    },
+    Input {
+        input: u8,
+        name: String,
+        kind: Kind,
+        schema: OwnedNamedType,
+    },
+    Welcome {
+        client: u32,
+        since: u64,
+        now: u64,
+        room: u32,
+    },
+    Answer {
+        client: u32,
+        input: u8,
+        number: u32,
+        outcome: Outcome,
+    },
 }
 
 /// What a device said about one of its channels.
@@ -29,6 +51,20 @@ pub struct Channel {
     pub name: String,
     /// The type of its values.
     pub schema: OwnedNamedType,
+}
+
+/// What a device said about one of its inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// The name given to [`Link::rx`](super::Link::rx).
+    pub name: String,
+    /// How it treats messages.
+    pub kind: Kind,
+    /// The type of the messages.
+    pub schema: OwnedNamedType,
+    /// The type of the answers.
+    pub answer: OwnedNamedType,
+    pub(super) number: u8,
 }
 
 /// Something that came in. See [`Receiver`].
@@ -55,6 +91,37 @@ pub enum Event<'a> {
         /// `postcard` if you know its type.
         value: &'a [u8],
     },
+    /// The device takes messages for this input. See [`Remote`](super::Remote).
+    Accepts(&'a Input),
+    /// What the clock of the device showed when it sent this, about once per second.
+    Clock {
+        /// In ticks since the start.
+        now: u64,
+        /// Ticks per second.
+        hz: u64,
+    },
+    /// The device allows a computer to send messages.
+    Welcome {
+        /// Which computer.
+        client: u32,
+        /// Has to be part of every message.
+        since: u64,
+        /// The longest frame that the device can receive.
+        room: usize,
+    },
+    /// What became of a message to the device.
+    Answer {
+        /// The computer that sent it.
+        client: u32,
+        /// The number of the input.
+        input: u8,
+        /// The number of the message.
+        number: u32,
+        /// How it went.
+        outcome: Outcome,
+        /// The answer in the `postcard` format, if the outcome is `Done`.
+        answer: &'a [u8],
+    },
     /// The device dropped this many records, because the connection was too slow.
     Dropped(u32),
     /// This many frames got lost on the way.
@@ -75,6 +142,9 @@ pub struct Receiver {
     restarted: bool,
     device: Option<Device>,
     channels: BTreeMap<u8, Channel>,
+    inputs: BTreeMap<u8, Input>,
+    /// The types of answers of inputs that will follow.
+    answers: BTreeMap<u8, OwnedNamedType>,
 }
 
 struct Device {
@@ -103,6 +173,8 @@ impl Receiver {
             restarted: false,
             device: None,
             channels: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            answers: BTreeMap::new(),
         };
         // The settings do not matter for decoding.
         let receiver = receiver.with(crate::codec::Rice::new(1, 1));
@@ -198,7 +270,8 @@ impl Receiver {
             &restored
         };
         if channel == CONTROL {
-            self.control(postcard::from_bytes(data).ok()?, each);
+            let (message, rest) = postcard::take_from_bytes(data).ok()?;
+            self.control(message, rest, each);
             return Some(());
         }
         // Until a restarted device has introduced itself, its channels are unknown.
@@ -217,7 +290,7 @@ impl Receiver {
         Some(())
     }
 
-    fn control(&mut self, message: Control, each: &mut impl FnMut(Event<'_>)) {
+    fn control(&mut self, message: Control, rest: &[u8], each: &mut impl FnMut(Event<'_>)) {
         match message {
             Control::Hello { version, hz, now } => {
                 // Neither is enough. A device in a boot loop always has the same uptime, and one
@@ -226,6 +299,8 @@ impl Receiver {
                 let same = |device: &Device| device.hz == hz && device.now <= now;
                 if restarted || !self.device.as_ref().is_some_and(same) {
                     self.channels.clear();
+                    self.inputs.clear();
+                    self.answers.clear();
                     self.device = Some(Device {
                         hz: hz.max(1),
                         now,
@@ -235,6 +310,7 @@ impl Receiver {
                 } else if let Some(device) = &mut self.device {
                     device.now = now;
                 }
+                each(Event::Clock { now, hz: hz.max(1) });
             }
             Control::Channel {
                 channel,
@@ -247,6 +323,61 @@ impl Receiver {
                     each(Event::Opened(&self.channels[&channel]));
                 }
             }
+            // Until a restarted device has introduced itself, this could be about the last run.
+            _ if self.restarted => {}
+            Control::Answers { input, schema } => {
+                self.answers.insert(input, schema);
+            }
+            Control::Input {
+                input,
+                name,
+                kind,
+                schema,
+            } => {
+                // Without the first half, wait for the next time.
+                let Some(answer) = self.answers.get(&input).cloned() else {
+                    return;
+                };
+                let described = Input {
+                    name,
+                    kind,
+                    schema,
+                    answer,
+                    number: input,
+                };
+                if self.inputs.get(&input) != Some(&described) {
+                    self.inputs.insert(input, described);
+                    each(Event::Accepts(&self.inputs[&input]));
+                }
+            }
+            Control::Welcome {
+                client,
+                since,
+                now,
+                room,
+            } => {
+                if let Some(device) = &self.device {
+                    each(Event::Clock { now, hz: device.hz });
+                    let room = usize::try_from(room).unwrap_or(usize::MAX);
+                    each(Event::Welcome {
+                        client,
+                        since,
+                        room,
+                    });
+                }
+            }
+            Control::Answer {
+                client,
+                input,
+                number,
+                outcome,
+            } => each(Event::Answer {
+                client,
+                input,
+                number,
+                outcome,
+                answer: rest,
+            }),
             Control::Lost(total) => {
                 if let Some(device) = &mut self.device {
                     let new = total.saturating_sub(device.lost);
