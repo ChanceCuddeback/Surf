@@ -52,7 +52,7 @@ where
     // `Debug` prints floats so that they can be read back exactly, and it can print NaN.
     let last: Vec<_> = outputs[outputs.len() - used..].iter().flatten().collect();
     assert_eq!(format!("{:?}", replayed.outputs), format!("{last:?}"));
-    assert_ne!(last, []);
+    assert!(!last.is_empty());
 }
 
 fn signal(n: u64) -> Vec<Sample<f32>> {
