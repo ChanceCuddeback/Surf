@@ -214,7 +214,7 @@ gravity tells how far it really turned. Changes with temperature.
 belong together, in a library that does not depend on Embassy.
 
 1. The math of `Kalman`, `Health`, `AttitudeFilter` and `Calibrator` lives in
-   [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg) now, next to PID, LQR, LQG and
+   [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) now, next to PID, LQR, LQG and
    more. Nothing changes for riders, and the results are the same down to the last bit. **Done.**
 2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
 3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see

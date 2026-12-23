@@ -217,7 +217,7 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 
 ### Sensor fusion and clocks
 
-Except for `Synced`, the math of these is in [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg).
+Except for `Synced`, the math of these is in [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg).
 They are riders here.
 
 | Logic | Takes → gives | How it works |
