@@ -181,6 +181,11 @@ fn idle_riders_on_one_queue_let_the_processor_sleep() {
     let idle: Vec<_> = (0..4).map(|_| Box::pin(receive()) as _).collect();
     assert_eq!(polls_until_asleep(idle), Some((4, 0)));
 
+    // They wake up when something arrives. The receivers fall asleep before it is sent.
+    let mut late: Vec<_> = (0..2).map(|_| Box::pin(receive()) as _).collect();
+    late.extend((0..2).map(|_| Box::pin(async { wave.tx(Overflow::Block).put(1).await }) as _));
+    assert_eq!(polls_until_asleep(late).unwrap().1, 4);
+
     // The same for senders that wait for room.
     block_on(wave.tx(Overflow::Block).put(0));
     let send = || async { wave.tx(Overflow::Block).put(1).await };
