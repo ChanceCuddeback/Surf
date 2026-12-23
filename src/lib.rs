@@ -45,6 +45,7 @@ pub mod stress;
 pub mod time;
 mod uncertain;
 mod wake;
+pub mod watch;
 pub mod wave;
 
 pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};

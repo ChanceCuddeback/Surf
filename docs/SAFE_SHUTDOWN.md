@@ -84,6 +84,7 @@ Two warnings for whoever implements `make_safe`:
 | any code, including interrupts | `HALT.trip(cause)` |
 | any rider | `&HALT` is a `Sink`, so a decision can end in it |
 | a silent sensor | `Watchdog`, then a decision, then `&HALT` |
+| readings that cannot be right | `Rider::watched`, then a decision, then `&HALT` |
 | a failing sensor | `Health`, then a decision, then `&HALT` |
 
 ## Four layers, because each one has a blind spot

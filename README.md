@@ -152,7 +152,28 @@ launch!(spawner, decide = Rider::new(
 
 ## Noticing a bad sensor
 
-`Health` listens to the same filter output and reports when a sensor starts reading high
+Any rider can check what it puts out, and warn when something is out of bounds. Everything is
+off until you switch it on:
+
+```rust,ignore
+const PRESSURE: Checks<f32, 64> = Checks::new()
+    .range(0.0, 10.0)      // possible values
+    .jump(2.0)             // between two readings
+    .window::<64>()        // the checks below need one, of any size from 8 up
+    .spread(0.01, 0.5)     // standard deviation: frozen or wild
+    .shift(1.0)            // the median moved by this many noise levels
+    .scale(2.5);           // the noise grew or shrank by this factor
+
+launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
+    .watched("pressure", WARNINGS.tx(Overflow::DropOldest), PRESSURE));
+```
+
+You get one warning when a check begins to fail and one when it is over. They are samples in a
+wave, so a rider can log them, stream them, or turn everything off. See `surf::watch` for which
+check finds what, and for safe limits by window size.
+
+With a filter there is an even better judge, because it knows what a sensor should read.
+`Health` listens to the filter's output and reports when a sensor starts reading high
 or low, scatters more than it should, or goes suspiciously quiet:
 
 ```rust,ignore
@@ -337,6 +358,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
+- **Checks on every rider** through `watched`: range, jumps, gaps, spread, median shift and
+  more, each one only if you want it.
 - **Messages to the device** through `Setting` and `Commands`.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
@@ -381,6 +404,20 @@ crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
 cargo test --features std,flash,heatshrink
 cd demo && cargo run
 ```
+
+New work goes to the `dev` branch through pull requests. `main` only gets what has proven
+itself on `dev`. Both need passing checks.
+
+## Examples
+
+All of them run on a computer without any hardware, in the `demo` folder:
+
+| Example | Start | Listen |
+|---|---|---|
+| a force sensor, the smallest one | `cargo run --bin force-sensor` | `cargo run --bin force-subscriber` |
+| a fan controller that can be controlled | `cargo run` | `cargo run --bin subscriber`, or `plotter` |
+| a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
+| a camera | `cargo run --bin camera` | the viewer in `view` |
 
 ## License
 

@@ -10,7 +10,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph},
 };
-use surf::link::{Answer, Event};
+use surf::{
+    link::{Answer, Event, Reading},
+    watch::Warning,
+};
 
 /// Seconds that the plot shows.
 const WINDOW: f64 = 30.0;
@@ -39,6 +42,8 @@ pub struct Plot {
     /// `None` until it is known.
     fan: Option<bool>,
     fault: Option<Fault>,
+    /// Those that have begun and are not over.
+    warnings: Vec<Warning>,
     /// Where the limit will be after all the keys that were pressed.
     wanted: Option<f32>,
     message: String,
@@ -69,6 +74,14 @@ impl Plot {
         }
         if let Some(reading) = FAN.on.read(event) {
             self.fan = Some(reading.value);
+        }
+        if let Some(Reading { value: new, .. }) = FAN.warnings.read(event) {
+            let same =
+                |w: &Warning| (w.source, w.check, w.number) == (new.source, new.check, new.number);
+            self.warnings.retain(|warning| !same(warning));
+            if new.active {
+                self.warnings.push(new);
+            }
         }
         if let Some(reading) = FAN.fault.read(event) {
             self.fault = Some(reading.value);
@@ -117,14 +130,12 @@ impl Plot {
 
     /// Draws everything.
     pub fn draw(&self, frame: &mut Frame<'_>) {
-        let rows = [
-            Constraint::Min(8),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ];
-        let [chart, status, keys] = Layout::vertical(rows).areas(frame.area());
+        let line = Constraint::Length(1);
+        let rows = [Constraint::Min(8), line, line, line];
+        let [chart, status, trouble, keys] = Layout::vertical(rows).areas(frame.area());
         self.chart(frame, chart);
         frame.render_widget(self.status(), status);
+        frame.render_widget(self.trouble(), trouble);
         let help = " up/down: limit   p: peak   s: stop   q: quit";
         frame.render_widget(Paragraph::new(help).style(Color::DarkGray), keys);
     }
@@ -195,17 +206,25 @@ impl Plot {
         if let Some((_, limit)) = self.limit.back() {
             line.push_span(format!("  starts above {limit:.1} C"));
         }
+        if !self.message.is_empty() {
+            line.push_span(Span::styled(format!("  {}", self.message), Color::Yellow));
+        }
+        line
+    }
+
+    /// Has a line of its own, so that nothing pushes it out of a narrow window.
+    fn trouble(&self) -> Line<'_> {
+        let bold = |color| Style::new().fg(color).add_modifier(Modifier::BOLD);
+        let mut line = Line::default();
         if let Some(fault) = self.fault {
             line.push_span(Span::styled(
-                format!("  FAULT: {fault:?}"),
+                format!(" FAULT: {fault:?} "),
                 bold(Color::Red),
             ));
         }
-        if !self.message.is_empty() {
-            line.push_span(Span::styled(
-                format!("  {}", self.message),
-                Style::new().fg(Color::Yellow),
-            ));
+        for warning in &self.warnings {
+            let text = format!(" WARNING: {} {:?} ", warning.source, warning.check);
+            line.push_span(Span::styled(text, bold(Color::Yellow)));
         }
         line
     }

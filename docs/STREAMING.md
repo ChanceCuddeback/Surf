@@ -33,6 +33,7 @@ it has never seen.
 | numbers and `bool` | a line |
 | `Uncertain`, filter estimates | a line between two thin ones, 2 standard deviations away |
 | enums, text | a log entry whenever it changes |
+| a `Warning` | a log entry, as an alarm when it begins |
 | `Verdict` | surprise and lean for every sensor |
 | a list of more than 16 numbers, a `Block` | a bar chart |
 | a `Batch` | its readings, each at its own time |

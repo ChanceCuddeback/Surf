@@ -656,6 +656,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "force"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crabsurf",
+ "critical-section",
+ "embassy-executor",
+ "embassy-sync",
+ "embassy-time",
+ "embedded-io-async",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
