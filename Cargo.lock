@@ -816,9 +816,11 @@ dependencies = [
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/DDSci-Eng?rev=f254572788a205647ac30245842623563d3bbbf7#f254572788a205647ac30245842623563d3bbbf7"
+source = "git+https://github.com/ChanceCuddeback/DDSci-Eng?rev=7230b3b32702d7a8db8acdcf94b905d9ce528a1a#7230b3b32702d7a8db8acdcf94b905d9ce528a1a"
 dependencies = [
+ "crc",
  "defmt",
+ "heapless",
  "nalgebra",
  "num-traits",
  "postcard-schema",

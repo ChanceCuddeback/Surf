@@ -80,10 +80,6 @@
 //! [`AttitudeFilter`](crate::attitude::AttitudeFilter) for that.
 
 use embassy_time::Instant;
-pub(crate) use skeg::{
-    kalman::limit,
-    real::{real, symmetric},
-};
 pub use skeg::{
     kalman::{
         Actuated, Correction, Estimate, Fused, LinearMotion, LinearSensor, Motion, Offset,
@@ -222,17 +218,4 @@ where
         self.at = state.at.map(Instant::from_ticks);
         self.late = state.late;
     }
-}
-
-/// Stands in for a column of numbers when a type is described to a viewer.
-#[cfg(feature = "stream")]
-pub(crate) struct Numbers<T, const N: usize>(core::marker::PhantomData<[T; N]>);
-
-#[cfg(feature = "stream")]
-impl<T: postcard_schema::Schema, const N: usize> postcard_schema::Schema for Numbers<T, N> {
-    const SCHEMA: &'static postcard_schema::schema::NamedType =
-        &postcard_schema::schema::NamedType {
-            name: "Vector",
-            ty: &postcard_schema::schema::DataModelType::Tuple(&[T::SCHEMA; N]),
-        };
 }

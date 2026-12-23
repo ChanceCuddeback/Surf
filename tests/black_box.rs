@@ -246,6 +246,69 @@ fn a_calibration_replays_exactly() {
     replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
 }
 
+/// Old recordings have to stay readable, so the layout of what logic remembers must not change. These
+/// readings give numbers without rounding.
+#[cfg(feature = "nalgebra")]
+#[test]
+fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
+    use surf::{
+        Either,
+        attitude::{AttitudeFilter, Noise},
+        imu::{Calibrator, Imu, Start},
+        nalgebra::Vector3,
+    };
+
+    let floats = |bytes: &mut Vec<u8>, numbers: &[f32]| {
+        for number in numbers {
+            bytes.extend(number.to_le_bytes());
+        }
+    };
+    let reading = Imu {
+        gyro: Vector3::new(0.25_f32, 0.0, -0.5),
+        accel: Vector3::new(0.0, 0.0, 9.806_65),
+    };
+    let numbers = [0.25, 0.0, -0.5, 0.0, 0.0, 9.806_65];
+    let at = |micros| Instant::from_micros(micros);
+
+    // Lying flat, with exact figures for the noise.
+    let noise = Noise {
+        gyro: 0.0,
+        drift: 0.0,
+        accel: 0.0,
+        arm: 0.0,
+    };
+    let mut filter = AttitudeFilter::new(noise).with_bias(Vector3::new(1.0, 2.0, 3.0), 0.5);
+    let _: Option<Sample<_>> = filter.ride(Sample::new(at(300), reading));
+    let mut expected = vec![1]; // it knows something
+    expected.extend([0xAC, 0x02]); // 300 µs, in groups of 7 bits
+    floats(&mut expected, &[0.0, 0.0, 0.0, 1.0]); // the orientation: x, y, z, w
+    floats(&mut expected, &[1.0, 2.0, 3.0]); // the bias
+    for i in 0..36 {
+        // The covariance. Only the bias is uncertain.
+        let bias = [21, 28, 35].contains(&i);
+        floats(&mut expected, &[if bias { 0.25 } else { 0.0 }]);
+    }
+    floats(&mut expected, &numbers[..3]); // the gyroscope
+    floats(&mut expected, &[0.0; 3]); // how it changes
+    expected.extend([0xAC, 0x02, 0xAC, 0x02, 1]); // at rest since, until, readings
+    floats(&mut expected, &numbers);
+    expected.push(0); // late readings
+    assert_eq!(postcard::to_allocvec(&filter.state()).unwrap(), expected);
+
+    let mut calibrator = Calibrator::<f32>::new();
+    calibrator.ride(Either::Second(Sample::new(at(300), Start)));
+    calibrator.ride(Either::First(Sample::new(at(500), reading)));
+    calibrator.ride(Either::First(Sample::new(at(1_000), reading)));
+    let mut expected = vec![1, 0xAC, 0x02]; // it is running since 300 µs
+    expected.extend([1, 0xF4, 0x03, 0xE8, 0x07, 2]); // at rest from 500 to 1000 µs, with 2 readings
+    floats(&mut expected, &numbers);
+    expected.extend([0; 7]); // no position yet, and none of the six sides
+    assert_eq!(
+        postcard::to_allocvec(&calibrator.state()).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn without_its_memory_a_filter_would_not_repeat_itself() {
     // The reason for checkpoints. The same inputs, but starting from nothing.
