@@ -405,6 +405,20 @@ cargo test --features std,flash,heatshrink
 cd demo && cargo run
 ```
 
+New work goes to the `dev` branch through pull requests. `main` only gets what has proven
+itself on `dev`. Both need passing checks.
+
+## Examples
+
+All of them run on a computer without any hardware, in the `demo` folder:
+
+| Example | Start | Listen |
+|---|---|---|
+| a force sensor, the smallest one | `cargo run --bin force-sensor` | `cargo run --bin force-subscriber` |
+| a fan controller that can be controlled | `cargo run` | `cargo run --bin subscriber`, or `plotter` |
+| a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
+| a camera | `cargo run --bin camera` | the viewer in `view` |
+
 ## License
 
 Use it freely, including in commercial and closed-source products, under either

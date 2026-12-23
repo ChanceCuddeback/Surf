@@ -1,8 +1,8 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "computer"]
+members = ["messages", "computer", "force"]
 # So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "computer"]
+default-members = [".", "messages", "computer", "force"]
 
 [package]
 name = "crabsurf-demo"
