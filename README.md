@@ -266,8 +266,11 @@ LINK.run(&mut usb).await; // or a serial port, or a network socket
 
 Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Surf/tree/main/view),
 which is built on [Rerun](https://rerun.io). Channels describe their own types, so it works
-with any firmware. Sending never holds up the device, and compression is pluggable per
-channel. It needs the `stream` feature.
+with any firmware. Sending never holds up the device. It needs the `stream` feature.
+
+Compression is pluggable per channel. The built-in `Rice` codec is made for sensors: in a
+simulation it shrank lidar scans to 43% and motion readings from 16 to 4.4 bytes, without
+losing anything.
 
 See [docs/STREAMING.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/STREAMING.md).
 

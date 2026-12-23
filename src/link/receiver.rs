@@ -49,6 +49,8 @@ pub enum Event<'a> {
         at: f64,
         /// How far off that may be, in seconds.
         timing: f64,
+        /// How long a tick of the device's clock takes, in seconds.
+        tick: f64,
         /// The value in the `postcard` format. Read it with [`Value::read`], or with
         /// `postcard` if you know its type.
         value: &'a [u8],
@@ -102,6 +104,8 @@ impl Receiver {
             device: None,
             channels: BTreeMap::new(),
         };
+        // The settings do not matter for decoding.
+        let receiver = receiver.with(crate::codec::Rice::new(1, 1));
         #[cfg(feature = "heatshrink")]
         let receiver = receiver.with(crate::codec::Heatshrink);
         receiver
@@ -207,6 +211,7 @@ impl Receiver {
             channel,
             at: seconds(at),
             timing: seconds(timing.into()),
+            tick: seconds(1),
             value,
         });
         Some(())

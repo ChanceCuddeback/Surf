@@ -32,7 +32,8 @@ it has never seen.
 | `Uncertain`, filter estimates | a line between two thin ones, 2 standard deviations away |
 | enums, text | a log entry whenever it changes |
 | `Verdict` | surprise and lean for every sensor |
-| a list of more than 16 numbers | a bar chart |
+| a list of more than 16 numbers, a `Block` | a bar chart |
+| a `Batch` | its readings, each at its own time |
 | any other struct | its fields, one by one |
 | timestamps that may be off | the possible error in milliseconds |
 
@@ -51,17 +52,39 @@ same type to `Receiver::with` on the computer. Rules:
 - A block that does not get smaller is sent as it is.
 - A receiver that does not know a codec skips those channels and shows the rest.
 
-What works depends on the data. On simulated, noisy sensors, this much remained:
+### For sensors: `Rice`
 
-| Data | LZ4 | Deflate | Predict and Rice |
+It predicts each number from its neighbors and stores only the difference, in as few bits as
+recent differences needed. Nothing is lost. On simulated, noisy sensors this much remained:
+
+| Data | LZ4 | Deflate | `Rice` |
 |---|---|---|---|
-| 2D lidar, 16 bit | 100% | 74% | 43% |
-| motion sensor, 16 bit | 100% | 89% | 42% |
-| camera, gray | 100% | 71% | 50% |
+| 2D lidar, 16 bit, one scan | 100% | 74% | 43% |
+| camera, gray, strips of 16 lines | 100% | 71% | 49% |
 
-The last one predicts each value from its neighbors and stores only the difference, which
-takes few bits. It is what we plan to add for sensors. Heatshrink is there for text and
-values that repeat.
+A single small sample has nothing to compare with, so collect some first:
+
+- `Batcher` turns samples into a `Batch` and keeps the exact timestamp of each. Readings of a
+  simulated motion sensor (3 x 16 bit, 1000 per second) take 4.4 bytes each in batches of
+  32, and 16 bytes one by one.
+- `Block` holds a scan or some lines of an image.
+- `Quantize` turns floats into integers, with an error of at most half a step that you choose.
+  The last digits of a float are noise, and noise cannot be compressed.
+
+```rust
+let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
+let packer = Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0);
+launch!(spawner, pack = Rider::new(ACCELERATION.rx().unwrap(), packer, tx));
+```
+
+The viewer unpacks all of this by itself and shows real units at the right times.
+
+A whole sample has to fit into a frame. For a scan of 1080 points, give the `Link` a `FRAME`
+of 2560 bytes. Sending then needs twice that much stack.
+
+### For text: `Heatshrink`
+
+Also good for values that repeat. It hardly shrinks noisy readings.
 
 ## What fits through the wire
 
@@ -124,6 +147,6 @@ that a valve is never opened twice.
 
 ## Still open
 
-- **Batches.** A small sample carries 4 bytes of overhead in a frame. Fast sensors should send
-  many samples as one, which also gives a codec something to work with.
 - **Speed on real chips.** Not measured yet.
+- **Black box.** It stores samples uncompressed. Recording batches in place of single samples
+  saves some of the overhead, but the codec is not used there yet.

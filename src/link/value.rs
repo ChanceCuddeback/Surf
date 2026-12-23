@@ -4,12 +4,19 @@ use std::{
     vec::Vec,
 };
 
-use postcard_schema::schema::owned::{OwnedDataModelType, OwnedDataModelVariant, OwnedNamedType};
+use postcard_schema::schema::owned::{
+    OwnedDataModelType, OwnedDataModelVariant, OwnedNamedType, OwnedNamedValue,
+};
 use serde::de::DeserializeOwned;
 
 /// A value of any type, taken apart with the help of its description.
 ///
 /// This is how a program can show data from firmware that it has never seen.
+///
+/// The types in [`pack`](crate::pack) come out unpacked and in their real unit: a `Batch` as a
+/// struct with the lists `after`, in clock ticks since the reading before, and `rows`. The first of
+/// `after` means nothing. A
+/// `Block` as a struct with the list `numbers`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     /// Any kind of number. Integers beyond 2⁵³ are rounded.
@@ -47,6 +54,44 @@ fn take<T: DeserializeOwned>(from: &mut &[u8]) -> Option<T> {
     Some(value)
 }
 
+fn take_bytes<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let size = usize::try_from(take::<u64>(from)?).ok()?;
+    let (bytes, rest) = from.split_at_checked(size)?;
+    *from = rest;
+    Some(bytes)
+}
+
+/// How the types in [`pack`](crate::pack) call bytes that are really numbers.
+const PACKED: &str = "packed ";
+
+/// Bytes per number of a packed type.
+fn width(name: &str) -> Option<usize> {
+    match name.strip_prefix(PACKED)? {
+        "i8" | "u8" => Some(1),
+        "i16" | "u16" => Some(2),
+        "i32" | "u32" => Some(4),
+        _ => None,
+    }
+}
+
+fn unpack(name: &str, bytes: &[u8]) -> Option<Vec<f64>> {
+    let width = width(name)?;
+    let signed = name.contains(" i");
+    let unused = 32 - 8 * width as u32;
+    let number = |bytes: &[u8]| {
+        let raw = bytes.iter().rev().fold(0, |n, b| n << 8 | u32::from(*b));
+        if signed {
+            f64::from((raw << unused) as i32 >> unused)
+        } else {
+            f64::from(raw)
+        }
+    };
+    bytes
+        .len()
+        .is_multiple_of(width)
+        .then(|| bytes.chunks(width).map(number).collect())
+}
+
 impl Value {
     /// Reads a value in the `postcard` format. `None` if it does not match the description.
     pub fn read(schema: &OwnedNamedType, mut data: &[u8]) -> Option<Self> {
@@ -71,6 +116,50 @@ impl Value {
         })
     }
 
+    /// Undoes the layout of [`Batch`](crate::pack::Batch).
+    fn batch(fields: &[OwnedNamedValue], from: &mut &[u8]) -> Option<Self> {
+        let [_scale, _columns, rows] = fields else {
+            return None;
+        };
+        let scale: f32 = take(from)?;
+        let columns = usize::from(take::<u8>(from)?);
+        let width = width(&rows.ty.name)?;
+        let row = 4 + columns * width;
+        let bytes = take_bytes(from)?;
+        if columns == 0 || !bytes.len().is_multiple_of(row) {
+            return None;
+        }
+        let (mut after, mut values) = (Vec::new(), Vec::new());
+        for row in bytes.chunks(row) {
+            let (time, numbers) = row.split_first_chunk()?;
+            after.push(Self::Number(u32::from_le_bytes(*time).into()));
+            let numbers = unpack(&rows.ty.name, numbers)?.into_iter();
+            let numbers = numbers.map(|n| Self::Number(n * f64::from(scale)));
+            values.push(Self::List(numbers.collect()));
+        }
+        Some(Self::Struct {
+            name: "Batch".into(),
+            fields: Vec::from([
+                ("after".into(), Self::List(after)),
+                ("rows".into(), Self::List(values)),
+            ]),
+        })
+    }
+
+    /// Undoes the layout of [`Block`](crate::pack::Block).
+    fn block(fields: &[OwnedNamedValue], from: &mut &[u8]) -> Option<Self> {
+        let [_scale, numbers] = fields else {
+            return None;
+        };
+        let scale: f32 = take(from)?;
+        let numbers = unpack(&numbers.ty.name, take_bytes(from)?)?.into_iter();
+        let numbers = numbers.map(|n| Self::Number(n * f64::from(scale)));
+        Some(Self::Struct {
+            name: "Block".into(),
+            fields: Vec::from([("numbers".into(), Self::List(numbers.collect()))]),
+        })
+    }
+
     fn take(schema: &OwnedNamedType, from: &mut &[u8]) -> Option<Self> {
         use OwnedDataModelType as Ty;
 
@@ -90,8 +179,12 @@ impl Value {
             Ty::F64 => Self::Number(take(from)?),
             Ty::Char => Self::Text(take::<char>(from)?.to_string()),
             Ty::String => Self::Text(take(from)?),
+            Ty::ByteArray if schema.name.starts_with(PACKED) => {
+                let numbers = unpack(&schema.name, take_bytes(from)?)?;
+                Self::List(numbers.into_iter().map(Self::Number).collect())
+            }
             Ty::ByteArray => {
-                let bytes: Vec<u8> = take(from)?;
+                let bytes = take_bytes(from)?.to_vec();
                 Self::List(bytes.into_iter().map(|b| Self::Number(b.into())).collect())
             }
             Ty::Option(some) => match take::<u8>(from)? {
@@ -108,6 +201,8 @@ impl Value {
                 Self::List(items.collect::<Option<_>>()?)
             }
             Ty::Tuple(types) | Ty::TupleStruct(types) => Self::list(types, from)?,
+            Ty::Struct(fields) if schema.name == "Batch" => Self::batch(fields, from)?,
+            Ty::Struct(fields) if schema.name == "Block" => Self::block(fields, from)?,
             Ty::Struct(fields) => {
                 let fields = fields.iter().map(|field| (&field.name, &field.ty));
                 Self::fields(&schema.name, fields, from)?

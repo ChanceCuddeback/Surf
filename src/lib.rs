@@ -27,6 +27,8 @@ mod launch;
 pub mod link;
 mod merge;
 pub mod ops;
+#[cfg(feature = "stream")]
+pub mod pack;
 pub mod replay;
 mod rider;
 #[cfg(feature = "black-box")]
@@ -45,6 +47,8 @@ pub use merge::{Either, InOrder, Merge};
 pub use nalgebra;
 #[cfg(feature = "stream")]
 pub use postcard_schema;
+
+pub use embassy_time::TICK_HZ;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
 pub use uncertain::Uncertain;
