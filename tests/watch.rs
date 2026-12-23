@@ -3,7 +3,6 @@
 
 use std::{cell::RefCell, pin::pin, rc::Rc};
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_time::{Duration, Instant};
 use surf::{
     Pass, Rider, Sample, Sink, Uncertain,
@@ -562,15 +561,15 @@ fn a_rider_passes_everything_on() {
 
 #[test]
 fn a_warning_can_stop_the_device() {
-    static WARNINGS: Queue<M, Sample<Warning>, 4> = Queue::new();
-    let halt = Halt::<M, &str, 1>::new();
+    static WARNINGS: Queue<Sample<Warning>, 4> = Queue::new(Overflow::DropOldest);
+    let halt = Halt::<&str, 1>::new();
     let log = Log::default();
     let samples = [1.0, 2.0, 80.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));
     let drive = Rider::new(Replay::new(samples), Pass, log.clone())
         .watched(
             "heater",
-            WARNINGS.tx(Overflow::DropOldest),
+            WARNINGS.tx(),
             Checks::new().range(0.0, 60.0).jump(10.0),
         )
         .guarded_by(&halt);
@@ -652,7 +651,7 @@ fn warnings_reach_a_computer() {
 
     surf::messages! { API: Api { warnings: Stream<Warning> } }
 
-    let link = Link::<M, 4_096>::new(1);
+    let link = Link::<4_096>::new(1);
     let mut wire: Vec<u8> = vec![];
     let samples = [1.0_f32, 9.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));

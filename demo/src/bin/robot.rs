@@ -5,14 +5,11 @@
 //! The scanner turns 10 times per second while the robot drives at 1 m/s. Still, the walls
 //! are straight in the viewer, because every point has its own time.
 
-#[path = "../port.rs"]
-mod port;
-
 use std::f32::consts::TAU;
 
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::{Duration, Instant, Timer};
+use port::Port;
 use surf::{
     Pass, Rider, Sample, Source, launch,
     lidar::{Beam, Pose, Scan, Scanner, Twist},
@@ -22,8 +19,6 @@ use surf::{
     time::{Sampler, Sensor},
 };
 
-use crate::port::Port;
-
 /// Beams per turn of the scanner, and how often there is one.
 const BEAMS: u32 = 400;
 const EVERY: Duration = Duration::from_micros(250);
@@ -32,7 +27,7 @@ const EVERY: Duration = Duration::from_micros(250);
 const ROOM: [f32; 2] = [4.0, 3.0];
 const PILLARS: [[f32; 3]; 3] = [[2.8, 1.8, 0.3], [-2.5, 0.8, 0.2], [0.0, 0.0, 0.25]];
 
-static LINK: Link<Raw, 16_384> = Link::new(1);
+static LINK: Link<16_384> = Link::new(1);
 
 /// Where the robot is. A real one would ask its wheels or a filter.
 fn robot(at: Instant) -> Isometry2<f32> {

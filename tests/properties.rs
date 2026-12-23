@@ -1,7 +1,6 @@
 //! Properties that have to hold for any input, most of all for damaged ones.
 #![cfg(all(feature = "std", feature = "stream"))]
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use proptest::{collection::vec, prelude::*, sample::Index};
 use surf::{
     black_box::{BlackBox, Recording},
@@ -85,7 +84,7 @@ proptest! {
         place in any::<Index>(),
         bit in 0..8,
     ) {
-        let black_box = BlackBox::<CriticalSectionRawMutex, 512>::new(3);
+        let black_box = BlackBox::<512>::new(3);
         for item in &items {
             black_box.note(0, item);
         }

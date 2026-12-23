@@ -4,25 +4,24 @@
 //! just before. Load the recording on your computer and run the same logic on it.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embedded_storage_async::nor_flash::MultiwriteNorFlash;
 //! # use surf::{
 //! #     Rider, Sample, black_box::BlackBox, halt::Halt, launch, ops::LowPass,
 //! #     wave::{Broadcast, Overflow},
 //! # };
-//! # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 2>;
-//! # static RAW: Wave = Wave::new();
-//! # static SMOOTH: Wave = Wave::new();
-//! # static HALT: Halt<CriticalSectionRawMutex, (), 1> = Halt::new();
+//! # type Wave = Broadcast<Sample<f32>, 16, 2>;
+//! # static RAW: Wave = Wave::new(Overflow::DropOldest);
+//! # static SMOOTH: Wave = Wave::new(Overflow::DropOldest);
+//! # static HALT: Halt<(), 1> = Halt::new();
 //! # const fn my_filter() -> LowPass<f32> { todo!() }
 //! // On the device: 16 KB of RAM. The number is your firmware's version.
-//! static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
+//! static BLACK_BOX: BlackBox<16_384> = BlackBox::new(7);
 //!
 //! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
-//!     RAW.rx().unwrap(),
+//!     RAW.rx(),
 //!     BLACK_BOX.record(0, 100, my_filter()), // channel 0, a checkpoint every 100 items
-//!     SMOOTH.tx(Overflow::DropOldest).unwrap(),
+//!     SMOOTH.tx(),
 //! ));
 //!
 //! # }
@@ -78,7 +77,10 @@
 use core::cell::RefCell;
 
 use crc::{CRC_32_ISO_HDLC, Crc, Digest, Table};
-use embassy_sync::blocking_mutex::{Mutex, raw::RawMutex};
+use embassy_sync::blocking_mutex::{
+    Mutex,
+    raw::{CriticalSectionRawMutex, RawMutex},
+};
 use embassy_time::TICK_HZ;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -117,8 +119,7 @@ pub(crate) mod instant {
 /// Closures in [`ride_fn`](crate::ride_fn) are accepted only if they capture nothing, which
 /// proves that they have no memory.
 ///
-/// ```compile_fail
-/// use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+/// ```compile_fail,E0080
 /// use surf::{Ride, black_box::BlackBox, ride_fn};
 ///
 /// let mut total = 0;
@@ -126,7 +127,7 @@ pub(crate) mod instant {
 ///     total += n;
 ///     Some(total)
 /// });
-/// BlackBox::<NoopRawMutex, 1024>::new(0).record(0, 10, sum).ride(1);
+/// BlackBox::<1024>::new(0).record(0, 10, sum).ride(1);
 /// ```
 pub trait Memory {
     /// What it remembers.
@@ -153,14 +154,18 @@ pub(crate) const CHECKSUM: Crc<u32, Table<1>> = Crc::<u32, Table<1>>::new(&CRC_3
 /// `RECORD` is the size of the largest record. It is taken from the stack while recording.
 /// Anything larger is left out and counted in [`lost`](Self::lost). Check in testing that
 /// this stays zero once all windows have filled up.
-pub struct BlackBox<M: RawMutex, const BYTES: usize, const RECORD: usize = 256> {
+pub struct BlackBox<
+    const BYTES: usize,
+    const RECORD: usize = 256,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
     ring: Mutex<M, RefCell<Ring<BYTES>>>,
     version: u32,
 }
 
-opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] BlackBox<M, BYTES, RECORD> as "BlackBox", version);
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] BlackBox<BYTES, RECORD, M> as "BlackBox", version);
 
-impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RECORD> {
+impl<const BYTES: usize, const RECORD: usize, M: RawMutex> BlackBox<BYTES, RECORD, M> {
     /// An empty recorder that runs. `version` is up to you and should change with the
     /// firmware.
     #[must_use]
@@ -215,7 +220,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
         channel: u8,
         every: u32,
         logic: L,
-    ) -> Recorded<'_, L, M, BYTES, RECORD> {
+    ) -> Recorded<'_, L, BYTES, RECORD, M> {
         assert!(every > 0, "checkpoints need some distance");
         Recorded {
             black_box: self,
@@ -228,7 +233,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
 
     /// A sink that writes down everything it gets, for instance next to a rider's real
     /// output. Compare it with a replay to see if chip and computer agree.
-    pub const fn tx(&self, channel: u8) -> BlackBoxTx<'_, M, BYTES, RECORD> {
+    pub const fn tx(&self, channel: u8) -> BlackBoxTx<'_, BYTES, RECORD, M> {
         BlackBoxTx {
             black_box: self,
             channel,
@@ -258,7 +263,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
     }
 
     /// The recording as bytes to save or send, or `None` while it is still running.
-    pub fn image(&self) -> Option<Image<'_, M, BYTES, RECORD>> {
+    pub fn image(&self) -> Option<Image<'_, BYTES, RECORD, M>> {
         let (length, header) = self.with(|ring| {
             let mut header = [0; HEADER];
             let mut rest = &mut header[..];
@@ -286,18 +291,24 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
 }
 
 /// Logic that is being recorded. Made by [`BlackBox::record`].
-pub struct Recorded<'a, L, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct Recorded<
+    'a,
+    L,
+    const BYTES: usize,
+    const RECORD: usize,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     channel: u8,
     every: u32,
     until_checkpoint: u32,
     logic: L,
 }
 
-opaque!([L, M: RawMutex, const BYTES: usize, const RECORD: usize] Recorded<'_, L, M, BYTES, RECORD> as "Recorded", channel);
+opaque!([L, const BYTES: usize, const RECORD: usize, M: RawMutex] Recorded<'_, L, BYTES, RECORD, M> as "Recorded", channel);
 
-impl<In, L, M, const BYTES: usize, const RECORD: usize> Ride<In>
-    for Recorded<'_, L, M, BYTES, RECORD>
+impl<In, L, const BYTES: usize, const RECORD: usize, M> Ride<In>
+    for Recorded<'_, L, BYTES, RECORD, M>
 where
     In: Serialize,
     L: Ride<In> + Memory,
@@ -327,15 +338,20 @@ where
 }
 
 /// Writes items into a [`BlackBox`]. Made by [`BlackBox::tx`].
-pub struct BlackBoxTx<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct BlackBoxTx<
+    'a,
+    const BYTES: usize,
+    const RECORD: usize,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     channel: u8,
 }
 
-opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] BlackBoxTx<'_, M, BYTES, RECORD> as "BlackBoxTx", channel);
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] BlackBoxTx<'_, BYTES, RECORD, M> as "BlackBoxTx", channel);
 
-impl<T: Serialize, M: RawMutex, const BYTES: usize, const RECORD: usize> Sink<T>
-    for BlackBoxTx<'_, M, BYTES, RECORD>
+impl<T: Serialize, const BYTES: usize, const RECORD: usize, M: RawMutex> Sink<T>
+    for BlackBoxTx<'_, BYTES, RECORD, M>
 {
     async fn put(&mut self, item: T) {
         self.black_box.note(self.channel, &item);
@@ -345,17 +361,18 @@ impl<T: Serialize, M: RawMutex, const BYTES: usize, const RECORD: usize> Sink<T>
 /// A frozen recording, read piece by piece. Made by [`BlackBox::image`].
 ///
 /// It ends with a checksum, so [`Recording::parse`] notices any damage.
-pub struct Image<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct Image<'a, const BYTES: usize, const RECORD: usize, M: RawMutex = CriticalSectionRawMutex>
+{
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     header: [u8; HEADER],
     length: usize,
     done: usize,
     digest: Digest<'static, u32, Table<1>>,
 }
 
-opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] Image<'_, M, BYTES, RECORD> as "Image", length, done);
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] Image<'_, BYTES, RECORD, M> as "Image", length, done);
 
-impl<M: RawMutex, const BYTES: usize, const RECORD: usize> Image<'_, M, BYTES, RECORD> {
+impl<const BYTES: usize, const RECORD: usize, M: RawMutex> Image<'_, BYTES, RECORD, M> {
     /// The size of the whole recording in bytes.
     #[must_use]
     pub const fn size(&self) -> usize {

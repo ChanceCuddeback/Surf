@@ -9,49 +9,42 @@
 //! What they say to each other is defined once, in `messages/src/lib.rs`.
 //!
 //! After 20 seconds the thermometer has a loose contact for a while. The checks on its rider
-//! notice that and send a warning. After a minute it dies. Watch the fan go to its safe state, which is not
-//! "off", while the rest keeps running.
+//! notice that and send a warning. After a minute it dies. Watch the fan go to its safe state,
+//! which is not "off", while the rest keeps running.
 //!
 //! On a chip, only `Thermometer`, `Fan`, `Port`, the watchdog and the executor setup would
 //! change.
 
-mod port;
-
 use embassy_executor::Spawner;
 use embassy_futures::select::select;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::{Duration, Instant, Timer};
 use fan_messages::{FAN, FAN_ON_ABOVE, Fault};
+use port::{Ear, Port};
 use surf::{
-    Either, Merge, Pass, RideExt, Rider, Sample, Sink, Uncertain,
-    codec::{Heatshrink, Plain},
+    Either, Merge, Pass, Ride, RideExt, Rider, Sample, Sink, Uncertain,
+    codec::Heatshrink,
     halt::{Halt, SafeState},
     launch,
     link::{Commands, Link, LinkTx, Order, Setting},
-    ops::{Decimate, RollingStats, Stats},
+    ops::{Decimate, RollingStats, Stats, map},
     ride_fn,
     time::{Sampler, Sensor},
     watch::{Check, Checks, Warning},
     wave::{Broadcast, Overflow, Queue},
 };
 
-use crate::port::{Ear, Port};
-
-static HALT: Halt<Raw, Fault, 1> = Halt::new();
-static LINK: Link<Raw, 8_192> = Link::new(1);
+static HALT: Halt<Fault, 1> = Halt::new();
+static LINK: Link<8_192> = Link::new(1);
 
 /// In degrees Celsius. The check keeps typing mistakes away from the fan.
-static LIMIT: Setting<Raw, f32> = Setting::checked(|t| (15.0..=40.0).contains(t));
-static PEAK: Commands<Raw, (), Option<f32>> = Commands::new();
-static STOP: Commands<Raw, ()> = Commands::new();
+static LIMIT: Setting<f32> = Setting::checked(|t| (15.0..=40.0).contains(t));
+static PEAK: Commands<(), Option<f32>> = Commands::new();
+static STOP: Commands<()> = Commands::new();
 
-static RAW: Broadcast<Raw, Sample<f32>, 8, 2> = Broadcast::new();
-static SMOOTH: Broadcast<Raw, Sample<Uncertain<f32>>, 8, 3> = Broadcast::new();
+static RAW: Broadcast<Sample<f32>, 8, 2> = Broadcast::new(Overflow::DropOldest);
+static SMOOTH: Broadcast<Sample<Uncertain<f32>>, 8, 3> = Broadcast::new(Overflow::DropOldest);
 
-/// Sends to a channel of the link.
-type Tx<T, C = Plain> = LinkTx<'static, T, C, Raw, 8_192, 512, 16>;
-
-static WARNINGS: Queue<Raw, Sample<Warning>, 16> = Queue::new();
+static WARNINGS: Queue<Sample<Warning>, 16> = Queue::new(Overflow::DropOldest);
 
 /// What to check on every reading. The temperature goes up and down on purpose, so there is no
 /// normal state to compare it with.
@@ -88,11 +81,42 @@ impl Sensor for Thermometer {
     }
 }
 
+type Temperature = Sample<Uncertain<f32>>;
+
+/// What the fan should do, and from which temperature on it runs.
+#[derive(Clone, Copy)]
+struct Decision {
+    on: bool,
+    limit: f32,
+}
+
+/// Decides for every temperature, so that silence means something is wrong.
+struct Thermostat {
+    on: bool,
+}
+
+impl Ride<Temperature> for Thermostat {
+    type Out = Sample<Decision>;
+
+    fn ride(&mut self, temperature: Temperature) -> Option<Sample<Decision>> {
+        // Not an input of its own through `Merge`. A change of the limit would then look like
+        // a sign of life from the thermometer.
+        let limit = LIMIT.get().map_or(FAN_ON_ABOVE, |limit| limit.value);
+        // Between the two limits it stays as it is.
+        self.on = match temperature.value.value {
+            t if t >= limit => true,
+            t if t <= limit - 3.0 => false,
+            _ => self.on,
+        };
+        Some(temperature.map(|_| Decision { on: self.on, limit }))
+    }
+}
+
 struct Fan {
     on: bool,
-    link: Tx<bool>,
-    /// Shows the limit that counts right now, whoever has changed it.
-    limit: Tx<f32>,
+    /// Tell the computer what counts right now, whoever has changed it.
+    state: LinkTx<'static, bool>,
+    limit: LinkTx<'static, f32>,
 }
 
 impl Fan {
@@ -104,23 +128,14 @@ impl Fan {
     }
 }
 
-/// Gets every temperature, so that silence means something is wrong.
-impl Sink<Sample<Uncertain<f32>>> for Fan {
-    async fn put(&mut self, temperature: Sample<Uncertain<f32>>) {
-        let value = temperature.value.value;
-        let limit = LIMIT.get().map_or(FAN_ON_ABOVE, |limit| limit.value);
-        self.limit.send(&temperature.map(|_| limit));
-        // Between the two limits it stays as it is.
-        let on = match value {
-            t if t >= limit => true,
-            t if t <= limit - 3.0 => false,
-            _ => self.on,
-        };
-        if on != self.on {
-            self.switch(on);
+impl Sink<Sample<Decision>> for Fan {
+    async fn put(&mut self, decision: Sample<Decision>) {
+        if decision.value.on != self.on {
+            self.switch(decision.value.on);
         }
         // Even if nothing has changed, because someone may have just started to listen.
-        self.link.send(&temperature.map(|_| on));
+        self.state.send(&decision.map(|d| d.on));
+        self.limit.send(&decision.map(|d| d.limit));
     }
 }
 
@@ -128,24 +143,24 @@ impl SafeState for Fan {
     async fn make_safe(&mut self) {
         // Nobody knows how hot it is now, so cool as much as possible.
         self.switch(true);
-        self.link.send(&Sample::new(Instant::now(), true));
+        self.state.send(&Sample::new(Instant::now(), true));
     }
 }
 
 /// Remembers the highest temperature until someone asks for it.
 struct Peak(Option<f32>);
 
-type Temperature = Sample<Uncertain<f32>>;
+type AskForPeak = Sample<Order<(), Option<f32>>>;
 
-impl Sink<Either<Temperature, Sample<Order<(), Option<f32>>>>> for Peak {
-    async fn put(&mut self, input: Either<Temperature, Sample<Order<(), Option<f32>>>>) {
+impl Sink<Either<Temperature, AskForPeak>> for Peak {
+    async fn put(&mut self, input: Either<Temperature, AskForPeak>) {
         match input {
             Either::First(temperature) => {
                 let new = temperature.value.value;
                 self.0 = Some(self.0.map_or(new, |peak| peak.max(new)));
             }
-            Either::Second(order) => {
-                order.value.answer(self.0.take());
+            Either::Second(ask) => {
+                ask.value.answer(self.0.take());
             }
         }
     }
@@ -153,8 +168,8 @@ impl Sink<Either<Temperature, Sample<Order<(), Option<f32>>>>> for Peak {
 
 struct Log;
 
-impl Sink<Sample<Uncertain<f32>>> for Log {
-    async fn put(&mut self, s: Sample<Uncertain<f32>>) {
+impl Sink<Temperature> for Log {
+    async fn put(&mut self, s: Temperature) {
         println!("{:>6} ms  {:.1} C", s.at.as_millis(), s.value.value);
     }
 }
@@ -166,16 +181,14 @@ async fn main(spawner: Spawner) {
     launch!(spawner, acquire[thermometer: Thermometer] = Rider::new(
         Sampler::every(Duration::from_millis(50), thermometer),
         Pass,
-        (RAW.tx(Overflow::DropOldest).unwrap(), LINK.tx(FAN.temperature)),
+        (RAW.tx(), LINK.tx(FAN.temperature)),
     )
-    .watched("thermometer", WARNINGS.tx(Overflow::DropOldest), THERMOMETER));
-    let link = LINK.tx(FAN.warnings);
+    .watched("thermometer", (WARNINGS.tx(), LINK.tx(FAN.warnings)), THERMOMETER));
     launch!(
         spawner,
-        warn[link: Tx<Warning>] = Rider::new(
+        warn = Rider::new(
             WARNINGS.rx(),
-            ride_fn(move |warning: Sample<Warning>| {
-                link.send(&warning);
+            ride_fn(|warning: Sample<Warning>| {
                 println!("{:>6} ms  {}", warning.at.as_millis(), warning.value);
                 // Most warnings are for people. This one means that the fan cannot trust the
                 // temperature any more.
@@ -188,28 +201,23 @@ async fn main(spawner: Spawner) {
     launch!(
         spawner,
         filter = Rider::new(
-            RAW.rx().unwrap(),
-            RollingStats::<f32, 8>::new().then(ride_fn(|s: Sample<Stats<f32>>| {
+            RAW.rx(),
+            RollingStats::<f32, 8>::new().then(map(|stats: Stats<f32>| Uncertain {
+                value: stats.mean,
                 // The scatter of the readings, not of their mean, to be careful.
-                Some(s.map(|stats| Uncertain {
-                    value: stats.mean,
-                    sigma: stats.variance.sqrt(),
-                }))
+                sigma: stats.variance.sqrt(),
             })),
-            (
-                SMOOTH.tx(Overflow::DropOldest).unwrap(),
-                LINK.tx(FAN.smooth).with(Heatshrink)
-            ),
+            (SMOOTH.tx(), LINK.tx(FAN.smooth).with(Heatshrink)),
         )
     );
     launch!(
         spawner,
         cool = Rider::new(
-            SMOOTH.rx().unwrap(),
-            Pass,
+            SMOOTH.rx(),
+            Thermostat { on: false },
             Fan {
                 on: false,
-                link: LINK.tx(FAN.on),
+                state: LINK.tx(FAN.on),
                 limit: LINK.tx(FAN.limit)
             }
         )
@@ -218,18 +226,30 @@ async fn main(spawner: Spawner) {
     );
     launch!(
         spawner,
-        store = Rider::new(SMOOTH.rx().unwrap(), Decimate::new(10), Log)
+        store = Rider::new(SMOOTH.rx(), Decimate::new(10), Log)
     );
     launch!(
         spawner,
         peak = Rider::new(
-            Merge::new(SMOOTH.rx().unwrap(), LINK.rx(FAN.peak, &PEAK)),
+            Merge::new(SMOOTH.rx(), LINK.rx(FAN.peak, &PEAK)),
             Pass,
             Peak(None)
         )
     );
+    launch!(
+        spawner,
+        stop = Rider::new(
+            LINK.rx(FAN.stop, &STOP),
+            ride_fn(|stop: Sample<Order<()>>| {
+                // This means that the request has arrived. The fan reports itself.
+                stop.value.answer(());
+                Some(Fault::Requested)
+            }),
+            &HALT
+        )
+    );
+    // The thermostat looks at it whenever it needs it.
     LINK.rx(FAN.fan_on_above, &LIMIT);
-    spawner.spawn(stop(LINK.rx(FAN.stop, &STOP)).unwrap());
     spawner.spawn(report(LINK.tx(FAN.fault)).unwrap());
     spawner.spawn(stream(Port::open("127.0.0.1:9870")).unwrap());
 
@@ -240,7 +260,7 @@ async fn main(spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn report(link: Tx<Fault>) {
+async fn report(link: LinkTx<'static, Fault>) {
     let fault = HALT.tripped().await;
     link.send(&Sample::new(Instant::now(), fault));
     println!("           FAULT: {fault:?}");
@@ -249,15 +269,6 @@ async fn report(link: Tx<Fault>) {
         Timer::after(Duration::from_secs(1)).await;
         link.send(&Sample::new(Instant::now(), fault));
     }
-}
-
-#[embassy_executor::task]
-async fn stop(stop: &'static Commands<Raw, ()>) {
-    // The answer means that the request has arrived. The fan reports itself.
-    stop.serve(async |()| {
-        HALT.trip(Fault::Requested);
-    })
-    .await;
 }
 
 #[embassy_executor::task]

@@ -4,7 +4,7 @@
 use std::pin::pin;
 
 use embassy_futures::join::{join, join3};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::Instant;
 use surf::{
     Either, Merge, Pass, RideExt, Rider, Sample, Sink, Source,
@@ -30,28 +30,16 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 #[test]
 fn acquisition_operator_and_decision_are_separate_riders() {
-    let raw = Broadcast::<M, Sample<f32>, 4, 2>::new();
-    let avg = Broadcast::<M, Sample<f32>, 4, 1>::new();
+    let raw = Broadcast::<Sample<f32>, 4, 2>::new(Overflow::Block);
+    let avg = Broadcast::<Sample<f32>, 4, 1>::new(Overflow::Block);
     let (mut events, mut log) = (vec![], vec![]);
     let data = recording(&[1., 1., 1., 9., 9., 9., 1., 1., 1.]);
 
     {
-        let acquire = Rider::new(
-            Replay::new(data.clone()),
-            Pass,
-            raw.tx(Overflow::Block).unwrap(),
-        );
-        let store = Rider::new(raw.rx().unwrap(), Pass, Collect(&mut log));
-        let filter = Rider::new(
-            raw.rx().unwrap(),
-            RollingMean::<f32, 3>::new(),
-            avg.tx(Overflow::Block).unwrap(),
-        );
-        let decide = Rider::new(
-            avg.rx().unwrap(),
-            Threshold::new(3.0, 5.0),
-            Collect(&mut events),
-        );
+        let acquire = Rider::new(Replay::new(data.clone()), Pass, raw.tx());
+        let store = Rider::new(raw.rx(), Pass, Collect(&mut log));
+        let filter = Rider::new(raw.rx(), RollingMean::<f32, 3>::new(), avg.tx());
+        let decide = Rider::new(avg.rx(), Threshold::new(3.0, 5.0), Collect(&mut events));
         let lineup = join(
             join3(acquire.run(), filter.run(), decide.run()),
             store.run(),
@@ -97,9 +85,9 @@ fn a_pair_of_sinks_both_receive() {
 
 #[test]
 fn broadcast_drop_oldest_keeps_fresh_data_and_counts_losses() {
-    let wave = Broadcast::<M, u32, 2, 1>::new();
-    let mut tx = wave.tx(Overflow::DropOldest).unwrap();
-    let mut rx = wave.rx().unwrap();
+    let wave = Broadcast::<u32, 2, 1>::new(Overflow::DropOldest);
+    let mut tx = wave.tx();
+    let mut rx = wave.rx();
     block_on(async {
         for n in 1..=5 {
             tx.put(n).await;
@@ -111,9 +99,9 @@ fn broadcast_drop_oldest_keeps_fresh_data_and_counts_losses() {
 
 #[test]
 fn broadcast_drop_newest_keeps_old_data_and_counts_losses() {
-    let wave = Broadcast::<M, u32, 2, 1>::new();
-    let mut tx = wave.tx(Overflow::DropNewest).unwrap();
-    let mut rx = wave.rx().unwrap();
+    let wave = Broadcast::<u32, 2, 1>::new(Overflow::DropNewest);
+    let mut tx = wave.tx();
+    let mut rx = wave.rx();
     block_on(async {
         for n in 1..=5 {
             tx.put(n).await;
@@ -125,14 +113,14 @@ fn broadcast_drop_newest_keeps_old_data_and_counts_losses() {
 
 #[test]
 fn block_waits_for_room() {
-    let broadcast = Broadcast::<M, u32, 1, 1>::new();
-    let _rx = broadcast.rx().unwrap();
-    let mut tx = broadcast.tx(Overflow::Block).unwrap();
+    let broadcast = Broadcast::<u32, 1, 1>::new(Overflow::Block);
+    let _rx = broadcast.rx();
+    let mut tx = broadcast.tx();
     block_on(tx.put(1));
     assert!(run_until_stalled(pin!(tx.put(2))).is_pending());
 
-    let queue = Queue::<M, u32, 1>::new();
-    let mut tx = queue.tx(Overflow::Block);
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
+    let mut tx = queue.tx();
     block_on(tx.put(1));
     assert!(run_until_stalled(pin!(tx.put(2))).is_pending());
 }
@@ -176,19 +164,19 @@ fn polls_until_asleep(
 
 #[test]
 fn idle_riders_on_one_queue_let_the_processor_sleep() {
-    let wave = Queue::<M, u32, 1>::new();
+    let wave = Queue::<u32, 1>::new(Overflow::Block);
     let receive = || async { _ = wave.rx().next().await };
     let idle: Vec<_> = (0..4).map(|_| Box::pin(receive()) as _).collect();
     assert_eq!(polls_until_asleep(idle), Some((4, 0)));
 
     // They wake up when something arrives. The receivers fall asleep before it is sent.
     let mut late: Vec<_> = (0..2).map(|_| Box::pin(receive()) as _).collect();
-    late.extend((0..2).map(|_| Box::pin(async { wave.tx(Overflow::Block).put(1).await }) as _));
+    late.extend((0..2).map(|_| Box::pin(async { wave.tx().put(1).await }) as _));
     assert_eq!(polls_until_asleep(late).unwrap().1, 4);
 
     // The same for senders that wait for room.
-    block_on(wave.tx(Overflow::Block).put(0));
-    let send = || async { wave.tx(Overflow::Block).put(1).await };
+    block_on(wave.tx().put(0));
+    let send = || async { wave.tx().put(1).await };
     let blocked: Vec<_> = (0..4).map(|_| Box::pin(send()) as _).collect();
     assert_eq!(polls_until_asleep(blocked), Some((4, 0)));
 
@@ -204,25 +192,26 @@ fn idle_riders_on_one_queue_let_the_processor_sleep() {
 
 #[test]
 fn queue_delivers_each_item_once_and_applies_its_policy() {
-    let wave = Queue::<M, u32, 2>::new();
-    let (mut a, mut b) = (wave.rx(), wave.rx());
-    block_on(async {
-        for n in 1..=3 {
-            wave.tx(Overflow::DropOldest).put(n).await;
-        }
-        assert_eq!((a.next().await, b.next().await), (2, 3));
-        for n in 1..=3 {
-            wave.tx(Overflow::DropNewest).put(n).await;
-        }
-        assert_eq!((a.next().await, b.next().await), (1, 2));
-    });
-    assert_eq!(wave.lost(), 2);
+    for (overflow, kept) in [
+        (Overflow::DropOldest, (2, 3)),
+        (Overflow::DropNewest, (1, 2)),
+    ] {
+        let wave = Queue::<u32, 2>::new(overflow);
+        let (mut a, mut b) = (wave.rx(), wave.rx());
+        block_on(async {
+            for n in 1..=3 {
+                wave.tx().put(n).await;
+            }
+            assert_eq!((a.next().await, b.next().await), kept);
+        });
+        assert_eq!(wave.lost(), 1);
+    }
 }
 
 #[test]
 fn latest_skips_stale_values() {
-    let wave = Latest::<M, u32, 2>::new();
-    let mut rx = wave.rx().unwrap();
+    let wave = Latest::<u32, 2>::new();
+    let mut rx = wave.rx();
     block_on(async {
         wave.tx().put(1).await;
         wave.tx().put(2).await;
@@ -233,22 +222,57 @@ fn latest_skips_stale_values() {
 
 #[test]
 fn slots_are_limited() {
-    let wave = Broadcast::<M, u32, 2, 1>::new();
-    let _tx = wave.tx(Overflow::Block).unwrap();
-    let _rx = wave.rx().unwrap();
-    assert_eq!(wave.tx(Overflow::Block).err(), Some(NoSlots));
-    assert_eq!(wave.rx().err(), Some(NoSlots));
+    let wave = Broadcast::<u32, 2, 1>::new(Overflow::Block);
+    let (tx, rx) = (wave.tx(), wave.rx());
+    assert_eq!(wave.try_tx().err(), Some(NoSlots));
+    assert_eq!(wave.try_rx().err(), Some(NoSlots));
+    // Slots can be used again.
+    drop((tx, rx));
+    assert!(wave.try_tx().is_ok() && wave.try_rx().is_ok());
+
+    let wave = Latest::<u32, 1>::new();
+    let _rx = wave.rx();
+    assert_eq!(wave.try_rx().err(), Some(NoSlots));
+}
+
+#[test]
+#[should_panic(expected = "this `Broadcast` has room for 2 receiver(s). Raise its `SUBS`")]
+fn a_receiver_too_many_says_what_to_change() {
+    let wave = Broadcast::<u32, 4, 2>::new(Overflow::Block);
+    let _receivers = [wave.rx(), wave.rx(), wave.rx()];
+}
+
+#[test]
+#[should_panic(expected = "this `Broadcast` has room for 1 sender(s). Raise its `PUBS`")]
+fn a_sender_too_many_says_what_to_change() {
+    let wave = Broadcast::<u32, 4, 2>::new(Overflow::Block);
+    let _senders = [wave.tx(), wave.tx()];
+}
+
+#[test]
+fn waves_work_with_another_mutex() {
+    let raw = Broadcast::<u32, 2, 1, 1, NoopRawMutex>::new(Overflow::Block);
+    let copy = Queue::<u32, 2, 1, NoopRawMutex>::new(Overflow::Block);
+    let newest = Latest::<u32, 1, NoopRawMutex>::new();
+    let (mut tx, mut newest_rx) = (raw.tx(), newest.rx());
+    let mut rider = Rider::new(raw.rx(), Pass, (copy.tx(), newest.tx()));
+    block_on(async {
+        tx.put(7).await;
+        rider.step().await;
+        assert_eq!((copy.rx().next().await, newest_rx.next().await), (7, 7));
+    });
 }
 
 #[test]
 fn merge_takes_turns_and_loses_nothing() {
-    let (a, b) = (Queue::<M, u32, 4>::new(), Queue::<M, char, 4>::new());
+    let a = Queue::<u32, 4>::new(Overflow::Block);
+    let b = Queue::<char, 4>::new(Overflow::Block);
     let mut both = Merge::new(a.rx(), b.rx());
     block_on(async {
         for n in 1..=3 {
-            a.tx(Overflow::Block).put(n).await;
+            a.tx().put(n).await;
         }
-        b.tx(Overflow::Block).put('x').await;
+        b.tx().put('x').await;
         let mut got = vec![];
         for _ in 0..4 {
             got.push(match both.next().await {

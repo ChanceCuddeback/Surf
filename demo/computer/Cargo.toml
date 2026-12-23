@@ -15,7 +15,6 @@ fan-messages.workspace = true
 ratatui.workspace = true
 
 [dev-dependencies]
-embassy-sync.workspace = true
 # The generic queue works without the executor.
 embassy-time = { workspace = true, features = ["generic-queue-64"] }
 embedded-io-async.workspace = true

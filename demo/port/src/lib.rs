@@ -1,4 +1,4 @@
-//! Stands in for a USB or serial port: whoever connects gets what is sent from then on, and can
+//! Stands in for the USB or serial port of a chip: whoever connects gets what is sent from then on, and can
 //! send something back.
 
 use std::{
@@ -17,15 +17,19 @@ use embedded_io_async::{ErrorType, Read, Write};
 static INCOMING: Channel<CriticalSectionRawMutex, Vec<u8>, 64> = Channel::new();
 
 /// The end of the port that sends.
-pub(crate) struct Port(Option<SyncSender<Vec<u8>>>);
+#[derive(Debug)]
+pub struct Port(Option<SyncSender<Vec<u8>>>);
 
 /// The end of the port that receives.
-pub(crate) struct Ear {
+#[derive(Debug)]
+pub struct Ear {
     rest: Vec<u8>,
 }
 
 impl Port {
-    pub(crate) fn open(address: &str) -> (Self, Ear) {
+    /// Waits for programs that connect to `address`. A program has one of these at most.
+    #[must_use]
+    pub fn open(address: &str) -> (Self, Ear) {
         let ear = Ear { rest: vec![] };
         let listener = match TcpListener::bind(address) {
             Ok(listener) => listener,

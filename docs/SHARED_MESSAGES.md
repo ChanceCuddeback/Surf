@@ -30,8 +30,8 @@ surf::messages! {
 The firmware:
 
 ```rust
-static GAIN: link::Setting<Raw, f32> = link::Setting::new();
-static VALVE: link::Commands<Raw, Valve, Result<(), Jammed>> = link::Commands::new();
+static GAIN: link::Setting<f32> = link::Setting::new();
+static VALVE: link::Commands<Valve, Result<(), Jammed>> = link::Commands::new();
 
 let temperature = LINK.tx(PUMP.temperature);
 let gain = LINK.rx(PUMP.gain, &GAIN);

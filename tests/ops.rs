@@ -4,7 +4,8 @@ use embassy_time::{Duration, Instant};
 use surf::{
     Fraction, Interpolate, Ride, Sample, TimeError, Uncertain, Wake,
     ops::{
-        Crossing, Decimate, Latency, LowPass, Rate, RollingMean, RollingStats, Threshold, WithSigma,
+        Crossing, Decimate, Latency, LowPass, Rate, RollingMean, RollingStats, Threshold,
+        WithSigma, map,
     },
 };
 
@@ -174,4 +175,17 @@ fn uncertainty_is_interpolated_without_wishful_thinking() {
             sigma: 2.0
         }
     );
+}
+
+#[test]
+fn map_changes_the_value_and_nothing_else() {
+    let sample = at(5, 2.0).give_or_take(Duration::from_millis(3));
+    let mut calls = 0;
+    let mut half = map(|value: f64| {
+        calls += 1;
+        value / 2.0
+    });
+    let expected = at(5, 1.0).give_or_take(Duration::from_millis(3));
+    assert_eq!(half.ride(sample), Some(expected));
+    assert_eq!(calls, 1);
 }

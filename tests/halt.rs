@@ -15,7 +15,6 @@ use embassy_futures::{
     join::{join, join3},
     yield_now,
 };
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, MockDriver};
 use surf::{
     Pass, Rider, Sample, Sink, Source,
@@ -33,7 +32,7 @@ enum Fault {
     Stuck,
 }
 
-type Halt<const N: usize> = surf::halt::Halt<CriticalSectionRawMutex, Fault, N>;
+type Halt<const N: usize> = surf::halt::Halt<Fault, N>;
 
 const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -196,7 +195,7 @@ impl Drop for Valve<'_> {
 fn idle_stuck_and_late_riders_all_become_safe() {
     let halt = Halt::<4>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let idle = Rider::new(queue.rx(), Pass, Valve::new(&log, "idle")).guarded_by(&halt);
     let mut valve = Valve::new(&log, "stuck");
     valve.hangs = true;
@@ -317,14 +316,14 @@ fn the_limit_starts_with_the_first_command_and_covers_a_stuck_write() {
     let _turn = clock();
     let halt = Halt::<1>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let mut valve = Valve::new(&log, "valve");
     valve.hangs = true;
     let rider = Rider::new(queue.rx(), Pass, valve).guarded_by(&halt);
     let mut rider = pin!(rider.within(ms(25), Fault::Stuck).run());
     assert!(pass(rider.as_mut(), ms(1_000)).is_pending());
     assert_eq!(halt.cause(), None, "it was never switched on");
-    let send = |n| assert!(run_until_stalled(pin!(queue.tx(Overflow::Block).put(n))).is_ready());
+    let send = |n| assert!(run_until_stalled(pin!(queue.tx().put(n))).is_ready());
     send(1);
     assert!(pass(rider.as_mut(), ms(24)).is_pending());
     assert_eq!(halt.cause(), None);
@@ -377,7 +376,7 @@ fn the_watchdog_is_fed_while_everyone_answers() {
     let halt = Halt::<1>::new();
     let log = RefCell::new(vec![]);
     let fed = Cell::new(0);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     // Idle, but alive.
     let rider = Rider::new(queue.rx(), Pass, Valve::new(&log, "valve")).guarded_by(&halt);
     let supervise = halt.supervise(ms(10), ms(20), Fault::Stuck, || fed.set(fed.get() + 1));
@@ -398,7 +397,7 @@ fn the_watchdog_is_not_fed_when_a_rider_hangs() {
     let halt = Halt::<2>::new();
     let log = RefCell::new(vec![]);
     let fed = Cell::new(0);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let rider = |name| Rider::new(queue.rx(), Pass, Valve::new(&log, name)).guarded_by(&halt);
     let good = rider("good");
     let mut hung = pin!(rider("hung").run());
@@ -454,7 +453,7 @@ fn everyone_who_waits_is_woken_and_nobody_else() {
     let _turn = clock();
     let halt = Halt::<2>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let rider = |name| Rider::new(queue.rx(), Pass, Valve::new(&log, name)).guarded_by(&halt);
     let (mut a, mut b) = (pin!(rider("a").run()), pin!(rider("b").run()));
     let mut supervise = pin!(halt.supervise(ms(10), ms(20), Fault::Stuck, || {}));

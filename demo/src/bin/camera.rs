@@ -5,12 +5,9 @@
 //! Like most small cameras, it exposes one line after the other. So the ball is a little
 //! slanted while it is fast.
 
-#[path = "../port.rs"]
-mod port;
-
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::{Duration, Instant, Ticker};
+use port::Port;
 use surf::{
     Sample,
     camera::{Pixels, Shot, Strip},
@@ -18,15 +15,13 @@ use surf::{
     stress::Rng,
 };
 
-use crate::port::Port;
-
 const WIDTH: u16 = 320;
 const HEIGHT: u16 = 240;
 const LINE_TIME: Duration = Duration::from_micros(100);
 const SHOT: Shot = Shot::new(WIDTH, HEIGHT, Pixels::Gray).with_line_time(LINE_TIME);
 
 /// With frames of 3 KB, a strip has 9 lines.
-static LINK: Link<Raw, 16_384, 3_072> = Link::new(1);
+static LINK: Link<16_384, 3_072> = Link::new(1);
 
 /// Where the ball is after `t` seconds, in pixels.
 fn ball(t: f32) -> [f32; 2] {

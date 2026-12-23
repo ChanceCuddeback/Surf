@@ -375,7 +375,7 @@ fn a_foreign_clock_lines_up_with_a_local_sensor() {
         replay::{Collect, Replay, run_until_stalled},
         wave::{Overflow, Queue},
     };
-    type Wave<T> = Queue<embassy_sync::blocking_mutex::raw::NoopRawMutex, T, 4_096>;
+    type Wave<T> = Queue<T, 4_096>;
 
     // Both watch the same ramp of 1 unit per second.
     let mut world = World::new(12, 1_000_000, 32, 300, 0);
@@ -399,14 +399,14 @@ fn a_foreign_clock_lines_up_with_a_local_sensor() {
             ));
         }
     }
-    let translated = Wave::<Sample<f64>>::new();
+    let translated = Wave::<Sample<f64>>::new(Overflow::Block);
     let mut rows = vec![];
     {
         let spec = ClockSpec::new(1_000_000, 32, 300).with_wander(0);
         let sync = Rider::new(
             Merge::new(Replay::new(pulses), Replay::new(remote)),
             Synced::new(spec, ms(0)..=ms(5), us(50)),
-            translated.tx(Overflow::Block),
+            translated.tx(),
         );
         let align = Align::every(
             ms(10),

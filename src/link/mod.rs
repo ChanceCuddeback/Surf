@@ -1,14 +1,13 @@
 //! Stream samples to a computer while the device runs.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embedded_io_async::Write;
 //! # use surf::{
 //! #     Rider, Sample, launch, link::Link, ops::LowPass, wave::{Broadcast, Overflow},
 //! # };
-//! # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1>;
-//! # static RAW: Wave = Wave::new();
-//! # static SMOOTH: Wave = Wave::new();
+//! # type Wave = Broadcast<Sample<f32>, 16, 1>;
+//! # static RAW: Wave = Wave::new(Overflow::DropOldest);
+//! # static SMOOTH: Wave = Wave::new(Overflow::DropOldest);
 //! # const fn my_filter() -> LowPass<f32> { todo!() }
 //! # struct Usb;
 //! # impl Usb { async fn wait_connection(&mut self) {} }
@@ -17,14 +16,14 @@
 //! #     async fn write(&mut self, bytes: &[u8]) -> Result<usize, Self::Error> { Ok(bytes.len()) }
 //! #     async fn flush(&mut self) -> Result<(), Self::Error> { Ok(()) }
 //! # }
-//! static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7); // firmware version 7
+//! static LINK: Link<8_192> = Link::new(7); // firmware version 7
 //!
 //! // Send what a rider emits, next to its real output:
 //! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
-//!     RAW.rx().unwrap(),
+//!     RAW.rx(),
 //!     my_filter(),
-//!     (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
+//!     (SMOOTH.tx(), LINK.tx("smooth")),
 //! ));
 //!
 //! # }
@@ -55,16 +54,15 @@
 //! `std` feature, or with the viewer.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embassy_futures::select::select;
 //! # use embedded_io_async::{Read, Write};
 //! # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema, serde::Deserialize};
-//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+//! # static LINK: Link<8_192> = Link::new(7);
 //! # #[derive(serde::Deserialize, Schema)]
 //! # enum Valve { Open, Closed }
 //! # struct Pins;
 //! # impl Sink<Sample<Order<Valve>>> for Pins { async fn put(&mut self, _: Sample<Order<Valve>>) {} }
-//! static VALVE: Commands<CriticalSectionRawMutex, Valve> = Commands::new();
+//! static VALVE: Commands<Valve> = Commands::new();
 //!
 //! # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
 //! launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
@@ -107,12 +105,15 @@ use core::{
     cell::RefCell,
     future::poll_fn,
     marker::PhantomData,
-    task::{Poll, Waker},
+    task::{Context, Poll, Waker},
 };
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::{MultiWakerRegistration, WakerRegistration},
 };
 use embassy_time::{Duration, Instant, TICK_HZ, Timer};
@@ -272,6 +273,10 @@ impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
         let _ = self.notes.push_back(note);
         self.sender.wake();
     }
+
+    const fn lose(&mut self, records: u32) {
+        self.lost = self.lost.saturating_add(records);
+    }
 }
 
 /// A connection to a computer. See the [module docs](self).
@@ -280,20 +285,22 @@ impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
 /// - `FRAME` is the size of the largest frame. A single sample has to fit into one. Sending
 ///   takes this much from the stack, twice.
 /// - `CHANNELS` is the largest number of channels.
+/// - `M` protects it. The default suits interrupts and several executors.
+///   `NoopRawMutex` does not work for sending, because it cannot be shared.
 pub struct Link<
-    M: RawMutex,
     const BYTES: usize,
     const FRAME: usize = 512,
     const CHANNELS: usize = 16,
+    M: RawMutex = CriticalSectionRawMutex,
 > {
     state: Mutex<M, RefCell<State<BYTES, CHANNELS>>>,
     version: u32,
 }
 
-opaque!([M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize] Link<M, BYTES, FRAME, CHANNELS> as "Link", version);
+opaque!([const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex] Link<BYTES, FRAME, CHANNELS, M> as "Link", version);
 
-impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
-    Link<M, BYTES, FRAME, CHANNELS>
+impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
+    Link<BYTES, FRAME, CHANNELS, M>
 {
     /// The largest frame before COBS adds its part.
     const PLAIN: usize = FRAME - FRAME / 254 - 2;
@@ -340,10 +347,10 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     ///
     /// If there are more channels than `CHANNELS`, if there is another one with this name, or if
     /// the description of the type does not fit into a frame.
-    pub fn tx<T: Serialize + Schema>(
-        &self,
-        definition: impl Into<def::Stream<T>>,
-    ) -> LinkTx<'_, T, Plain, M, BYTES, FRAME, CHANNELS> {
+    pub fn tx<T: Serialize + Schema>(&self, definition: impl Into<def::Stream<T>>) -> LinkTx<'_, T>
+    where
+        M: Sync,
+    {
         let (name, schema) = (definition.into().name(), T::SCHEMA);
         let channel = self.with(|state| {
             let known = state.channels.iter().any(|c| c.name == name);
@@ -442,11 +449,10 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     /// large as the largest message, plus 48 bytes.
     ///
     /// ```no_run
-    /// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
     /// # use embassy_futures::select::select;
     /// # use embedded_io_async::{Read, Write};
     /// # use surf::link::Link;
-    /// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+    /// # static LINK: Link<8_192> = Link::new(7);
     /// # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
     /// select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
     /// # }
@@ -610,47 +616,6 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         self.with(|state| state.lost)
     }
 
-    fn lose(&self, records: u32) {
-        self.with(|state| state.lost = state.lost.saturating_add(records));
-    }
-
-    /// Puts a record into the buffer.
-    fn send(&self, channel: u8, item: &impl Serialize, codec: &impl Codec) {
-        // In the buffer, a record starts with its codec.
-        let mut buffer = [0; FRAME];
-        let size = postcard::to_slice(item, &mut buffer[1..=Self::DATA]).map(|data| data.len());
-        let Ok(size) = size else {
-            self.lose(1);
-            return;
-        };
-        let mut packed = [0; FRAME];
-        let mut record = &buffer[..=size];
-        if codec.id() != 0 {
-            let [id, a, b, to @ ..] = &mut packed[..=size] else {
-                return;
-            };
-            // Only worth it if it saves something, including the two bytes for the size.
-            if let Some(n) = codec
-                .encode(&buffer[1..=size], to)
-                .filter(|n| *n <= to.len())
-            {
-                *id = codec.id();
-                [*a, *b] = narrow::to_u16(size).to_le_bytes();
-                record = &packed[..3 + n];
-            }
-        }
-        self.with(|state| {
-            while state.ring.length + RING_FRAME + record.len() > BYTES {
-                state.ring.drop_oldest();
-                state.lost = state.lost.saturating_add(1);
-            }
-            if let Some(head) = frame(channel, 0, record.len()) {
-                state.ring.push(head, record);
-            }
-            state.sender.wake();
-        });
-    }
-
     /// Sends everything to `out` until that fails, and returns the error.
     ///
     /// Call it again after reconnecting. Only one task may run it at a time.
@@ -691,28 +656,11 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                     continue;
                 }
                 if let Err(error) = self.write(&mut out, &mut plain, size).await {
-                    self.lose(records);
+                    self.with(|state| state.lose(records));
                     return error;
                 }
             }
         }
-    }
-
-    /// Waits until a record of any size fits and a quarter of the buffer is still left for
-    /// others.
-    async fn room(&self) {
-        poll_fn(|cx| {
-            self.with(|state| {
-                let full = state.ring.length + RING_FRAME + FRAME + BYTES / 4;
-                if state.ring.length == 0 || full <= BYTES {
-                    Poll::Ready(())
-                } else {
-                    state.waiting.register(cx.waker());
-                    Poll::Pending
-                }
-            })
-        })
-        .await;
     }
 
     async fn something_to_send(&self) {
@@ -816,32 +764,106 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     }
 }
 
+/// What a [`LinkTx`] needs from its [`Link`], whatever the sizes of that are.
+trait Outlet: Sync {
+    /// Puts a record into the buffer. `write` puts the data into a slice and returns its size.
+    fn record(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    );
+
+    /// Ready if a record of any size fits and a quarter of the buffer is still left for others.
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()>;
+
+    fn lose(&self, records: u32);
+
+    /// The largest data of a record.
+    fn most(&self) -> usize;
+}
+
+impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex + Sync> Outlet
+    for Link<BYTES, FRAME, CHANNELS, M>
+{
+    fn record(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    ) {
+        // In the buffer, a record starts with its codec.
+        let mut buffer = [0; FRAME];
+        let Some(size) = write(&mut buffer[1..=Self::DATA]) else {
+            self.lose(1);
+            return;
+        };
+        let mut packed = [0; FRAME];
+        let mut record = &buffer[..=size];
+        if codec.id() != 0 {
+            let [id, a, b, to @ ..] = &mut packed[..=size] else {
+                return;
+            };
+            // Only worth it if it saves something, including the two bytes for the size.
+            if let Some(n) = codec
+                .encode(&buffer[1..=size], to)
+                .filter(|n| *n <= to.len())
+            {
+                *id = codec.id();
+                [*a, *b] = narrow::to_u16(size).to_le_bytes();
+                record = &packed[..3 + n];
+            }
+        }
+        self.with(|state| {
+            while state.ring.length + RING_FRAME + record.len() > BYTES {
+                state.ring.drop_oldest();
+                state.lose(1);
+            }
+            if let Some(head) = frame(channel, 0, record.len()) {
+                state.ring.push(head, record);
+            }
+            state.sender.wake();
+        });
+    }
+
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.with(|state| {
+            let full = state.ring.length + RING_FRAME + FRAME + BYTES / 4;
+            if state.ring.length == 0 || full <= BYTES {
+                Poll::Ready(())
+            } else {
+                state.waiting.register(cx.waker());
+                Poll::Pending
+            }
+        })
+    }
+
+    fn lose(&self, records: u32) {
+        self.with(|state| state.lose(records));
+    }
+
+    fn most(&self) -> usize {
+        Self::DATA
+    }
+}
+
 /// Sends samples through a [`Link`]. Made by [`Link::tx`].
 ///
-/// It never waits, so it can stand next to a rider's real output.
-pub struct LinkTx<
-    'a,
-    T,
-    C,
-    M: RawMutex,
-    const BYTES: usize,
-    const FRAME: usize,
-    const CHANNELS: usize,
-> {
-    link: &'a Link<M, BYTES, FRAME, CHANNELS>,
+/// It never waits, so it can stand next to a rider's real output. `C` is the codec.
+pub struct LinkTx<'a, T, C = Plain> {
+    // Not a `Link`, so that nobody has to repeat its sizes to keep one of these.
+    link: &'a dyn Outlet,
     channel: u8,
     codec: C,
     // So that a channel for `Strip<'static>` also takes shorter ones.
     item: PhantomData<fn() -> T>,
 }
 
-opaque!([T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize] LinkTx<'_, T, C, M, BYTES, FRAME, CHANNELS> as "LinkTx", channel);
+opaque!([T, C] LinkTx<'_, T, C> as "LinkTx", channel);
 
-impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
-    LinkTx<'a, T, C, M, BYTES, FRAME, CHANNELS>
-{
+impl<'a, T, C> LinkTx<'a, T, C> {
     /// Compresses this channel. Samples that would not get smaller are sent as they are.
-    pub fn with<D: Codec>(self, codec: D) -> LinkTx<'a, T, D, M, BYTES, FRAME, CHANNELS> {
+    pub fn with<D: Codec>(self, codec: D) -> LinkTx<'a, T, D> {
         LinkTx {
             link: self.link,
             channel: self.channel,
@@ -856,7 +878,8 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
         T: Serialize,
         C: Codec,
     {
-        self.link.send(self.channel, sample, &self.codec);
+        let mut write = |to: &mut [u8]| postcard::to_slice(sample, to).ok().map(|data| data.len());
+        self.link.record(self.channel, &self.codec, &mut write);
     }
 
     /// Sends one sample as soon as there is room, without pushing out what others have sent.
@@ -868,8 +891,9 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
         T: Serialize,
         C: Codec,
     {
+        let room = poll_fn(|cx| self.link.poll_room(cx));
         let room = matches!(
-            select(self.link.room(), Timer::after(patience)).await,
+            select(room, Timer::after(patience)).await,
             Either::First(())
         );
         if room {
@@ -881,18 +905,13 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
     }
 
     /// The most bytes that a sample can have, including its timestamp.
-    pub const fn most(&self) -> usize {
-        Link::<M, BYTES, FRAME, CHANNELS>::DATA
+    #[must_use]
+    pub fn most(&self) -> usize {
+        self.link.most()
     }
 }
 
-impl<T, C, M, const BYTES: usize, const FRAME: usize, const CHANNELS: usize> Sink<Sample<T>>
-    for LinkTx<'_, T, C, M, BYTES, FRAME, CHANNELS>
-where
-    T: Serialize,
-    C: Codec,
-    M: RawMutex,
-{
+impl<T: Serialize, C: Codec> Sink<Sample<T>> for LinkTx<'_, T, C> {
     async fn put(&mut self, sample: Sample<T>) {
         self.send(&sample);
     }
@@ -900,13 +919,12 @@ where
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 
     use super::*;
 
     #[test]
     fn the_quietest_computer_has_to_join_again() {
-        let link = Link::<NoopRawMutex, 512>::new(1);
+        let link = Link::<512>::new(1);
         let since = |client: u32| {
             link.with(|state| {
                 let client = state.clients.iter().find(|c| c.id == client);

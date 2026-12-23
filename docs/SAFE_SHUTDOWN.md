@@ -34,10 +34,10 @@ right. A normal channel is not, because it can fail exactly when it matters:
 So there is a `Halt`: a flag that can be set once, from anywhere, and carries the cause.
 
 ```rust
-static HALT: Halt<CriticalSectionRawMutex, Fault, 3> = Halt::new(); // up to 3 riders
+static HALT: Halt<Fault, 3> = Halt::new(); // up to 3 riders
 
 launch!(spawner, heat[heater: Heater] =
-    Rider::new(DEMAND.rx().unwrap(), Pass, heater).guarded_by(&HALT));
+    Rider::new(DEMAND.rx(), Pass, heater).guarded_by(&HALT));
 
 HALT.trip(Fault::TooHot);
 ```

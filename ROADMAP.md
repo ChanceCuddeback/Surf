@@ -164,6 +164,17 @@ switched on, and the window can have any size from 8 up.
 **Still to do.** Measure the time per reading on a real chip. More checks when someone needs
 them, such as a trend or a single frequency that stands out.
 
+## Step 8: less wiring
+
+What the demo has to do by hand should be part of the library.
+
+1. Shorter types, waves that know what to drop, `tx` and `rx` without `unwrap`, `map`. **Done.**
+2. Channels that repeat their last value for those who connect late, and settings with a default
+   that report what counts right now. The demo does that by hand three times.
+3. A client for programs on a computer, and one call for both directions on the device.
+4. Clearer names: `Watchdog`, `within` and `Checks::gap` all sound like they find a sensor that
+   went silent, and `Status`, `Kind` and `Outcome` exist twice.
+
 ## Later
 
 - Measure speed and memory on real chips. This may change the filter and clock sync.
