@@ -9,9 +9,11 @@
 //!
 //! let shot = Shot::new(320, 240, Pixels::Gray).with_line_time(Duration::from_micros(60));
 //! let tx = LINK.tx::<Strip>("camera").with(shot.codec());
-//! for number in 1.. {
+//! let mut number = 0_u32;
+//! loop {
 //!     let start = camera.capture(&mut buffer).await;
 //!     shot.send(number, &Sample::new(start, &buffer), &tx, Duration::from_millis(50)).await;
+//!     number = number.wrapping_add(1);
 //! }
 //! ```
 //!

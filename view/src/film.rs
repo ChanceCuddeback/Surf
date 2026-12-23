@@ -115,7 +115,9 @@ impl Exposure {
         let mut data = vec![0; total.unwrap_or(0)];
         if strip.pixels == Pixels::Yuyv {
             // Zero is black, but only without a color.
-            data.chunks_exact_mut(2).for_each(|pixel| pixel[1] = 128);
+            for [_, color] in data.as_chunks_mut().0 {
+                *color = 128;
+            }
         }
         Self {
             image: strip.image,
@@ -183,24 +185,24 @@ fn rgb565(data: &[u8]) -> Vec<u8> {
         let most = (1 << bits) - 1;
         ((n & most) * 255 + most / 2).div_euclid(most) as u8
     };
-    let pixel = |two: &[u8]| {
+    let pixel = |two: &[u8; 2]| {
         let n = u32::from(two[0]) << 8 | u32::from(two[1]);
         [wide(n >> 11, 5), wide(n >> 5, 6), wide(n, 5)]
     };
-    data.chunks_exact(2).flat_map(pixel).collect()
+    data.as_chunks().0.iter().flat_map(pixel).collect()
 }
 
 /// With the full range from 0 to 255, like JPEG and most small cameras.
 fn yuyv(data: &[u8]) -> Vec<u8> {
-    let pair = |four: &[u8]| {
-        let [a, u, b, v] = [0, 1, 2, 3].map(|i| f32::from(four[i]));
+    let pair = |four: &[u8; 4]| {
+        let [a, u, b, v] = four.map(f32::from);
         let (u, v) = (u - 128.0, v - 128.0);
         [a, b].map(|y| {
             let color = [y + 1.402 * v, y - 0.344 * u - 0.714 * v, y + 1.772 * u];
             color.map(|c| c.round() as u8)
         })
     };
-    data.chunks_exact(4).flat_map(pair).flatten().collect()
+    data.as_chunks().0.iter().flat_map(pair).flatten().collect()
 }
 
 impl Film {

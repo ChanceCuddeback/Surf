@@ -66,12 +66,14 @@ async fn film() {
     let mut image = vec![0; usize::from(WIDTH) * usize::from(HEIGHT)];
     let mut noise = Rng::new(1);
     let mut ticker = Ticker::every(Duration::from_millis(66));
-    for number in 0.. {
+    let mut number = 0_u32;
+    loop {
         let start = capture(&mut image, &mut noise);
         let image = Sample::new(start, &image[..]);
         // If the link is too slow for the rest of this image, the next one gets its chance.
         SHOT.send(number, &image, &tx, Duration::from_millis(50))
             .await;
+        number = number.wrapping_add(1);
         ticker.next().await;
     }
 }
