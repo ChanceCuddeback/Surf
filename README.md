@@ -272,6 +272,9 @@ Laser scans show up as points in space. Every point keeps the time at which it w
 so walls stay straight although the robot moves during a scan. See `surf::lidar`, and
 try it without hardware: `cd demo && cargo run --bin robot`.
 
+Cameras work too: images travel in strips, wait for room instead of pushing out other data,
+and appear in the viewer. See `surf::camera`, or run `cargo run --bin camera` in `demo`.
+
 Compression is pluggable per channel. The built-in `Rice` codec is made for sensors: in a
 simulation it shrank lidar scans to 43% and motion readings from 16 to 4.5 bytes, without
 losing anything.
@@ -301,6 +304,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
+- **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,

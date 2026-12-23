@@ -17,6 +17,7 @@
 //! # }
 //! ```
 
+mod film;
 mod rerun_canvas;
 mod space;
 
@@ -26,6 +27,7 @@ use surf::link::{Event, Value};
 use surf::nalgebra::Isometry3;
 use surf::{Sample, postcard_schema::Schema, serde::Serialize};
 
+pub use film::Image;
 pub use rerun_canvas::{RerunCanvas, Target};
 
 /// How far the lines around an uncertain value are from it, in standard deviations. The true
@@ -53,6 +55,9 @@ pub trait Canvas {
     /// Moves the thing called `path` in the same space.
     fn pose(&mut self, path: &str, pose: &Isometry3<f64>);
 
+    /// Replaces the image called `path`.
+    fn image(&mut self, path: &str, image: Image);
+
     /// Adds a line of text. `alarm` marks bad news.
     fn text(&mut self, path: &str, text: &str, alarm: bool);
 
@@ -66,6 +71,7 @@ pub struct Painter<C> {
     /// The last text of each path, to show only changes.
     texts: HashMap<String, String>,
     space: space::Space,
+    film: film::Film,
     started: bool,
     damaged: u32,
 }
@@ -77,6 +83,7 @@ impl<C: Canvas> Painter<C> {
             canvas,
             texts: HashMap::new(),
             space: space::Space::default(),
+            film: film::Film::default(),
             started: false,
             damaged: 0,
         }
@@ -84,7 +91,7 @@ impl<C: Canvas> Painter<C> {
 
     /// Draws what is left, and gives back the canvas.
     pub fn finish(mut self) -> C {
-        self.place(f64::INFINITY);
+        self.end();
         self.canvas
     }
 
@@ -93,7 +100,7 @@ impl<C: Canvas> Painter<C> {
         match event {
             Event::Started { version } => {
                 if self.started {
-                    self.place(f64::INFINITY);
+                    self.end();
                     self.space = space::Space::default();
                     self.canvas.restart();
                     self.texts.clear();
@@ -174,6 +181,9 @@ impl<C: Canvas> Painter<C> {
             }
             self.place(at);
             self.canvas.time(at);
+        } else if let Some(images) = self.film.exposed(&path, at, value) {
+            self.show(images);
+            self.canvas.time(at);
         } else {
             self.canvas.time(at);
             if self.batch(&path, at, tick, value).is_none() {
@@ -194,6 +204,33 @@ impl<C: Canvas> Painter<C> {
             let brightness = picture.brightness.as_deref();
             self.canvas
                 .points(&picture.path, &picture.points, brightness);
+        }
+    }
+
+    /// Draws what waits for more, because nothing more will come.
+    fn end(&mut self) {
+        self.place(f64::INFINITY);
+        let images = self.film.end();
+        self.show(images);
+    }
+
+    fn show(&mut self, images: Vec<film::Picture>) {
+        for film::Picture {
+            path,
+            time,
+            image,
+            complete,
+        } in images
+        {
+            self.canvas.time(time);
+            if !complete {
+                self.change(&path, "parts of the images are missing", true);
+            } else if self.texts.contains_key(&path) {
+                self.change(&path, "the images are complete again", false);
+            }
+            if let Some(image) = image {
+                self.canvas.image(&path, image);
+            }
         }
     }
 
@@ -246,6 +283,15 @@ impl<C: Canvas> Painter<C> {
             Value::Choice { name, value } => {
                 self.change(path, name, false);
                 self.draw(&format!("{path}/{}", clean(name)), value);
+            }
+            Value::Bytes(bytes) if bytes.len() > LINES => {
+                let numbers: Vec<_> = bytes.iter().map(|b| f64::from(*b)).collect();
+                self.canvas.list(path, &numbers);
+            }
+            Value::Bytes(bytes) => {
+                for (i, byte) in bytes.iter().enumerate() {
+                    self.canvas.number(&format!("{path}/{i}"), f64::from(*byte));
+                }
             }
             Value::List(items) => match numbers(items) {
                 Some(numbers) if numbers.len() > LINES => self.canvas.list(path, &numbers),

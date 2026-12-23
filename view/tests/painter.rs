@@ -1,9 +1,10 @@
 //! What gets drawn for each kind of value, without opening a window.
 
-use crabsurf_view::{Canvas, Painter};
+use crabsurf_view::{Canvas, Image, Painter};
 use embassy_time::{Duration, Instant};
 use surf::{
     Sample, Uncertain,
+    camera::{Pixels, Shot, Strip},
     health::{Report, Status},
     kalman::{Estimate, Fused, Verdict},
     lidar::{Beam, Cloud, Pose, Scan, Scanner, Twist},
@@ -22,6 +23,7 @@ enum Drawn {
     List(String, usize),
     Points(String, Vec<[f32; 3]>, Option<Vec<f32>>),
     Pose(String, [f64; 3], f64),
+    Image(String, Image),
     Text(String, String, bool),
     Restart,
 }
@@ -52,6 +54,10 @@ impl Canvas for Paper {
         let position = pose.translation.vector.into();
         self.0
             .push(Drawn::Pose(path.into(), position, pose.rotation.angle()));
+    }
+
+    fn image(&mut self, path: &str, image: Image) {
+        self.0.push(Drawn::Image(path.into(), image));
     }
 
     fn text(&mut self, path: &str, text: &str, alarm: bool) {
@@ -473,4 +479,175 @@ fn beams_without_an_echo_are_not_drawn() {
     let sample = Sample::new(Instant::from_secs(1), scan);
     painter.samples("x", [sample]).unwrap();
     assert!(painter.finish().0.contains(&expected));
+}
+
+/// Draws those strips of the images for which `keep` says so, given the image and the strip.
+/// Images start one second apart, and lines 10 ms.
+fn film(
+    shot: Shot,
+    images: &[&[u8]],
+    size: usize,
+    keep: impl Fn(u32, usize) -> bool,
+) -> Vec<Drawn> {
+    let shot = shot.with_line_time(Duration::from_millis(10));
+    let mut painter = Painter::new(Paper::default());
+    for (n, image) in (1..).zip(images) {
+        let image = Sample::new(Instant::from_secs(n.into()), *image);
+        let strips = shot.strips(n, &image, size).enumerate();
+        let strips: Vec<Sample<Strip>> = strips
+            .filter_map(|(i, strip)| keep(n, i).then_some(strip))
+            .collect();
+        painter.samples("camera", strips).unwrap();
+    }
+    let drawn = painter.finish().0;
+    // Everything that was drawn, with its time in front.
+    let mut kept = Vec::new();
+    for pair in drawn.windows(2) {
+        if !matches!(pair[1], Drawn::Time(_)) {
+            kept.extend(pair.iter().cloned());
+        }
+    }
+    kept.dedup();
+    kept
+}
+
+fn gray(pixels: &[u8]) -> Drawn {
+    let size = [4, pixels.len() as u32 / 4];
+    let pixels = pixels.to_vec();
+    Drawn::Image("camera".into(), Image::Gray { size, pixels })
+}
+
+#[test]
+fn strips_become_one_image() {
+    let (a, b): (Vec<u8>, Vec<u8>) = ((0..12).collect(), (20..32).collect());
+    let shot = Shot::new(4, 3, Pixels::Gray);
+    for size in [4, 5, 8, 12, 100] {
+        // Each one has the time of its first line.
+        let expected = [Drawn::Time(1.0), gray(&a), Drawn::Time(2.0), gray(&b)];
+        assert_eq!(film(shot, &[&a, &b], size, |_, _| true), expected);
+    }
+}
+
+#[test]
+fn missing_strips_stay_black_and_are_mentioned_once() {
+    let images: Vec<Vec<u8>> = (1..=6).map(|n| vec![n; 12]).collect();
+    let images: Vec<&[u8]> = images.iter().map(Vec::as_slice).collect();
+    let shot = Shot::new(4, 3, Pixels::Gray);
+    // The stream begins in the middle of image 1. Later, some strips get lost, including the
+    // whole image 4.
+    let keep = |image, strip| match image {
+        1 => strip > 0,
+        2 => strip != 1,
+        3 => strip != 2,
+        4 => false,
+        _ => true,
+    };
+    let drawn = film(shot, &images, 4, keep);
+    let part = |n: u8, lost: usize| {
+        let mut pixels = [n; 12];
+        pixels[lost * 4..][..4].fill(0);
+        gray(&pixels)
+    };
+    let expected = [
+        Drawn::Time(2.0),
+        text("camera", "parts of the images are missing", true),
+        part(2, 1),
+        Drawn::Time(3.0),
+        part(3, 2),
+        Drawn::Time(5.0),
+        text("camera", "the images are complete again", false),
+        gray(&[5; 12]),
+        Drawn::Time(6.0),
+        gray(&[6; 12]),
+    ];
+    let drawn: Vec<_> = drawn.into_iter().collect();
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+fn colors_are_right() {
+    // White, red, green, blue.
+    let color = |pixels: &[u8]| {
+        let image = Image::Color {
+            size: [4, 1],
+            pixels: pixels.to_vec(),
+        };
+        vec![Drawn::Time(1.0), Drawn::Image("camera".into(), image)]
+    };
+    let all = |_, _| true;
+    let rgb = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    let shot = |pixels| Shot::new(4, 1, pixels);
+    assert_eq!(film(shot(Pixels::Rgb), &[&rgb], 7, all), color(&rgb));
+    let packed = [0xFF, 0xFF, 0xF8, 0x00, 0x07, 0xE0, 0x00, 0x1F];
+    assert_eq!(film(shot(Pixels::Rgb565), &[&packed], 7, all), color(&rgb));
+    // Two gray pixels, and two red ones.
+    let yuyv = [255, 128, 10, 128, 76, 85, 76, 255];
+    let expected = [255, 255, 255, 10, 10, 10, 254, 0, 0, 254, 0, 0];
+    assert_eq!(film(shot(Pixels::Yuyv), &[&yuyv], 7, all), color(&expected));
+
+    // What is missing is black in all of them.
+    let black = |pixels, data: &[u8]| {
+        let drawn = film(shot(pixels), &[data], data.len() / 2, |_, strip| strip == 0);
+        match drawn.last() {
+            Some(Drawn::Image(_, Image::Color { pixels, .. })) => pixels[6..] == [0; 6],
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(black(Pixels::Rgb, &rgb));
+    assert!(black(Pixels::Rgb565, &packed));
+    assert!(black(Pixels::Yuyv, &yuyv));
+}
+
+#[test]
+fn a_jpeg_is_shown_only_if_it_is_complete() {
+    let files: Vec<Vec<u8>> = (1..=4).map(|n| vec![n; 100 + usize::from(n)]).collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let shot = Shot::new(640, 480, Pixels::Jpeg);
+    // Without the end of image 2 and the middle of image 3.
+    let keep = |image, strip| !matches!((image, strip), (2, 3) | (3, 1));
+    let drawn = film(shot, &files, 30, keep);
+    let images: Vec<_> = drawn
+        .iter()
+        .filter_map(|d| match d {
+            Drawn::Image(_, Image::Jpeg(file)) => Some(file.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [files[0], files[3]]);
+}
+
+#[test]
+fn nonsense_does_not_break_the_film() {
+    let strip = |image, width, offset, last| Strip {
+        image,
+        width,
+        height: 2,
+        pixels: Pixels::Gray,
+        offset,
+        last,
+        data: &[1, 2],
+    };
+    let strips = [
+        strip(1, 2, 3, false),
+        strip(1, 2, u32::MAX, true),
+        strip(3, 0, 0, true),
+        strip(1, u16::MAX, 0, true),
+        // The same image number again, after a restart nobody noticed.
+        strip(2, 2, 0, false),
+        strip(2, 2, 0, false),
+        strip(2, 2, 2, true),
+    ];
+    let mut painter = Painter::new(Paper::default());
+    let samples = strips.map(|strip| Sample::new(Instant::from_secs(1), strip));
+    painter.samples("x", samples).unwrap();
+    let drawn = painter.finish().0;
+    let mut images = drawn.iter().filter(|d| matches!(d, Drawn::Image(..)));
+    // Images 1 and 2, and image 2 again.
+    assert_eq!(images.clone().count(), 3);
+    let last = images.next_back();
+    let image = Image::Gray {
+        size: [2, 2],
+        pixels: vec![1, 2, 1, 2],
+    };
+    assert_eq!(last, Some(&Drawn::Image("x".into(), image)));
 }

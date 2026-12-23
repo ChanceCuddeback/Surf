@@ -5,7 +5,7 @@ use rerun::{RecordingStream, RecordingStreamBuilder};
 
 use surf::nalgebra::Isometry3;
 
-use crate::Canvas;
+use crate::{Canvas, Image};
 
 /// Everything that has a place in space is below this, so that it shares one 3D view.
 const SPACE: &str = "space";
@@ -140,6 +140,21 @@ impl Canvas for RerunCanvas {
                     .with_colors([0xE0_30_30_FF, 0x30_B0_30_FF, 0x30_60_E0_FF]);
             if let Err(error) = self.stream.log_static(path.as_str(), &axes) {
                 eprintln!("could not draw {path}: {error}");
+            }
+        }
+    }
+
+    fn image(&mut self, path: &str, image: Image) {
+        match image {
+            Image::Gray { size, pixels } => {
+                self.log(path, &rerun::Image::from_l8(pixels, size));
+            }
+            Image::Color { size, pixels } => {
+                self.log(path, &rerun::Image::from_rgb24(pixels, size));
+            }
+            Image::Jpeg(file) => {
+                let image = rerun::EncodedImage::from_file_contents(file);
+                self.log(path, &image.with_media_type(rerun::MediaType::JPEG));
             }
         }
     }
