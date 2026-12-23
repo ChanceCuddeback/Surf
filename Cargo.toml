@@ -22,7 +22,7 @@ nalgebra = ["dep:nalgebra", "skeg/nalgebra"]
 # Host-side helpers for running pipelines in tests (`surf::replay::run_until_stalled`).
 std = ["postcard?/alloc", "postcard-schema?/use-std"]
 # Record raw inputs into RAM and replay them exactly.
-black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std", "skeg/serde"]
+black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std", "skeg/bytes", "skeg/serde"]
 # Save recordings to flash.
 flash = ["black-box", "dep:embedded-storage-async", "dep:sequential-storage"]
 # Stream samples to a computer while running.
@@ -50,7 +50,7 @@ postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 # The math of filters and controllers.
-skeg = { git = "https://github.com/ChanceCuddeback/DDSci-Eng", rev = "f254572788a205647ac30245842623563d3bbbf7", default-features = false }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1c7003d21ec35efec9c52a394d63b361ac73bbf9", default-features = false }
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]

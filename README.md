@@ -150,7 +150,7 @@ launch!(spawner, fuse = Rider::new(
 
 ## Controlling something
 
-`control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg),
+`control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg),
 such as a PID, an LQR or an LQG:
 
 ```rust,ignore

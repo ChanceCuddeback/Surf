@@ -31,7 +31,7 @@ On top of that:
 | `view/` | the viewer for streams, a package of its own |
 | `demo/` | programs that run without hardware, a workspace of its own |
 | `boards/` | firmware for real boards, and for an emulated one. Each is a package of its own and may need its own compiler. |
-| [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg) | the math of filters and controllers, in another repository. It has no clock and knows nothing about riders. |
+| [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) | the math of filters and controllers, in another repository. It has no clock and knows nothing about riders. |
 | `docs/RIDERS.md` | everything that plugs into a rider. A test fails if something is missing there. |
 | `docs/` | designs and decisions, `ROADMAP.md` is in the root |
 
