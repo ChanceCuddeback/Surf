@@ -97,6 +97,7 @@ impl<C: Canvas> Painter<C> {
                 channel,
                 at,
                 timing,
+                tick,
                 ..
             } => {
                 let Some(value) = event.value() else {
@@ -104,7 +105,7 @@ impl<C: Canvas> Painter<C> {
                     self.change("link", &text, true);
                     return;
                 };
-                self.sample(&channel.name, *at, *timing, &value);
+                self.sample(&channel.name, *at, *timing, *tick, &value);
             }
             Event::Dropped(records) => {
                 let text = format!("the device dropped {records} records, the link is too slow");
@@ -137,20 +138,47 @@ impl<C: Canvas> Painter<C> {
                 .ok_or_else(|| anyhow::anyhow!("{name}: the type does not match its schema"))?;
             let seconds = |micros: u64| micros as f64 / 1e6;
             let timing = seconds(sample.timing.as_duration().as_micros());
-            self.sample(name, seconds(sample.at.as_micros()), timing, &value);
+            let tick = 1.0 / surf::TICK_HZ as f64;
+            self.sample(name, seconds(sample.at.as_micros()), timing, tick, &value);
         }
         Ok(())
     }
 
-    fn sample(&mut self, name: &str, at: f64, timing: f64, value: &Value) {
+    fn sample(&mut self, name: &str, at: f64, timing: f64, tick: f64, value: &Value) {
         self.canvas.time(at);
         let path = clean(name);
-        self.draw(&path, value);
+        if self.batch(&path, at, tick, value).is_none() {
+            self.draw(&path, value);
+        }
         if timing > 0.0 {
             // Next to the others, since it is about time and not about the value.
             self.canvas
                 .number(&format!("timing_error_ms/{path}"), timing * 1e3);
         }
+    }
+
+    /// Draws every reading of a batch at its own time. `None` if it is something else.
+    fn batch(&mut self, path: &str, start: f64, tick: f64, value: &Value) -> Option<()> {
+        let Value::Struct { name, fields } = value else {
+            return None;
+        };
+        let ("Batch", [(_, Value::List(after)), (_, Value::List(rows))]) =
+            (name.as_str(), &fields[..])
+        else {
+            return None;
+        };
+        let mut ticks = 0.0;
+        for (i, (after, row)) in numbers(after)?.iter().zip(rows).enumerate() {
+            if i > 0 {
+                ticks += after;
+            }
+            self.canvas.time(start + ticks * tick);
+            match row {
+                Value::List(row) if row.len() == 1 => self.draw(path, &row[0]),
+                row => self.draw(path, row),
+            }
+        }
+        Some(())
     }
 
     /// Adds a line of text if it differs from the last one.
@@ -237,6 +265,7 @@ impl<C: Canvas> Painter<C> {
                 let text = format!("sensor {sensor}: {name}");
                 self.canvas.text(path, &text, name != "Healthy");
             }
+            ("Block", [(_, list)]) => self.draw(path, list),
             _ => return None,
         }
         Some(())

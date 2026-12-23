@@ -9,6 +9,7 @@ use surf::{
     link::{Event, Receiver},
     nalgebra::{Matrix2, Vector2},
     ops::Crossing,
+    pack::{Batch, Block},
     postcard_schema::Schema,
     serde::Serialize,
 };
@@ -167,6 +168,38 @@ fn unknown_types_are_taken_apart() {
         text("x/note", "hi", false),
     ];
     assert_eq!(draw([mine]), expected);
+}
+
+#[test]
+fn batches_are_spread_over_time_in_real_units() {
+    let mut batch = Batch::<[i16; 2], 4>::new(0.5);
+    batch.push(Duration::from_ticks(0), [2, 4]);
+    batch.push(Duration::from_millis(250), [6, -8]);
+    let mut painter = Painter::new(Paper::default());
+    painter
+        .samples("x", [Sample::new(Instant::from_secs(3), batch)])
+        .unwrap();
+    let expected = [
+        Drawn::Time(3.0),
+        Drawn::Time(3.0),
+        number("x/0", 1.0),
+        number("x/1", 2.0),
+        Drawn::Time(3.25),
+        number("x/0", 3.0),
+        number("x/1", -4.0),
+    ];
+    assert_eq!(painter.finish().0, expected);
+
+    // Single numbers need no index, and long blocks become one picture.
+    let mut batch = Batch::<u8, 4>::new(1.0);
+    batch.push(Duration::from_ticks(0), 9);
+    let mut painter = Painter::new(Paper::default());
+    painter
+        .samples("x", [Sample::new(Instant::from_secs(3), batch)])
+        .unwrap();
+    assert_eq!(painter.finish().0.last(), Some(&number("x", 9.0)));
+    let block = Block::<u16, 100>::new(1.0, &[5; 100]).unwrap();
+    assert_eq!(draw([block]), [Drawn::List("x".into(), 100)]);
 }
 
 #[test]

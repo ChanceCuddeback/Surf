@@ -2,11 +2,18 @@
 //!
 //! A [`Codec`] turns bytes into fewer bytes and back. Pick one per channel with
 //! [`LinkTx::with`](crate::link::LinkTx::with), since what works depends on the data:
-//! general-purpose compression does little for noisy readings, but a lot for text and for
-//! values that repeat.
+//!
+//! - [`Rice`] for readings, scans and images. Put them into a [`Batch`](crate::pack::Batch) or
+//!   a [`Block`](crate::pack::Block) first, because a single small sample has nothing to
+//!   compare with.
+//! - `Heatshrink` for text and values that repeat. It does little for noisy readings.
 //!
 //! To plug in another library, implement the trait for a type of your own and hand it to the
 //! channel on the device and to the [`Receiver`](crate::link::Receiver) on the computer.
+
+mod rice;
+
+pub use rice::Rice;
 
 /// Compresses and restores blocks of bytes.
 ///

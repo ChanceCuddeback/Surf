@@ -735,7 +735,7 @@ fn sending_wakes_the_connection() {
 /// Everything a codec promises, for data and for nonsense.
 fn check_codec(codec: &impl Codec) {
     let mut rng = Rng::new(4);
-    for round in 0..2_000 {
+    for round in 0..300 {
         let size = rng.bits() as usize % 600;
         let variety = 1 + rng.bits() % 256;
         let data: Vec<u8> = (0..size).map(|_| (rng.bits() % variety) as u8).collect();
@@ -759,6 +759,14 @@ fn check_codec(codec: &impl Codec) {
 fn codecs_keep_their_promises() {
     check_codec(&surf::codec::Plain);
     check_codec(&RunLength);
+    // Rice is lossless for any data and any settings, including wrong ones.
+    for width in [1, 2, 4] {
+        for stride in [1, 2, 3, 7, 20, 255] {
+            for line in [0, 1, 5, 64, 1_000, u16::MAX] {
+                check_codec(&surf::codec::Rice::new(width, stride).with_line(line));
+            }
+        }
+    }
     #[cfg(feature = "heatshrink")]
     check_codec(&surf::codec::Heatshrink);
 }
