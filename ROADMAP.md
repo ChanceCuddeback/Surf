@@ -19,7 +19,7 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and steps 1 and 2 below. Everything builds for four chip families in CI. Nothing has run on
+Kalman filter, and steps 1 to 3 below. Everything builds for four chip families in CI. Nothing has run on
 real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
@@ -70,7 +70,7 @@ against their claimed uncertainty, which step 1 changes.
 **Limit.** Two sensors that disagree show that something is wrong, not which of them it
 is. That takes a third sensor or a good motion model.
 
-## Step 3: stress tester
+## Step 3: stress tester (done)
 
 **Problem.** A pipeline that works on one recording can be a hair away from failing.
 
@@ -79,7 +79,7 @@ is. That takes a third sensor or a good motion model.
 - Wrappers that disturb a recording: timestamp jitter, delay, dropouts, clock drift,
   noise, glitches, stuck values and reordering. All are seeded, so a failure can be
   repeated.
-- A search that raises one disturbance until the decisions differ from the undisturbed
+- A scan that raises one disturbance until the decisions differ from the undisturbed
   run, and reports the margin: "safe up to 41 ms of jitter".
 - A way to say when two runs count as the same, for example the same events within
   50 ms.
@@ -90,10 +90,28 @@ is. That takes a third sensor or a good motion model.
 - The same seed always gives the same report.
 - It fits in a normal `cargo test`, so CI can fail when a margin shrinks.
 
-**Open question.** Margins are not always monotonic: 40 ms of jitter may fail where 50 ms
-passes. The report has to say what was tested and not suggest a guarantee.
+**Good to know.** Margins are not always monotonic: 40 ms of jitter may fail where 50 ms
+passes. So it tries every level instead of searching, and the report shows them all.
 
-## Step 4: black box
+**Still missing.** Disturbances change the data and its order, but not the moment it
+arrives. Testing watchdogs and time limits needs a replay that runs on a mock clock.
+Step 4 needs that too.
+
+## Step 4: safe shutdown
+
+**Problem.** When something goes wrong, everything that can do harm has to be turned off,
+even if the rider in charge is stuck.
+
+The design is in [docs/SAFE_SHUTDOWN.md](docs/SAFE_SHUTDOWN.md).
+
+**Done when**
+
+- However a fault is timed, no actuator receives a command after it has been made safe.
+  Tested by tripping at every single step of a recording.
+- Riders that are idle, stuck in a write or not started yet are all covered.
+- The system knows whether everything really is off, and escalates if not.
+
+## Step 5: black box
 
 **Problem.** When a device does something odd in the field, the data that explains it is
 gone.

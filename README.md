@@ -165,6 +165,30 @@ launch!(spawner, watch = Rider::new(
 
 Two sensors that disagree show that something is wrong, but not which of them it is.
 
+## Finding the breaking point
+
+`stress` disturbs a recording more and more until your pipeline decides differently. It
+runs on your computer, as part of `cargo test`:
+
+```rust,ignore
+let report = stress::margin(
+    &decide(&recording),   // what it decides undisturbed
+    (0..=100).step_by(10), // up to 100 ms of timestamp jitter
+    100,                   // random tries at each level
+    |ms, rng| {
+        let mut disturbed = recording.clone();
+        stress::jitter(&mut disturbed, Duration::from_millis(*ms), rng);
+        decide(&disturbed)
+    },
+    |a, b| stress::same_events(a, b, Duration::from_millis(50)),
+);
+assert!(report.safe_up_to() >= Some(&40), "{report}");
+```
+
+It can also lose samples, cut gaps, freeze values, reorder, drift the clock, and add
+noise, offsets and glitches. A margin is evidence from the runs that were made, not a
+guarantee.
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -192,7 +216,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
-- **Replay:** run a whole lineup against recorded data on your computer.
+- **Replay:** run a whole lineup against recorded data on your computer, and `stress` to
+  find out how much trouble it can take.
 
 ## Good to know
 
