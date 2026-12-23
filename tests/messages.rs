@@ -693,7 +693,7 @@ fn storm(seed: u64, restarts: bool) -> [u32; 4] {
         })
         .collect();
     let mut sent = vec![BTreeMap::new(); computers.len()];
-    let mut levels = BTreeMap::new();
+    let mut levels = BTreeMap::<Receipt, u32>::new();
     let mut newest = None;
     let (mut id, mut kinds, base) = (0, [0; 4], Host::now());
     let mut time = Std::ZERO;
