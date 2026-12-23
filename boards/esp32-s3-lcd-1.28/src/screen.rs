@@ -29,6 +29,8 @@ pub struct Screen {
     /// Must stay high, or the screen starts over.
     _reset: Output<'static>,
     frame: &'static mut Frame,
+    /// How many pictures in a row did not arrive.
+    failed: u32,
 }
 
 impl Screen {
@@ -50,6 +52,7 @@ impl Screen {
             backlight,
             _reset: reset,
             frame,
+            failed: 0,
         })
     }
 
@@ -64,9 +67,18 @@ impl Sink<Picture> for Screen {
     async fn put(&mut self, picture: Picture) {
         picture.draw(self.frame);
         match self.send().await {
-            Ok(()) => self.backlight.set_high(),
+            Ok(()) => {
+                self.failed = 0;
+                self.backlight.set_high();
+            }
             // The next picture is a new chance.
-            Err(error) => log::warn!("screen: {error:?}"),
+            Err(error) => {
+                self.failed += 1;
+                // Not every time, or the log would take more time than everything else.
+                if self.failed % 200 == 1 {
+                    log::warn!("screen: {error:?}, {} pictures in a row", self.failed);
+                }
+            }
         }
     }
 }

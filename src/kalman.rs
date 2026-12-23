@@ -365,6 +365,9 @@ pub struct Prediction<'a, T, const N: usize> {
     estimate: &'a Estimate<T, N>,
     slip: Slip<T, N>,
     gate: Option<T>,
+    /// How many elements of the state a reading may change. Those after it keep their value and
+    /// their uncertainty, but the filter still knows that their errors affect the others.
+    open: usize,
 }
 
 /// The result of [`Prediction::correct`], for a [`SensorModel`] to return.
@@ -390,7 +393,14 @@ impl<'a, T: Real, const N: usize> Prediction<'a, T, N> {
                 spread: SMatrix::zeros(),
             },
             gate: None,
+            open: N,
         }
+    }
+
+    /// Lets the reading change only the first `open` elements of the state.
+    pub(crate) const fn only(mut self, open: usize) -> Self {
+        self.open = open;
+        self
     }
 
     /// The expected state. Linearize around this.
@@ -453,9 +463,12 @@ impl<'a, T: Real, const N: usize> Prediction<'a, T, N> {
             return rejected;
         }
 
-        let gain = expected.solve(&shared).transpose();
+        let mut gain = expected.solve(&shared).transpose();
+        for row in self.open..N {
+            gain.row_mut(row).fill(T::zero());
+        }
         // The Joseph form. It costs more than the textbook one, but it is far less
-        // sensitive to rounding, which matters with `f32`.
+        // sensitive to rounding, which matters with `f32`. It also holds for any gain.
         let kept = SMatrix::<T, N, N>::identity() - gain * jacobian;
         let pushed = gain * push;
         let tied = kept * offset.0;
@@ -723,6 +736,7 @@ where
             estimate: &estimate,
             slip: self.slip(&estimate, input.timing)?,
             gate: self.gate,
+            open: N,
         };
         self.shared.transform(&transition);
         let correction = self

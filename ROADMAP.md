@@ -181,7 +181,9 @@ What the demo has to do by hand should be part of the library.
 **Problem.** A gyroscope drifts and an accelerometer feels every shake. Cheap ones also have
 offsets and scales that are off by a few percent, and no filter can see all of that.
 
-1. `AttitudeFilter`: which way is up, from both together, with the gyroscope's offset. **Done.**
+1. `AttitudeFilter`: which way is up, from both together, with the gyroscope's offset. **Done.** An
+   independent review found that swinging the board around a joint ruined the first version. Its
+   simulations had only pushed the board in ways that had nothing to do with how it turned.
 2. An example on a real board, with a screen. **Written**, but it has not run on the board yet. See
    `boards/esp32-s3-lcd-1.28`.
 3. A calibration mode: `Calibrator`. A button starts it, or anything else that sends a `Start`.
@@ -203,7 +205,7 @@ offsets and scales that are off by a few percent, and no filter can see all of t
 uncertainty that the calibration states. A device that turns is refused, and so is a push, but the
 latter only if there are more than the six positions that are necessary.
 
-**Still to do.** Try it on the board. The gyroscope's scale: between two positions, the direction of
+**Still to do.** Try it on the board, and record real movements to test against. The gyroscope's scale: between two positions, the direction of
 gravity tells how far it really turned. Changes with temperature.
 
 ## Later

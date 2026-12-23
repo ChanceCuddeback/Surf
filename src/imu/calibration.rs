@@ -2,7 +2,7 @@ use embassy_time::{Duration, Instant};
 use nalgebra::{ComplexField, Matrix3, SMatrix, SVector, Vector3};
 use num_traits::float::FloatCore;
 
-use super::{GRAVITY, Imu};
+use super::{GRAVITY, Imu, still::Window};
 use crate::{
     Either, Ride, Sample,
     kalman::{Real, limit, real},
@@ -308,56 +308,6 @@ pub enum Progress<T> {
 /// Room for positions.
 const MOST_POSES: usize = 24;
 
-/// How long readings may be missing while the device is held still.
-const LONGEST_GAP: Duration = Duration::from_millis(200);
-
-/// Readings since the device last moved.
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(
-    feature = "black-box",
-    serde(bound(
-        serialize = "T: nalgebra::Scalar + serde::Serialize",
-        deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
-    ))
-)]
-struct Window<T> {
-    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
-    since: Instant,
-    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
-    until: Instant,
-    readings: u32,
-    mean: Imu<T>,
-}
-
-impl<T: Real> Window<T> {
-    const fn new(first: Sample<Imu<T>>) -> Self {
-        Self {
-            since: first.at,
-            until: first.at,
-            readings: 1,
-            mean: first.value,
-        }
-    }
-
-    /// Adds a reading, or starts over if the device moved.
-    fn add(&mut self, new: Sample<Imu<T>>) {
-        let gyro = new.value.gyro - self.mean.gyro;
-        let accel = new.value.accel - self.mean.accel;
-        // 3 °/s, and a tilt by 2 degrees. Noise stays far below that.
-        let moved = gyro.amax() > real(0.05) || accel.amax() > real(0.35);
-        if moved || new.at.saturating_duration_since(self.until) > LONGEST_GAP {
-            *self = Self::new(new);
-            return;
-        }
-        self.readings += 1;
-        self.until = new.at;
-        let part = T::one() / real::<T>(f64::from(self.readings));
-        self.mean.gyro += gyro * part;
-        self.mean.accel += accel * part;
-    }
-}
-
 /// A calibration that is going on.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
@@ -493,10 +443,9 @@ impl<T: Real> Calibrator<T> {
         } else {
             run.window = None;
         }
-        let done = run.window.filter(|window| {
-            window.until.saturating_duration_since(window.since) >= self.hold
-                && window.readings >= 20
-        });
+        let done = run
+            .window
+            .filter(|window| window.lasts() >= self.hold && window.readings >= 20);
         let progress = done.and_then(|window| {
             run.window = None;
             run.take(window.mean).then(|| {

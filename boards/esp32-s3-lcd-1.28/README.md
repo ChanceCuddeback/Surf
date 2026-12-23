@@ -47,6 +47,10 @@ is connected to other pins, so with the wrong setting it stays dark.
 
 If the board is not found, hold BOOT, press RESET, let go of both, and try again.
 
+If the screen stays dark, look at the log. `screen:` with an error means that the pictures do not get
+to the screen, and that the pins are not the reason. Without such a line, try the other version of the
+board.
+
 ## Set how the sensor is mounted
 
 Waveshare does not say which way the sensor's axes point, so `src/mounting.rs` contains a guess. If
@@ -109,15 +113,19 @@ the same, since it does not depend on that.
 ## What it cannot do
 
 - **Show where north is.** That needs a compass, which the board does not have.
-- **Tell a steady push from tilt.** In a car that speeds up, the horizon is off until it stops doing
-  that. Shaking does little.
+- **Tell a steady push from tilt.** In a car that speeds up, the horizon slowly goes wrong, and it is
+  off by several degrees in a long curve.
+- **Be exact while you wave it around.** Expect a degree or two. It is best if the board lies still
+  for a second after it was switched on, because that is when the filter learns how far off the
+  gyroscope is.
 - **Know how the sensor is tilted in its case.** After a calibration, level means level for the
   sensor. If it is soldered on at a slight angle, that remains.
 
 ## Things to try
 
 - `Noise` in `src/main.rs` sets how much each sensor is trusted. A larger `accel` makes the horizon
-  calmer, and slower to correct itself.
+  calmer, and slower to correct itself. `arm` is how far the board is from the joint around which
+  you turn it.
 - Everything runs on one of the two cores. Drawing blocks the sensor for some milliseconds per
   picture. The timestamps are right all the same, and `lost` in the log says if a reading got
   lost.
