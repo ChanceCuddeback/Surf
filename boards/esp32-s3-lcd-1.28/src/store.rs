@@ -11,7 +11,7 @@ const SECTOR: u32 = 4096;
 
 /// The first 4 kB of the flash partition that is called `nvs`.
 ///
-/// Espressif's own software keeps settings there, such as WiFi passwords, in a format of its own.
+/// Espressif's own software keeps settings there, such as network passwords, in a format of its own.
 /// This program does not use that. If yours does, make another partition for the calibration.
 pub struct Store {
     flash: FlashStorage<'static>,

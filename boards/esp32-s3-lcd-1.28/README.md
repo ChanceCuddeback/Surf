@@ -93,7 +93,7 @@ positions. For that, change `Calibrator::new()` in `src/main.rs` to
 bad measurement, which six positions cannot do.
 
 The calibration is in the first 4 kB of the flash partition `nvs`. To forget it, run
-`espflash erase-parts nvs`.
+`espflash erase-region 0x9000 0x1000`. That is where `espflash` puts this partition.
 
 If the arrows light up at the wrong edge, the mounting is not right yet. The calibration is good all
 the same, since it does not depend on that.

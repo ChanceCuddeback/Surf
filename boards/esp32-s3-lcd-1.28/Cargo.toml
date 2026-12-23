@@ -42,6 +42,8 @@ unused_qualifications = "warn"
 pedantic = { level = "warn", priority = -1 }
 # Constants and pixels, which fit.
 cast_possible_truncation = "allow"
+# An input or output that never has to wait is fine.
+unused_async_trait_impl = "allow"
 
 # The drivers are far too slow without optimization.
 [profile.dev]

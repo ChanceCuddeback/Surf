@@ -92,8 +92,8 @@ impl Calibration<f32> {
         let matrix = self.accel_matrix.transpose();
         let numbers = numbers.chain(&matrix).map(|n| n.to_le_bytes());
         let words = core::iter::once(Self::HEADER).chain(numbers);
-        for (place, word) in content.chunks_exact_mut(4).zip(words) {
-            place.copy_from_slice(&word);
+        for (place, word) in content.as_chunks_mut().0.iter_mut().zip(words) {
+            *place = word;
         }
         checksum.copy_from_slice(&crate::black_box::CHECKSUM.checksum(content).to_le_bytes());
         bytes
@@ -112,8 +112,10 @@ impl Calibration<f32> {
             return None;
         }
         let mut words = numbers
-            .chunks_exact(4)
-            .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+            .as_chunks()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word));
         let mut three = || Some(Vector3::new(words.next()?, words.next()?, words.next()?));
         let found = Self {
             gyro_offset: three()?,
