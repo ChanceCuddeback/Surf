@@ -258,6 +258,74 @@ fn the_types_of_this_crate_can_be_streamed() {
 
 #[cfg(feature = "nalgebra")]
 #[test]
+fn motion_and_attitude_can_be_streamed() {
+    use surf::{
+        attitude::Attitude,
+        imu::Imu,
+        kalman::Verdict,
+        nalgebra::{Matrix6, Quaternion, Unit, Vector3},
+    };
+    let numbers = |list: &[f64]| Value::List(list.iter().map(|n| number(*n)).collect());
+    let imu = Imu {
+        gyro: Vector3::new(1.0_f32, 2.0, 3.0),
+        accel: Vector3::new(4.0, 5.0, 6.0),
+    };
+    let expected = fields(
+        "Imu",
+        &[
+            ("gyro", numbers(&[1.0, 2.0, 3.0])),
+            ("accel", numbers(&[4.0, 5.0, 6.0])),
+        ],
+    );
+    assert_eq!(through(imu), expected);
+
+    // Column by column.
+    let covariance = Matrix6::from_fn(|row, column| (row + 10 * column) as f32);
+    let columns = (0..6).map(|column| {
+        let rows: Vec<_> = (0..6).map(|row| f64::from(row + 10 * column)).collect();
+        numbers(&rows)
+    });
+    let attitude = Attitude {
+        // The scalar comes first here, and last in the stream.
+        orientation: Unit::new_unchecked(Quaternion::new(1.0, 2.0, 3.0, 4.0)),
+        rate: Vector3::new(5.0, 6.0, 7.0),
+        bias: Vector3::new(8.0, 9.0, 10.0),
+        covariance,
+        verdict: Verdict {
+            sensor: 0,
+            accepted: true,
+            surprise: 1.5,
+            lean: 0.5,
+            values: 2,
+        },
+    };
+    let expected = fields(
+        "Attitude",
+        &[
+            ("orientation", numbers(&[2.0, 3.0, 4.0, 1.0])),
+            ("rate", numbers(&[5.0, 6.0, 7.0])),
+            ("bias", numbers(&[8.0, 9.0, 10.0])),
+            ("covariance", Value::List(columns.collect())),
+            (
+                "verdict",
+                fields(
+                    "Verdict",
+                    &[
+                        ("sensor", number(0.0)),
+                        ("accepted", Value::Bool(true)),
+                        ("surprise", number(1.5)),
+                        ("lean", number(0.5)),
+                        ("values", number(2.0)),
+                    ],
+                ),
+            ),
+        ],
+    );
+    assert_eq!(through(attitude), expected);
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
 fn estimates_and_reports_can_be_streamed() {
     use surf::{
         health::{Condition, Report},

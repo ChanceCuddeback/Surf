@@ -26,6 +26,8 @@ extern crate std;
 struct Guide;
 
 pub mod align;
+#[cfg(feature = "nalgebra")]
+pub mod attitude;
 #[cfg(feature = "black-box")]
 pub mod black_box;
 #[cfg(feature = "stream")]
@@ -40,6 +42,8 @@ pub mod flash;
 pub mod halt;
 #[cfg(feature = "nalgebra")]
 pub mod health;
+#[cfg(feature = "nalgebra")]
+pub mod imu;
 mod interpolate;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
