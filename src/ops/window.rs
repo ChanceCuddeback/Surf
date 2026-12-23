@@ -1,6 +1,7 @@
 use embassy_time::Duration;
 use num_traits::float::FloatCore;
 
+use crate::opaque::opaque;
 use crate::{Ride, Sample, Wake};
 
 /// Runs a closure over the history after every sample.
@@ -22,6 +23,8 @@ pub struct Windowed<F, T, const N: usize> {
     wake: Wake<T, N>,
     f: F,
 }
+
+opaque!([F, T, const N: usize] Windowed<F, T, N> as "Windowed");
 
 impl<F, T, Out, const N: usize> Windowed<F, T, N>
 where
@@ -73,6 +76,7 @@ pub struct RollingMean<T, const N: usize> {
 
 impl<T, const N: usize> RollingMean<T, N> {
     /// Stamps each mean with the time of the newest sample.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             wake: Wake::new(),
@@ -82,6 +86,7 @@ impl<T, const N: usize> RollingMean<T, N> {
 
     /// Stamps each mean with the mean time of its samples, which removes the lag
     /// from the data. The output is no fresher, only correctly labelled.
+    #[must_use]
     pub const fn centered() -> Self {
         Self {
             wake: Wake::new(),
@@ -115,7 +120,7 @@ impl<T: FloatCore, const N: usize> Ride<Sample<T>> for RollingMean<T, N> {
 }
 
 /// A summary of one window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Stats<T> {
     /// Arithmetic mean.
@@ -134,6 +139,7 @@ pub struct RollingStats<T, const N: usize>(Wake<T, N>);
 
 impl<T, const N: usize> RollingStats<T, N> {
     /// An empty window.
+    #[must_use]
     pub const fn new() -> Self {
         Self(Wake::new())
     }

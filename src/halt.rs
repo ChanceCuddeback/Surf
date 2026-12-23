@@ -4,8 +4,19 @@
 //! [guarded](Rider::guarded_by) by it stops at once when that happens, drops whatever it was
 //! doing and puts its output into a safe state.
 //!
-//! ```ignore
-//! static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
+//! ```no_run
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Pass, Rider, Sink, halt::{Halt, SafeState}, launch, wave::{Broadcast, Overflow},
+//! # };
+//! # static DEMAND: Broadcast<f32, 4, 1> = Broadcast::new(Overflow::DropOldest);
+//! # struct Pin;
+//! # impl Pin { fn set_low(&mut self) {} }
+//! # struct Heater { pin: Pin }
+//! # impl Sink<f32> for Heater { async fn put(&mut self, _: f32) {} }
+//! # #[derive(Clone)]
+//! # enum Fault { NoDemand, TooHot }
+//! static HALT: Halt<Fault, 1> = Halt::new();
 //!
 //! impl SafeState for Heater {
 //!     async fn make_safe(&mut self) {
@@ -13,12 +24,14 @@
 //!     }
 //! }
 //!
-//! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+//! # fn start(spawner: embassy_executor::Spawner, heater: Heater) {
+//! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
 //!     .guarded_by(&HALT)
-//!     .within(Duration::from_millis(500), Fault::NoDemand));
+//!     .trip_if_idle(Duration::from_millis(500), Fault::NoDemand));
 //!
 //! // From any rider, function or interrupt:
 //! HALT.trip(Fault::TooHot);
+//! # }
 //! ```
 //!
 //! Riders that are not guarded keep running, so that logging survives a fault.
@@ -28,7 +41,7 @@
 //! No single mechanism catches everything. Use as many as the danger calls for:
 //!
 //! 1. **[`Halt::trip`]** for faults that your code notices.
-//! 2. **[`Guarded::within`]** for commands that stop coming, whatever the reason.
+//! 2. **[`Guarded::trip_if_idle`]** for commands that stop coming, whatever the reason.
 //! 3. **[`Halt::supervise`]** with the chip's hardware watchdog, for code that hangs.
 //! 4. **Wiring** for all the rest: outputs that are off unless driven, and a way to cut the
 //!    power that needs no software.
@@ -52,7 +65,6 @@
 
 use core::{
     cell::RefCell,
-    fmt,
     future::{pending, poll_fn},
     pin::pin,
     task::{Context, Poll},
@@ -63,11 +75,15 @@ use embassy_futures::{
     select::{Either, select},
 };
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::WakerRegistration,
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
+use crate::opaque::opaque;
 use crate::{Ride, Rider, Sample, Sink, Source};
 
 /// An output that knows how to be harmless.
@@ -93,20 +109,13 @@ impl<A: SafeState, B: SafeState> SafeState for (A, B) {
 }
 
 /// Some riders have not reported that their output is safe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[error("{riders} guarded riders are not known to be safe")]
 pub struct NotSafe {
     /// How many.
     pub riders: usize,
 }
-
-impl fmt::Display for NotSafe {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} guarded riders are not known to be safe", self.riders)
-    }
-}
-
-impl core::error::Error for NotSafe {}
 
 /// What a [`Halt`] knows about one guarded rider.
 struct Seat {
@@ -117,7 +126,9 @@ struct Seat {
 }
 
 struct State<F, const RIDERS: usize> {
-    cause: Option<F>,
+    cause: Option<Sample<F>>,
+    /// Whether the cause has gone to a rider.
+    told: bool,
     /// How many seats are taken.
     taken: usize,
     seats: [Seat; RIDERS],
@@ -147,17 +158,21 @@ impl<F, const RIDERS: usize> State<F, RIDERS> {
 /// `RIDERS` is the exact number of riders it guards. If one of them never starts, the system
 /// can never be confirmed as safe, which is the right answer.
 ///
-/// `M` should be `CriticalSectionRawMutex` if an interrupt or another executor can trip it.
-pub struct Halt<M: RawMutex, F, const RIDERS: usize> {
+/// The default `M` lets interrupts and other executors trip it.
+pub struct Halt<F, const RIDERS: usize, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<State<F, RIDERS>>>,
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
+opaque!([F, const RIDERS: usize, M: RawMutex] Halt<F, RIDERS, M> as "Halt");
+
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
     /// A latch that is not set.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             state: Mutex::new(RefCell::new(State {
                 cause: None,
+                told: false,
                 taken: 0,
                 seats: [const {
                     Seat {
@@ -186,7 +201,7 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
             if state.cause.is_some() {
                 return false;
             }
-            state.cause = Some(cause);
+            state.cause = Some(Sample::new(Instant::now(), cause));
             state.wake_riders();
             state.supervisor.wake();
             state.witness.wake();
@@ -196,17 +211,21 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
 
     /// Why it was tripped, or `None` if it was not.
     pub fn cause(&self) -> Option<F> {
-        self.with(|state| state.cause.clone())
+        self.with(|state| Some(state.cause.as_ref()?.value.clone()))
     }
 
-    /// Waits until it is tripped and returns the cause, for instance to log it.
+    /// Waits until it is tripped and returns the cause.
     ///
-    /// Only one task may wait here at a time. [`supervise`](Self::supervise) does not count.
+    /// Only one task may wait here at a time. [`supervise`](Self::supervise) does not count, but a
+    /// rider with this `Halt` as its source does.
     pub async fn tripped(&self) -> F {
         poll_fn(|cx| {
             self.with(|state| {
                 state.witness.register(cx.waker());
-                state.cause.clone().map_or(Poll::Pending, Poll::Ready)
+                match &state.cause {
+                    Some(cause) => Poll::Ready(cause.value.clone()),
+                    None => Poll::Pending,
+                }
             })
         })
         .await
@@ -218,6 +237,10 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
     /// Call it after a trip. If it fails, something is stuck, and the only thing left to do
     /// is to reset the chip. [`supervise`](Self::supervise) does this for you, so use one or
     /// the other.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSafe`] if a rider has not reported a safe output after `limit`.
     pub async fn all_safe_within(&self, limit: Duration) -> Result<(), NotSafe> {
         let all_safe = poll_fn(|cx| {
             self.with(|state| {
@@ -324,32 +347,67 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
     }
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Default for Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Default for Halt<F, RIDERS, M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+/// Yields the cause and when it was tripped, once. For a rider that reports it:
+///
+/// ```no_run
+/// # use surf::{Rider, halt::Halt, launch, link::State, ops::map};
+/// # #[derive(Clone, serde::Serialize)]
+/// # enum Fault { TooHot }
+/// static HALT: Halt<Fault, 1> = Halt::new();
+/// static FAULT: State<Option<Fault>> = State::new(None);
+///
+/// # fn start(spawner: embassy_executor::Spawner) {
+/// launch!(spawner, report = Rider::new(&HALT, map(Some), &FAULT));
+/// # }
+/// ```
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Source for &Halt<F, RIDERS, M> {
+    type Item = Sample<F>;
+
+    async fn next(&mut self) -> Sample<F> {
+        poll_fn(|cx| {
+            self.with(|state| {
+                state.witness.register(cx.waker());
+                match &state.cause {
+                    Some(cause) if !state.told => {
+                        state.told = true;
+                        Poll::Ready(cause.clone())
+                    }
+                    _ => Poll::Pending,
+                }
+            })
+        })
+        .await
+    }
+}
+
 /// Every item trips the latch, so a rider's decision can end here.
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<F> for &Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Sink<F> for &Halt<F, RIDERS, M> {
     async fn put(&mut self, cause: F) {
         self.trip(cause);
     }
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<Sample<F>> for &Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Sink<Sample<F>> for &Halt<F, RIDERS, M> {
     async fn put(&mut self, cause: Sample<F>) {
         self.trip(cause.value);
     }
 }
 
 /// A rider that stops when a [`Halt`] is tripped. Made by [`Rider::guarded_by`].
-pub struct Guarded<'a, I, R, O, M: RawMutex, F, const RIDERS: usize> {
+pub struct Guarded<'a, I, R, O, F, const RIDERS: usize, M: RawMutex = CriticalSectionRawMutex> {
     rider: Rider<I, R, O>,
-    halt: &'a Halt<M, F, RIDERS>,
+    halt: &'a Halt<F, RIDERS, M>,
     seat: usize,
     limit: Option<(Duration, F)>,
 }
+
+opaque!([I, R, O, F, const RIDERS: usize, M: RawMutex] Guarded<'_, I, R, O, F, RIDERS, M> as "Guarded", seat);
 
 /// Why a guarded rider has to stop.
 enum Stop {
@@ -368,10 +426,10 @@ where
     /// # Panics
     ///
     /// If `halt` already guards as many riders as it was made for.
-    pub fn guarded_by<M: RawMutex, F: Clone, const RIDERS: usize>(
+    pub fn guarded_by<F: Clone, const RIDERS: usize, M: RawMutex>(
         self,
-        halt: &Halt<M, F, RIDERS>,
-    ) -> Guarded<'_, I, R, O, M, F, RIDERS> {
+        halt: &Halt<F, RIDERS, M>,
+    ) -> Guarded<'_, I, R, O, F, RIDERS, M> {
         Guarded {
             seat: halt.sit(),
             rider: self,
@@ -381,7 +439,7 @@ where
     }
 }
 
-impl<I, R, O, M, F, const RIDERS: usize> Guarded<'_, I, R, O, M, F, RIDERS>
+impl<I, R, O, F, const RIDERS: usize, M> Guarded<'_, I, R, O, F, RIDERS, M>
 where
     I: Source,
     R: Ride<I::Item>,
@@ -389,18 +447,20 @@ where
     M: RawMutex,
     F: Clone,
 {
-    /// Trips the latch with `cause` if this rider goes longer than `limit` without finishing
-    /// an item. Recommended for anything that heats, moves or charges.
+    /// Trips the latch with `cause` if this rider goes longer than `limit` without delivering
+    /// anything to its output. Recommended for anything that heats, moves or charges.
     ///
-    /// It catches an input that has gone silent as well as an output that is stuck. Nothing is
-    /// counted until the first item arrives, because the output has not been switched on
-    /// before that.
+    /// It catches an input that has gone silent, one that sends nothing useful, such as NaN, and an
+    /// output that is stuck. Nothing is counted until the first delivery, because the output has
+    /// not been switched on before that.
     ///
-    /// The input has to come regularly for this to work. A decision that only reports changes
-    /// can be silent for hours, so send its state periodically. And let the commands come
+    /// The rider has to deliver regularly for this to work, also if nothing changes. A
+    /// [`Threshold`](crate::ops::Threshold) that only reports changes can be silent for hours, so
+    /// make it [`repeating`](crate::ops::Threshold::repeating). And let the commands come
     /// through a [`Latest`](crate::wave::Latest), so that an old one is never carried out
     /// after a newer one exists.
-    pub fn within(mut self, limit: Duration, cause: F) -> Self {
+    #[must_use]
+    pub fn trip_if_idle(mut self, limit: Duration, cause: F) -> Self {
         self.limit = Some((limit, cause));
         self
     }
@@ -408,66 +468,89 @@ where
     /// Rides until the latch is tripped, makes the output safe and then rests forever.
     ///
     /// It never returns and never drops the output, since dropping a pin can change its
-    /// level.
-    pub async fn run(mut self) -> ! {
-        if let Stop::TooLate = self.ride().await
-            && let Some((_, cause)) = &self.limit
-        {
-            self.halt.trip(cause.clone());
-        }
-        self.rider.output.make_safe().await;
-        self.halt.report_safe(self.seat);
-        pending().await
-    }
-
-    async fn ride(&mut self) -> Stop {
+    /// level. It does give up its input, so that a wave does not have to wait for it any more and
+    /// the riders that listen to the same wave go on.
+    pub async fn run(self) -> ! {
         let Self {
             rider:
                 Rider {
-                    input,
-                    logic,
-                    output,
+                    mut input,
+                    mut logic,
+                    mut output,
                 },
             halt,
             seat,
             limit,
         } = self;
-        let mut deadline = None;
-        loop {
-            let watch = Watch {
-                halt,
-                seat: *seat,
-                deadline,
-            };
-            let item = match watch.during(input.next()).await {
-                Ok(item) => item,
-                Err(stop) => return stop,
-            };
-            // The first item starts the clock.
-            let limit = limit.as_ref().map(|(limit, _)| *limit);
-            let deadline_now = deadline.or_else(|| limit.map(|limit| Instant::now() + limit));
-            let watch = Watch {
-                deadline: deadline_now,
-                ..watch
-            };
-            if let Some(out) = logic.ride(item)
-                && let Err(stop) = watch.during(output.put(out)).await
-            {
-                return stop;
-            }
-            deadline = limit.map(|limit| Instant::now() + limit);
+        let watch = Watch {
+            halt,
+            seat,
+            deadline: None,
+        };
+        let limit_only = limit.as_ref().map(|(limit, _)| *limit);
+        let stop = watch
+            .ride(&mut input, &mut logic, &mut output, limit_only)
+            .await;
+        if let Stop::TooLate = stop
+            && let Some((_, cause)) = limit
+        {
+            halt.trip(cause);
         }
+        // Being safe comes first, but it may take long or never succeed. So do not wait for it
+        // before giving up the input.
+        let make_safe = async {
+            output.make_safe().await;
+            halt.report_safe(seat);
+        };
+        join(make_safe, async {
+            drop(input);
+            drop(logic);
+        })
+        .await;
+        pending().await
     }
 }
 
 /// What ends a guarded rider's work early.
-struct Watch<'a, M: RawMutex, F, const RIDERS: usize> {
-    halt: &'a Halt<M, F, RIDERS>,
+struct Watch<'a, F, const RIDERS: usize, M: RawMutex> {
+    halt: &'a Halt<F, RIDERS, M>,
     seat: usize,
     deadline: Option<Instant>,
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Watch<'_, M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Watch<'_, F, RIDERS, M> {
+    /// Does the work of a rider, until there is a reason to stop.
+    async fn ride<I, R, O>(
+        mut self,
+        input: &mut I,
+        logic: &mut R,
+        output: &mut O,
+        limit: Option<Duration>,
+    ) -> Stop
+    where
+        I: Source,
+        R: Ride<I::Item>,
+        O: Sink<R::Out>,
+    {
+        loop {
+            let item = match self.during(input.next()).await {
+                Ok(item) => item,
+                Err(stop) => return stop,
+            };
+            // The first delivery starts the clock.
+            let first = limit.map(|limit| Instant::now() + limit);
+            let Some(out) = logic.ride(item) else {
+                // The output has heard nothing, so for it this is silence.
+                continue;
+            };
+            self.deadline = self.deadline.or(first);
+            if let Err(stop) = self.during(output.put(out)).await {
+                return stop;
+            }
+            self.deadline = limit.map(|limit| Instant::now() + limit);
+        }
+    }
+
     /// Runs `work`, unless there is a reason to stop. The reasons are checked first, so work
     /// that is ready at the same moment does not get through.
     async fn during<T>(&self, work: impl Future<Output = T>) -> Result<T, Stop> {

@@ -63,7 +63,7 @@ use core::{
 
 use embassy_time::{Duration, Instant};
 
-use crate::{Fraction, Interpolate, Linear, Sample, Source, TimeError};
+use crate::{Counter, Fraction, Interpolate, Linear, Sample, Source, TimeError, counter::Dropped};
 
 /// One output time, and the period around it.
 ///
@@ -80,7 +80,7 @@ pub struct Cell {
 
 /// Whether a track can answer for a [`Cell`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
+pub enum Readiness {
     /// Newer samples are needed first.
     Waiting,
     /// The value is known.
@@ -97,24 +97,26 @@ pub trait Track {
     type Value;
 
     /// Whether `cell` can be answered with the samples received so far.
-    fn status(&self, cell: &Cell) -> Status;
+    fn status(&self, cell: &Cell) -> Readiness;
 
-    /// Waits for more data. Called only while [`Status::Waiting`]. Cancel safe.
+    /// Waits for more data. Called only while [`Readiness::Waiting`]. Cancel safe.
     async fn pull(&mut self, cell: &Cell);
 
     /// The value for `cell`, and the largest timing error of the samples behind it. Called
-    /// only when [`Status::Ready`]. `None` means the samples do not determine a value,
+    /// only when [`Readiness::Ready`]. `None` means the samples do not determine a value,
     /// and the row is skipped.
     fn value(&self, cell: &Cell) -> Option<(Self::Value, TimeError)>;
 }
 
 /// The two samples around the time of interest. This is all the history needed,
 /// because samples that are not needed yet stay in the wave.
+#[derive(Debug)]
 struct Bracket<S, T> {
     source: S,
     max_gap: Duration,
     before: Option<Sample<T>>,
     after: Option<Sample<T>>,
+    dropped: Dropped,
 }
 
 impl<S, T> Bracket<S, T> {
@@ -124,6 +126,7 @@ impl<S, T> Bracket<S, T> {
             max_gap,
             before: None,
             after: None,
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -143,6 +146,7 @@ impl<T, S: Source<Item = Sample<T>>> Bracket<S, T> {
             if self.after.as_ref().is_none_or(|a| sample.at > a.at) {
                 return sample;
             }
+            self.dropped.count();
         }
     }
 
@@ -155,6 +159,7 @@ impl<T, S: Source<Item = Sample<T>>> Bracket<S, T> {
 ///
 /// Use it when the sensor is slower than the rows, or when the signal is already
 /// smooth. If the sensor is faster, prefer [`Averaged`].
+#[derive(Debug)]
 pub struct Point<S, T>(Bracket<S, T>);
 
 impl<T: Interpolate, S: Source<Item = Sample<T>>> Point<S, T> {
@@ -164,17 +169,25 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Point<S, T> {
     pub const fn new(source: S, max_gap: Duration) -> Self {
         Self(Bracket::new(source, max_gap))
     }
+
+    /// Counts readings that are dropped, because they are not newer than the one
+    /// before. A segment that runs backwards in time has no meaning.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.0.dropped = Dropped(Some(counter));
+        self
+    }
 }
 
 impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
     type Value = T;
 
-    fn status(&self, cell: &Cell) -> Status {
+    fn status(&self, cell: &Cell) -> Readiness {
         match &self.0.after {
-            None => Status::Waiting,
-            Some(after) if after.at < cell.at => Status::Waiting,
-            Some(after) if after.at == cell.at || self.0.segment().is_some() => Status::Ready,
-            Some(after) => Status::SkipTo(after.at),
+            None => Readiness::Waiting,
+            Some(after) if after.at < cell.at => Readiness::Waiting,
+            Some(after) if after.at == cell.at || self.0.segment().is_some() => Readiness::Ready,
+            Some(after) => Readiness::SkipTo(after.at),
         }
     }
 
@@ -213,6 +226,7 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
 /// let headings: [Sample<Angle<f32>>; 0] = [];
 /// Averaged::new(Replay::new(headings), embassy_time::Duration::from_millis(1));
 /// ```
+#[derive(Debug)]
 pub struct Averaged<S, T> {
     bracket: Bracket<S, T>,
     /// What has been averaged so far, and the cell it belongs to.
@@ -220,7 +234,7 @@ pub struct Averaged<S, T> {
 }
 
 /// The mean over a part of a cell.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Partial<T> {
     mean: T,
     time: Duration,
@@ -236,6 +250,14 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
             bracket: Bracket::new(source, max_gap),
             partial: None,
         }
+    }
+
+    /// Counts readings that are dropped, because they are not newer than the one
+    /// before. A segment that runs backwards in time has no meaning.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.bracket.dropped = Dropped(Some(counter));
+        self
     }
 
     /// The mean of `cell` up to the newest sample.
@@ -274,22 +296,22 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
 impl<T: Linear, S: Source<Item = Sample<T>>> Track for Averaged<S, T> {
     type Value = T;
 
-    fn status(&self, cell: &Cell) -> Status {
+    fn status(&self, cell: &Cell) -> Readiness {
         let Some(after) = &self.bracket.after else {
-            return Status::Waiting;
+            return Readiness::Waiting;
         };
         if after.at <= cell.start {
-            return Status::Waiting;
+            return Readiness::Waiting;
         }
         // The newest segment reaches into this cell, so it has to be usable.
         if self.bracket.segment().is_none() {
             // The next possible cell starts at `after`, so its middle is half a cell later.
-            return Status::SkipTo(after.at + (cell.at - cell.start));
+            return Readiness::SkipTo(after.at + (cell.at - cell.start));
         }
         if after.at < cell.end {
-            Status::Waiting
+            Readiness::Waiting
         } else {
-            Status::Ready
+            Readiness::Ready
         }
     }
 
@@ -311,18 +333,18 @@ macro_rules! tuple {
         impl<$($track: Track),+> Track for ($($track,)+) {
             type Value = ($($track::Value,)+);
 
-            fn status(&self, cell: &Cell) -> Status {
-                let mut all = Status::Ready;
+            fn status(&self, cell: &Cell) -> Readiness {
+                let mut all = Readiness::Ready;
                 $(all = all.and(self.$i.status(cell));)+
                 all
             }
 
             // Pulls only the tracks that are behind. The rest leave their samples in
             // their waves, where the overflow policy applies and losses are counted.
-            #[allow(non_snake_case)]
+            #[expect(non_snake_case, reason = "the type parameters also name the variables")]
             async fn pull(&mut self, cell: &Cell) {
                 $(let mut $track = pin!(async {
-                    if self.$i.status(cell) == Status::Waiting {
+                    if self.$i.status(cell) == Readiness::Waiting {
                         self.$i.pull(cell).await
                     } else {
                         pending().await
@@ -357,7 +379,7 @@ tuple!(A 0, B 1, C 2, D 3);
 tuple!(A 0, B 1, C 2, D 3, E 4);
 tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
 
-impl Status {
+impl Readiness {
     /// Combines two tracks. Skipping wins, since waiting cannot rescue the cell.
     fn and(self, other: Self) -> Self {
         match (self, other) {
@@ -379,8 +401,9 @@ impl Status {
 /// taken at the row's time, give or take that much.
 ///
 /// Cancel safe, so it can go inside [`Merge`](crate::Merge) or a
-/// [`Watchdog`](crate::time::Watchdog). Use a watchdog if a dead sensor matters:
+/// [`Timeout`](crate::time::Timeout). Use one if a dead sensor matters:
 /// without data from every track there are no rows.
+#[derive(Debug)]
 pub struct Align<T> {
     tracks: T,
     period: Duration,
@@ -403,7 +426,7 @@ impl<T: Track> Align<T> {
         }
     }
 
-    fn cell(&self) -> Cell {
+    const fn cell(&self) -> Cell {
         let period = self.period.as_ticks();
         let at = self.index * period;
         let start = at - period / 2;
@@ -422,15 +445,15 @@ impl<T: Track> Source for Align<T> {
         loop {
             let cell = self.cell();
             match self.tracks.status(&cell) {
-                Status::Waiting => self.tracks.pull(&cell).await,
-                Status::Ready => {
+                Readiness::Waiting => self.tracks.pull(&cell).await,
+                Readiness::Ready => {
                     self.index += 1;
                     if let Some((value, timing)) = self.tracks.value(&cell) {
                         return Sample::new(cell.at, value).give_or_take(timing);
                     }
                 }
                 // Jump over the gap in one go, however long it was.
-                Status::SkipTo(at) => {
+                Readiness::SkipTo(at) => {
                     let first = at.as_ticks().div_ceil(self.period.as_ticks());
                     self.index = first.max(self.index + 1);
                 }

@@ -3,27 +3,48 @@
 //! When a device does something odd in the field, a [`BlackBox`] holds what its riders saw
 //! just before. Load the recording on your computer and run the same logic on it.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embedded_storage_async::nor_flash::MultiwriteNorFlash;
+//! # use surf::{
+//! #     Rider, Sample, black_box::BlackBox, halt::Halt, launch, ops::LowPass,
+//! #     wave::{Broadcast, Overflow},
+//! # };
+//! # type Wave = Broadcast<Sample<f32>, 16, 2>;
+//! # static RAW: Wave = Wave::new(Overflow::DropOldest);
+//! # static SMOOTH: Wave = Wave::new(Overflow::DropOldest);
+//! # static HALT: Halt<(), 1> = Halt::new();
+//! # const fn my_filter() -> LowPass<f32> { todo!() }
 //! // On the device: 16 KB of RAM. The number is your firmware's version.
-//! static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
+//! static BLACK_BOX: BlackBox<16_384> = BlackBox::new(7);
 //!
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
-//!     RAW.rx().unwrap(),
+//!     RAW.rx(),
 //!     BLACK_BOX.record(0, 100, my_filter()), // channel 0, a checkpoint every 100 items
-//!     SMOOTH.tx(Overflow::DropOldest).unwrap(),
+//!     SMOOTH.tx(),
 //! ));
 //!
+//! # }
+//! # #[cfg(feature = "flash")]
+//! # async fn save<S: MultiwriteNorFlash>(mut shelf: surf::flash::Shelf<S>) -> Result<(), surf::flash::FlashError<S::Error>> {
 //! // When something happens:
 //! HALT.tripped().await;
 //! BLACK_BOX.freeze();
 //! shelf.save(BLACK_BOX.image().unwrap()).await?; // see `flash`
+//! # Ok(())
+//! # }
 //! ```
 //!
-//! ```ignore
+//! ```no_run
+//! # use surf::{Sample, black_box::Recording, ops::LowPass};
+//! # #[cfg(feature = "std")]
+//! # fn look(bytes: Vec<u8>, my_filter: fn() -> LowPass<f32>) -> Result<(), Box<dyn std::error::Error>> {
 //! // On your computer:
 //! let recording = Recording::parse(&bytes)?;
 //! let replayed = recording.replay::<Sample<f32>, _>(0, my_filter())?;
 //! println!("{:?}", replayed.outputs);
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Why checkpoints
@@ -56,10 +77,14 @@
 use core::cell::RefCell;
 
 use crc::{CRC_32_ISO_HDLC, Crc, Digest, Table};
-use embassy_sync::blocking_mutex::{Mutex, raw::RawMutex};
+use embassy_sync::blocking_mutex::{
+    Mutex,
+    raw::{CriticalSectionRawMutex, RawMutex},
+};
 use embassy_time::TICK_HZ;
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::opaque::opaque;
 use crate::{
     Ride, Sink,
     ring::{CHECKPOINT, FRAME, Ring, frame, unframe},
@@ -70,6 +95,13 @@ pub(crate) mod instant {
     use embassy_time::Instant;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "`serde` wants the reference"
+        )
+    )]
     pub(crate) fn serialize<S: Serializer>(at: &Instant, to: S) -> Result<S::Ok, S::Error> {
         at.as_ticks().serialize(to)
     }
@@ -87,8 +119,7 @@ pub(crate) mod instant {
 /// Closures in [`ride_fn`](crate::ride_fn) are accepted only if they capture nothing, which
 /// proves that they have no memory.
 ///
-/// ```compile_fail
-/// use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+/// ```compile_fail,E0080
 /// use surf::{Ride, black_box::BlackBox, ride_fn};
 ///
 /// let mut total = 0;
@@ -96,7 +127,7 @@ pub(crate) mod instant {
 ///     total += n;
 ///     Some(total)
 /// });
-/// BlackBox::<NoopRawMutex, 1024>::new(0).record(0, 10, sum).ride(1);
+/// BlackBox::<1024>::new(0).record(0, 10, sum).ride(1);
 /// ```
 pub trait Memory {
     /// What it remembers.
@@ -123,20 +154,27 @@ pub(crate) const CHECKSUM: Crc<u32, Table<1>> = Crc::<u32, Table<1>>::new(&CRC_3
 /// `RECORD` is the size of the largest record. It is taken from the stack while recording.
 /// Anything larger is left out and counted in [`lost`](Self::lost). Check in testing that
 /// this stays zero once all windows have filled up.
-pub struct BlackBox<M: RawMutex, const BYTES: usize, const RECORD: usize = 256> {
+pub struct BlackBox<
+    const BYTES: usize,
+    const RECORD: usize = 256,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
     ring: Mutex<M, RefCell<Ring<BYTES>>>,
     version: u32,
 }
 
-impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RECORD> {
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] BlackBox<BYTES, RECORD, M> as "BlackBox", version);
+
+impl<const BYTES: usize, const RECORD: usize, M: RawMutex> BlackBox<BYTES, RECORD, M> {
     /// An empty recorder that runs. `version` is up to you and should change with the
     /// firmware.
+    #[must_use]
     pub const fn new(version: u32) -> Self {
         const {
             assert!(
                 BYTES >= RECORD + FRAME,
                 "the buffer must fit the largest record"
-            )
+            );
         };
         Self {
             ring: Mutex::new(RefCell::new(Ring::new())),
@@ -182,20 +220,21 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
         channel: u8,
         every: u32,
         logic: L,
-    ) -> Recorded<'_, L, M, BYTES, RECORD> {
+    ) -> Recorded<'_, L, BYTES, RECORD, M> {
         assert!(every > 0, "checkpoints need some distance");
         Recorded {
             black_box: self,
             channel,
             every,
             until_checkpoint: 0,
+            run: 0,
             logic,
         }
     }
 
     /// A sink that writes down everything it gets, for instance next to a rider's real
     /// output. Compare it with a replay to see if chip and computer agree.
-    pub const fn tx(&self, channel: u8) -> BlackBoxTx<'_, M, BYTES, RECORD> {
+    pub const fn tx(&self, channel: u8) -> BlackBoxTx<'_, BYTES, RECORD, M> {
         BlackBoxTx {
             black_box: self,
             channel,
@@ -216,7 +255,11 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
 
     /// Forgets everything and starts again. Do this only after the recording is saved.
     pub fn restart(&self) {
-        self.with(|ring| *ring = Ring::new());
+        self.with(|ring| {
+            let run = ring.run.wrapping_add(1);
+            *ring = Ring::new();
+            ring.run = run;
+        });
     }
 
     /// Records that did not fit.
@@ -225,7 +268,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
     }
 
     /// The recording as bytes to save or send, or `None` while it is still running.
-    pub fn image(&self) -> Option<Image<'_, M, BYTES, RECORD>> {
+    pub fn image(&self) -> Option<Image<'_, BYTES, RECORD, M>> {
         let (length, header) = self.with(|ring| {
             let mut header = [0; HEADER];
             let mut rest = &mut header[..];
@@ -239,7 +282,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
             put(&self.version.to_le_bytes());
             put(&TICK_HZ.to_le_bytes());
             put(&ring.lost.to_le_bytes());
-            put(&(ring.length as u32).to_le_bytes());
+            put(&crate::narrow::to_u32(ring.length).to_le_bytes());
             ring.frozen.then_some((ring.length, header))
         })?;
         Some(Image {
@@ -253,16 +296,26 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
 }
 
 /// Logic that is being recorded. Made by [`BlackBox::record`].
-pub struct Recorded<'a, L, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct Recorded<
+    'a,
+    L,
+    const BYTES: usize,
+    const RECORD: usize,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     channel: u8,
     every: u32,
     until_checkpoint: u32,
+    /// The recording that `until_checkpoint` is about.
+    run: u32,
     logic: L,
 }
 
-impl<In, L, M, const BYTES: usize, const RECORD: usize> Ride<In>
-    for Recorded<'_, L, M, BYTES, RECORD>
+opaque!([L, const BYTES: usize, const RECORD: usize, M: RawMutex] Recorded<'_, L, BYTES, RECORD, M> as "Recorded", channel);
+
+impl<In, L, const BYTES: usize, const RECORD: usize, M> Ride<In>
+    for Recorded<'_, L, BYTES, RECORD, M>
 where
     In: Serialize,
     L: Ride<In> + Memory,
@@ -274,8 +327,14 @@ where
         let Self {
             black_box, channel, ..
         } = *self;
-        if !black_box.is_frozen() {
+        let (frozen, run) = black_box.with(|ring| (ring.frozen, ring.run));
+        if !frozen {
             let mut whole = true;
+            if self.run != run {
+                // The recording started over, so nobody knows what the logic remembers.
+                self.run = run;
+                self.until_checkpoint = 0;
+            }
             if self.until_checkpoint == 0 {
                 whole = black_box.add(channel, CHECKPOINT, &self.logic.state());
                 self.until_checkpoint = self.every;
@@ -292,13 +351,20 @@ where
 }
 
 /// Writes items into a [`BlackBox`]. Made by [`BlackBox::tx`].
-pub struct BlackBoxTx<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct BlackBoxTx<
+    'a,
+    const BYTES: usize,
+    const RECORD: usize,
+    M: RawMutex = CriticalSectionRawMutex,
+> {
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     channel: u8,
 }
 
-impl<T: Serialize, M: RawMutex, const BYTES: usize, const RECORD: usize> Sink<T>
-    for BlackBoxTx<'_, M, BYTES, RECORD>
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] BlackBoxTx<'_, BYTES, RECORD, M> as "BlackBoxTx", channel);
+
+impl<T: Serialize, const BYTES: usize, const RECORD: usize, M: RawMutex> Sink<T>
+    for BlackBoxTx<'_, BYTES, RECORD, M>
 {
     async fn put(&mut self, item: T) {
         self.black_box.note(self.channel, &item);
@@ -308,16 +374,20 @@ impl<T: Serialize, M: RawMutex, const BYTES: usize, const RECORD: usize> Sink<T>
 /// A frozen recording, read piece by piece. Made by [`BlackBox::image`].
 ///
 /// It ends with a checksum, so [`Recording::parse`] notices any damage.
-pub struct Image<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> {
-    black_box: &'a BlackBox<M, BYTES, RECORD>,
+pub struct Image<'a, const BYTES: usize, const RECORD: usize, M: RawMutex = CriticalSectionRawMutex>
+{
+    black_box: &'a BlackBox<BYTES, RECORD, M>,
     header: [u8; HEADER],
     length: usize,
     done: usize,
     digest: Digest<'static, u32, Table<1>>,
 }
 
-impl<M: RawMutex, const BYTES: usize, const RECORD: usize> Image<'_, M, BYTES, RECORD> {
+opaque!([const BYTES: usize, const RECORD: usize, M: RawMutex] Image<'_, BYTES, RECORD, M> as "Image", length, done);
+
+impl<const BYTES: usize, const RECORD: usize, M: RawMutex> Image<'_, BYTES, RECORD, M> {
     /// The size of the whole recording in bytes.
+    #[must_use]
     pub const fn size(&self) -> usize {
         HEADER + self.length + 4
     }
@@ -356,37 +426,24 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> Image<'_, M, BYTES, R
 }
 
 /// Why bytes are not a usable recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum ParseError {
     /// It does not start like a recording.
+    #[error("this is not a recording")]
     NotARecording,
     /// It was written in a format that this version of the crate does not know.
+    #[error("unknown recording format {0}")]
     UnknownFormat(u8),
     /// It is cut off, or some bytes have changed.
+    #[error("the recording is damaged")]
     Damaged,
     /// The device's clock ticks at this rate, and this program's does not. Choose the same
     /// `tick-hz-..` feature of `embassy-time`.
+    #[error("recorded with {0} ticks per second, but this program uses {hz}", hz = TICK_HZ)]
     ClockRate(u64),
 }
-
-impl core::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NotARecording => f.write_str("this is not a recording"),
-            Self::UnknownFormat(format) => write!(f, "unknown recording format {format}"),
-            Self::Damaged => f.write_str("the recording is damaged"),
-            Self::ClockRate(hz) => {
-                write!(
-                    f,
-                    "recorded with {hz} ticks per second, but this program uses {TICK_HZ}"
-                )
-            }
-        }
-    }
-}
-
-impl core::error::Error for ParseError {}
 
 /// One entry of a recording.
 #[derive(Clone, Copy, Debug)]
@@ -424,6 +481,11 @@ fn next_record<'a>(bytes: &mut &'a [u8]) -> Option<Record<'a>> {
 
 impl<'a> Recording<'a> {
     /// Checks the bytes of an [`Image`]. Anything after its end is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError`] if this is not a recording, if it is damaged, or if it was made by a
+    /// device whose clock or format does not fit this program.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ParseError> {
         let mut rest = bytes;
         if split(&mut rest) != Some(MAGIC) {
@@ -460,16 +522,19 @@ impl<'a> Recording<'a> {
     }
 
     /// The number given to [`BlackBox::new`].
+    #[must_use]
     pub const fn version(&self) -> u32 {
         self.version
     }
 
     /// Records that did not fit and are missing.
+    #[must_use]
     pub const fn lost(&self) -> u32 {
         self.lost
     }
 
     /// Whether it goes back to when recording began, with nothing overwritten.
+    #[must_use]
     pub const fn from_start(&self) -> bool {
         self.from_start
     }
@@ -490,6 +555,10 @@ impl<'a> Recording<'a> {
     /// Runs `logic` on what a channel received, starting at the oldest checkpoint.
     ///
     /// Pass it the way it was built for the device. Its memory comes from the recording.
+    ///
+    /// # Errors
+    ///
+    /// [`ReplayError`] if the channel has no checkpoint, or if it recorded another type.
     #[cfg(feature = "std")]
     pub fn replay<In, L>(&self, channel: u8, mut logic: L) -> Result<Replayed<L::Out>, ReplayError>
     where
@@ -546,23 +615,13 @@ pub struct Replayed<Out> {
 
 /// Why a channel cannot be replayed.
 #[cfg(feature = "std")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayError {
     /// The channel has no checkpoint. Use a larger buffer or write them more often.
+    #[error("the channel has no checkpoint")]
     NoCheckpoint,
     /// The logic or the item type is not the one that was recorded.
+    #[error("this is not the logic or the item type that was recorded")]
     WrongType,
 }
-
-#[cfg(feature = "std")]
-impl core::fmt::Display for ReplayError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::NoCheckpoint => "the channel has no checkpoint",
-            Self::WrongType => "this is not the logic or the item type that was recorded",
-        })
-    }
-}
-
-#[cfg(feature = "std")]
-impl core::error::Error for ReplayError {}

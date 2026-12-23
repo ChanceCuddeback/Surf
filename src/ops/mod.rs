@@ -7,9 +7,11 @@
 //! [`Sample`]: crate::Sample
 
 mod filter;
+mod map;
 mod threshold;
 mod window;
 
 pub use filter::{Decimate, Latency, LowPass, Rate, WithSigma};
+pub use map::{Map, map};
 pub use threshold::{Crossing, SureThreshold, Threshold};
 pub use window::{RollingMean, RollingStats, Stats, Windowed};

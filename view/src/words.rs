@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, bail, ensure};
 use serde_json::Value as Json;
-use surf::link::{Input, Kind, Value};
+use surf::link::{Input, InputKind, Value};
 use surf::postcard::to_allocvec;
 use surf::postcard_schema::schema::owned::{
     OwnedDataModelType as Ty, OwnedDataModelVariant as Variant, OwnedNamedType, OwnedNamedValue,
@@ -14,6 +14,10 @@ use surf::postcard_schema::schema::owned::{
 ///
 /// The text is JSON, such as `0.5`, `[1, 2]` or `{"Open": {"percent": 40}}`. Words that are
 /// not JSON do not need quotes, and nothing at all stands for the empty value.
+///
+/// # Errors
+///
+/// If the text does not fit the type.
 ///
 /// ```
 /// use crabsurf_view::parse;
@@ -161,6 +165,7 @@ fn write_fields(fields: &[OwnedNamedValue], json: &Json, to: &mut Vec<u8>) -> an
 }
 
 /// Writes a value in a form for people.
+#[must_use]
 pub fn describe(value: &Value) -> String {
     let list = |items: &[Value]| items.iter().map(describe).collect::<Vec<_>>().join(", ");
     match value {
@@ -186,10 +191,11 @@ pub fn describe(value: &Value) -> String {
 }
 
 /// Says what an input takes, on one line.
+#[must_use]
 pub fn describe_input(input: &Input) -> String {
     let kind = match input.kind {
-        Kind::Setting => "setting",
-        Kind::Command => "command",
+        InputKind::Setting => "setting",
+        InputKind::Command => "command",
     };
     let mut text = format!("{} ({kind}): {}", input.name, input.schema);
     if !matches!(input.answer.ty, Ty::Unit) {

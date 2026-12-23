@@ -3,10 +3,9 @@
 
 use std::{cell::RefCell, pin::pin, rc::Rc};
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_time::{Duration, Instant};
 use surf::{
-    Pass, Rider, Sample, Sink, Uncertain,
+    Pass, RideExt, Rider, Sample, Sink, Uncertain,
     halt::{Halt, SafeState},
     replay::{Collect, Replay, run_until_stalled},
     ride_fn,
@@ -20,7 +19,7 @@ const fn ms(n: u64) -> Duration {
 }
 
 /// One reading every 10 ms.
-fn at(i: usize) -> Instant {
+const fn at(i: usize) -> Instant {
     Instant::from_millis(1_000 + 10 * i as u64)
 }
 
@@ -107,18 +106,18 @@ fn single_readings_are_checked() {
 
 #[test]
 fn timestamps_are_checked() {
-    let checks = Checks::<f32>::new().gap(ms(15)).clock().calm(2);
+    let checks = Checks::<f32>::new().interval(ms(15)).clock().calm(2);
     let mut monitor = Monitor::<f32>::new("x", checks);
     let mut seen = vec![];
     for at in [100, 110, 125, 141, 151, 161, 161, 150, 160, 170] {
         let sample = Sample::new(Instant::from_millis(at), 0.0);
         monitor.check(&sample, |w| {
-            seen.push((at, w.value.check, w.value.active, w.value.value))
+            seen.push((at, w.value.check, w.value.active, w.value.value));
         });
     }
     let expected = [
-        (141, Check::Gap, true, 0.016),
-        (161, Check::Gap, false, 0.01),
+        (141, Check::Interval, true, 0.016),
+        (161, Check::Interval, false, 0.01),
         // Standing still is fine, because one packet can carry several readings.
         (150, Check::Clock, true, 0.011),
         (170, Check::Clock, false, 0.0),
@@ -330,7 +329,7 @@ fn the_window_can_have_any_size() {
         .range(0.0, 1.0)
         .jump(1.0)
         .finite()
-        .gap(ms(1))
+        .interval(ms(1))
         .clock()
         .calm(7)
         .window::<8>()
@@ -403,7 +402,7 @@ fn coarse_sensors_need_a_noise_floor() {
         .collect();
     let checks = Checks::new().window::<64>().shift(3.0).scale(3.0);
     let jumpy = judge(Monitor::<i16, 64>::new("x", checks), readings.clone());
-    assert!(!jumpy.is_empty());
+    assert_ne!(jumpy, []);
     let checks = checks.noise_floor(0.5);
     assert_eq!(
         judge(Monitor::<i16, 64>::new("x", checks), readings.clone()),
@@ -452,6 +451,14 @@ fn coarse_sensors_need_a_noise_floor() {
 
 #[test]
 fn every_number_is_judged_by_itself() {
+    fn one<V: Readings<Numbers = [f32; C]>, const C: usize>(value: V) -> Vec<u8> {
+        let warnings = judge(
+            Monitor::<V>::new("x", Checks::new().range(0.0, 5.0)),
+            [value],
+        );
+        warnings.iter().map(|(_, w)| w.number).collect()
+    }
+
     struct Motion {
         acceleration: [i16; 2],
         temperature: f32,
@@ -481,13 +488,6 @@ fn every_number_is_judged_by_itself() {
         "motion[1]: Range is 70.000, limit 50.000"
     );
 
-    fn one<V: Readings<Numbers = [f32; C]>, const C: usize>(value: V) -> Vec<u8> {
-        let warnings = judge(
-            Monitor::<V>::new("x", Checks::new().range(0.0, 5.0)),
-            [value],
-        );
-        warnings.iter().map(|(_, w)| w.number).collect()
-    }
     assert_eq!(one(7.0_f32), [0]);
     assert_eq!(one([1.0_f32, 7.0, -1.0]), [1, 2]);
     assert_eq!(one([9_u8, 1]), [0]);
@@ -497,7 +497,7 @@ fn every_number_is_judged_by_itself() {
     };
     assert_eq!(one(value), [0_u8; 0]);
     #[cfg(feature = "nalgebra")]
-    assert_eq!(one(surf::nalgebra::Vector3::new(1.0_f32, 2.0, 8.0)), [2]);
+    assert_eq!(one(nalgebra::Vector3::new(1.0_f32, 2.0, 8.0)), [2]);
     let large = judge(
         Monitor::<u32>::new("x", Checks::new().jump(0.5)),
         [u32::MAX, u32::MAX - 1],
@@ -561,15 +561,15 @@ fn a_rider_passes_everything_on() {
 
 #[test]
 fn a_warning_can_stop_the_device() {
-    static WARNINGS: Queue<M, Sample<Warning>, 4> = Queue::new();
-    let halt = Halt::<M, &str, 1>::new();
+    static WARNINGS: Queue<Sample<Warning>, 4> = Queue::new(Overflow::DropOldest);
+    let halt = Halt::<&str, 1>::new();
     let log = Log::default();
     let samples = [1.0, 2.0, 80.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));
     let drive = Rider::new(Replay::new(samples), Pass, log.clone())
         .watched(
             "heater",
-            WARNINGS.tx(Overflow::DropOldest),
+            WARNINGS.tx(),
             Checks::new().range(0.0, 60.0).jump(10.0),
         )
         .guarded_by(&halt);
@@ -605,10 +605,51 @@ fn a_window_of_every_axis_belongs_to_that_axis() {
 }
 
 #[test]
+fn a_halt_does_not_depend_on_a_queue_with_room() {
+    // Many jumps are harmless. A single value out of range is not.
+    let decide = |w: Sample<Warning>| {
+        let fatal = w.value.active && w.value.check == Check::Range;
+        fatal.then_some(w.value.check)
+    };
+    let checks = Checks::new().jump(1.0).range(-10.0, 10.0).calm(1);
+    let readings = [0.0_f32, 50.0, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0];
+    let readings: Vec<_> = readings
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| Sample::new(at(i), v))
+        .collect();
+
+    // The harmless ones push out the one that matters before anybody has read it.
+    let warnings = Queue::<Sample<Warning>, 2>::new(Overflow::DropOldest);
+    let halt = Halt::<Check, 1>::new();
+    let mut seen = vec![];
+    let rider = Rider::new(Replay::new(readings.clone()), Pass, Collect(&mut seen));
+    let rider = rider.watched("x", warnings.tx(), checks);
+    let _ = run_until_stalled(pin!(rider.run()));
+    let act = Rider::new(warnings.rx(), ride_fn(decide), &halt);
+    let _ = run_until_stalled(pin!(act.run()));
+    assert_eq!((warnings.lost(), halt.cause()), (6, None));
+
+    // With the decision in front of the queue, that cannot happen.
+    let mut seen = vec![];
+    let see = |s: Sample<f32>| Some((s.value, halt.cause().is_some()));
+    let see = ride_fn(see).put_into(Collect(&mut seen));
+    let rider = Rider::new(Replay::new(readings), Pass, see).watched(
+        "x",
+        (ride_fn(decide).put_into(&halt), warnings.tx()),
+        checks,
+    );
+    let _ = run_until_stalled(pin!(rider.run()));
+    assert_eq!(halt.cause(), Some(Check::Range));
+    // It was tripped before the bad reading went anywhere.
+    assert_eq!(seen[..2], [(0.0, false), (50.0, true)]);
+}
+
+#[test]
 fn nonsense_is_refused() {
     let refuse = |name: &'static str, checks: Checks<f32, 8>| {
         let result = std::panic::catch_unwind(|| Monitor::<f32, 8>::new(name, checks));
-        *result.err().expect(name).downcast::<&str>().unwrap()
+        *result.expect_err(name).downcast::<&str>().unwrap()
     };
     let checks = Checks::new().window::<8>();
     let long = "a name that is far too long";
@@ -651,7 +692,7 @@ fn warnings_reach_a_computer() {
 
     surf::messages! { API: Api { warnings: Stream<Warning> } }
 
-    let link = Link::<M, 4_096>::new(1);
+    let link = Link::<4_096>::new(1);
     let mut wire: Vec<u8> = vec![];
     let samples = [1.0_f32, 9.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));

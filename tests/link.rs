@@ -12,7 +12,6 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant, MockDriver};
 use embedded_io_async::{ErrorKind, ErrorType, Write};
 use postcard_schema::Schema;
@@ -24,7 +23,7 @@ use surf::{
     ops::Crossing,
     replay::run_for,
     stress::Rng,
-    time::Watched,
+    time::Heard,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -77,7 +76,7 @@ impl Write for Wire<'_> {
 
 /// Runs a link for a while over a perfect connection and returns the bytes.
 fn transmit<const B: usize, const F: usize, const C: usize>(
-    link: &Link<M, B, F, C>,
+    link: &Link<B, F, C>,
     time: Duration,
 ) -> Vec<u8> {
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(usize::MAX));
@@ -103,9 +102,9 @@ enum Seen {
 }
 
 /// `None` for what belongs to messages in the other direction.
-fn look(event: Event<'_>) -> Option<Seen> {
+fn look(event: &Event<'_>) -> Option<Seen> {
     let value = event.value();
-    Some(match event {
+    Some(match *event {
         Event::Started { version } => Seen::Started(version),
         Event::Opened(channel) => Seen::Opened(channel.name.clone()),
         Event::Sample {
@@ -122,23 +121,17 @@ fn look(event: Event<'_>) -> Option<Seen> {
         Event::Dropped(n) => Seen::Dropped(n),
         Event::Missing(n) => Seen::Missing(n),
         Event::Damaged => Seen::Damaged,
-        Event::Accepts(_)
-        | Event::Described
-        | Event::Clock { .. }
-        | Event::Welcome { .. }
-        | Event::Answer { .. } => {
-            return None;
-        }
+        _ => return None,
     })
 }
 
 fn receive(receiver: &mut Receiver, bytes: &[u8]) -> Vec<Seen> {
     let mut seen = vec![];
-    receiver.feed(bytes, |event| seen.extend(look(event)));
+    receiver.feed(bytes, |event| seen.extend(look(&event)));
     seen
 }
 
-fn number(n: f64) -> Value {
+const fn number(n: f64) -> Value {
     Value::Number(n)
 }
 
@@ -163,7 +156,7 @@ fn fields(name: &str, fields: &[(&str, Value)]) -> Value {
 /// Sends one value through everything and returns what the other side makes of it.
 fn through<T: Serialize + Schema>(value: T) -> Value {
     let _turn = clock();
-    let link = Link::<M, 4_096, 2_048>::new(3);
+    let link = Link::<4_096, 2_048>::new(3);
     let at = Instant::from_millis(1_500);
     link.tx("it")
         .send(&Sample::new(at, value).give_or_take(ms(2)));
@@ -194,7 +187,7 @@ fn values_of_any_type_arrive_and_explain_themselves() {
     }
     #[derive(Serialize, Schema)]
     enum Inner {
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "only its place in the type matters")]
         Unit,
         Struct {
             x: f32,
@@ -256,18 +249,192 @@ fn the_types_of_this_crate_can_be_streamed() {
     assert_eq!(through(Angle(1.5_f64)), number(1.5));
     assert_eq!(through(Held(true)), Value::Bool(true));
     assert_eq!(through(Crossing::Falling), choice("Falling", Value::Empty));
-    assert_eq!(through(Watched::Item(3_u8)), choice("Item", number(3.0)));
+    assert_eq!(through(Heard::Item(3_u8)), choice("Item", number(3.0)));
     assert_eq!(
         through(Either::<u8, f32>::Second(0.5)),
         choice("Second", number(0.5))
     );
 }
 
+/// A frame as a device sends it, with one message about the stream itself.
+fn frame(sequence: u16, message: &[u8]) -> Vec<u8> {
+    let mut plain = vec![1];
+    plain.extend(sequence.to_le_bytes());
+    plain.extend([255, 0]);
+    plain.extend(u16::try_from(message.len()).unwrap().to_le_bytes());
+    plain.extend(message);
+    let mut crc = !0_u32;
+    for byte in &plain {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 * (crc & 1));
+        }
+    }
+    plain.extend((!crc).to_le_bytes());
+    let mut frame = cobs::encode_vec(&plain);
+    frame.push(0);
+    frame
+}
+
+#[test]
+fn a_type_that_is_nested_too_deeply_is_ignored() {
+    // Reading such a description takes stack for each level. A device that is broken or malicious
+    // could bring down the program that listens to it.
+    // Version 1, a million ticks per second, and 5 ticks since the start.
+    let hello = [0, 1, 0xC0, 0x84, 0x3D, 5];
+    let opened = |depth: usize| {
+        let mut receiver = Receiver::new();
+        receiver.feed(&frame(1, &hello), |_| ());
+        // A channel with the number 0, no name, and `Option<Option<...bool>>`. A type is its name,
+        // which is empty, and its kind: 18 for `Option` and 0 for `bool`.
+        let mut channel = vec![1, 0, 0];
+        channel.extend([0, 18].repeat(depth));
+        channel.extend([0, 0]);
+        let mut opened = false;
+        receiver.feed(&frame(2, &channel), |event| {
+            opened |= matches!(event, Event::Opened(_));
+        });
+        opened
+    };
+    assert!(opened(1));
+    assert!(opened(60));
+    assert!(!opened(70));
+    assert!(!opened(18_000));
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
+fn motion_and_attitude_can_be_streamed() {
+    use surf::{
+        attitude::Attitude,
+        imu::Imu,
+        kalman::Verdict,
+        nalgebra::{Matrix6, Quaternion, Unit, Vector3},
+    };
+    let numbers = |list: &[f64]| Value::List(list.iter().map(|n| number(*n)).collect());
+    let imu = Imu {
+        gyro: Vector3::new(1.0_f32, 2.0, 3.0),
+        accel: Vector3::new(4.0, 5.0, 6.0),
+    };
+    let expected = fields(
+        "Imu",
+        &[
+            ("gyro", numbers(&[1.0, 2.0, 3.0])),
+            ("accel", numbers(&[4.0, 5.0, 6.0])),
+        ],
+    );
+    assert_eq!(through(imu), expected);
+
+    // Column by column.
+    let covariance = Matrix6::from_fn(|row, column| (row + 10 * column) as f32);
+    let columns = (0..6).map(|column| {
+        let rows: Vec<_> = (0..6).map(|row| f64::from(row + 10 * column)).collect();
+        numbers(&rows)
+    });
+    let attitude = Attitude {
+        // The scalar comes first here, and last in the stream.
+        orientation: Unit::new_unchecked(Quaternion::new(1.0, 2.0, 3.0, 4.0)),
+        rate: Vector3::new(5.0, 6.0, 7.0),
+        bias: Vector3::new(8.0, 9.0, 10.0),
+        covariance,
+        verdict: Verdict {
+            sensor: 0,
+            accepted: true,
+            surprise: 1.5,
+            lean: 0.5,
+            values: 2,
+        },
+    };
+    let expected = fields(
+        "Attitude",
+        &[
+            ("orientation", numbers(&[2.0, 3.0, 4.0, 1.0])),
+            ("rate", numbers(&[5.0, 6.0, 7.0])),
+            ("bias", numbers(&[8.0, 9.0, 10.0])),
+            ("covariance", Value::List(columns.collect())),
+            (
+                "verdict",
+                fields(
+                    "Verdict",
+                    &[
+                        ("sensor", number(0.0)),
+                        ("accepted", Value::Bool(true)),
+                        ("surprise", number(1.5)),
+                        ("lean", number(0.5)),
+                        ("values", number(2.0)),
+                    ],
+                ),
+            ),
+        ],
+    );
+    assert_eq!(through(attitude), expected);
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
+fn a_calibration_can_be_streamed() {
+    use surf::{
+        imu::{Calibrated, Calibration, Failure, Poses, Progress},
+        nalgebra::{Matrix3, Vector3},
+    };
+    let numbers = |list: &[f64]| Value::List(list.iter().map(|n| number(*n)).collect());
+    let calibration = |factor: f32| Calibration {
+        gyro_offset: Vector3::new(1.0, 2.0, 3.0) * factor,
+        accel_offset: Vector3::new(4.0, 5.0, 6.0) * factor,
+        accel_matrix: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) * factor,
+    };
+    // The matrix comes column by column.
+    let expected = |factor: f64| {
+        let scaled = |list: [f64; 3]| numbers(&list.map(|n| n * factor));
+        let columns = [[1.0, 4.0, 7.0], [2.0, 5.0, 8.0], [3.0, 6.0, 9.0]];
+        fields(
+            "Calibration",
+            &[
+                ("gyro_offset", scaled([1.0, 2.0, 3.0])),
+                ("accel_offset", scaled([4.0, 5.0, 6.0])),
+                ("accel_matrix", Value::List(columns.map(scaled).to_vec())),
+            ],
+        )
+    };
+    assert_eq!(through(calibration(1.0)), expected(1.0));
+    let done = Progress::Done(Calibrated {
+        calibration: calibration(1.0),
+        sigma: calibration(0.5),
+    });
+    let content = fields(
+        "Calibrated",
+        &[("calibration", expected(1.0)), ("sigma", expected(0.5))],
+    );
+    assert_eq!(through(done), choice("Done", content));
+
+    let failed = Progress::<f32>::Failed(Failure::Turning);
+    assert_eq!(
+        through(failed),
+        choice("Failed", choice("Turning", Value::Empty))
+    );
+    let poses = Poses {
+        sides: [true, false, false, false, false, true],
+        taken: 2,
+        wanted: 6,
+    };
+    let sides = poses.sides.map(Value::Bool).to_vec();
+    let content = fields(
+        "Poses",
+        &[
+            ("sides", Value::List(sides)),
+            ("taken", number(2.0)),
+            ("wanted", number(6.0)),
+        ],
+    );
+    let waiting = Progress::<f32>::Waiting(poses);
+    assert_eq!(through(waiting), choice("Waiting", content));
+}
+
 #[cfg(feature = "nalgebra")]
 #[test]
 fn estimates_and_reports_can_be_streamed() {
     use surf::{
-        health::{Report, Status},
+        health::{Condition, Report},
         kalman::{Estimate, Fused, Verdict},
         nalgebra::{Matrix2, Vector2},
     };
@@ -309,7 +476,7 @@ fn estimates_and_reports_can_be_streamed() {
     assert_eq!(through(Fused { estimate, verdict }), expected);
     let report = Report {
         sensor: 1,
-        status: Status::Noisy,
+        status: Condition::Noisy,
     };
     let expected = fields(
         "Report",
@@ -339,7 +506,7 @@ fn frames_of_every_fullness_arrive() {
     let _turn = clock();
     for fill in [0_u8, 1, 0xFF] {
         for size in 0..260 {
-            let link = Link::<M, 8_192, 300>::new(0);
+            let link = Link::<8_192, 300>::new(0);
             let tx = link.tx::<heapless_bytes::Bytes>("bytes");
             for _ in 0..3 {
                 tx.send(&Sample::new(
@@ -364,7 +531,7 @@ mod heapless_bytes {
     use serde::Serialize;
 
     #[derive(Serialize)]
-    pub struct Bytes(pub Vec<u8>);
+    pub(crate) struct Bytes(pub Vec<u8>);
 
     impl Schema for Bytes {
         const SCHEMA: &'static NamedType = &NamedType {
@@ -377,7 +544,7 @@ mod heapless_bytes {
 #[test]
 fn it_never_waits_and_admits_what_it_dropped() {
     let _turn = clock();
-    let link = Link::<M, 1_024>::new(0);
+    let link = Link::<1_024>::new(0);
     let tx = link.tx("n");
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(200));
     let wire = Wire {
@@ -420,7 +587,7 @@ fn it_never_waits_and_admits_what_it_dropped() {
 #[test]
 fn a_broken_connection_returns_and_can_be_resumed() {
     let _turn = clock();
-    let link = Link::<M, 4_096>::new(0);
+    let link = Link::<4_096>::new(0);
     let tx = link.tx("n");
     let bytes = RefCell::new(vec![]);
     let advance = |step| MockDriver::get().advance(step);
@@ -463,7 +630,7 @@ fn a_broken_connection_returns_and_can_be_resumed() {
 #[test]
 fn joining_late_works_within_a_second() {
     let _turn = clock();
-    let link = Link::<M, 4_096>::new(0);
+    let link = Link::<4_096>::new(0);
     let tx = link.tx("n");
     let bytes = RefCell::new(vec![]);
     let room = Cell::new(usize::MAX);
@@ -501,7 +668,7 @@ fn joining_late_works_within_a_second() {
 #[test]
 fn damage_is_noticed_and_never_shown_as_data() {
     let _turn = clock();
-    let link = Link::<M, 65_536, 128>::new(0);
+    let link = Link::<65_536, 128>::new(0);
     let tx = link.tx("n");
     for i in 0..500 {
         tx.send(&sample(i));
@@ -512,7 +679,7 @@ fn damage_is_noticed_and_never_shown_as_data() {
     let mut rng = Rng::new(1);
     for _ in 0..2_000 {
         let mut bad = clean.clone();
-        for _ in 0..1 + rng.bits() % 5 {
+        for _ in 0..=(rng.bits() % 5) {
             let at = rng.bits() as usize % bad.len();
             match rng.bits() % 3 {
                 0 => bad[at] ^= 1 << (rng.bits() % 8),
@@ -534,7 +701,7 @@ fn damage_is_noticed_and_never_shown_as_data() {
     let mut receiver = Receiver::new();
     for _ in 0..200 {
         let noise: Vec<u8> = (0..rng.bits() % 1_000).map(|_| rng.bits() as u8).collect();
-        assert!(numbers(&receive(&mut receiver, &noise)).is_empty());
+        assert_eq!(numbers(&receive(&mut receiver, &noise)), []);
     }
     receive(&mut receiver, &vec![7; 200_000]);
     assert_eq!(receive(&mut receiver, &[0]), [Seen::Damaged]);
@@ -547,7 +714,7 @@ fn a_boot_loop_is_noticed_although_the_uptime_is_always_the_same() {
     let mut receiver = Receiver::new();
     for version in 0..5 {
         MockDriver::get().reset();
-        let link = Link::<M, 4_096>::new(version);
+        let link = Link::<4_096>::new(version);
         link.tx("n").send(&sample(7));
         let seen = receive(&mut receiver, &transmit(&link, ms(20)));
         assert_eq!(seen[0], Seen::Started(version));
@@ -559,7 +726,7 @@ fn a_boot_loop_is_noticed_although_the_uptime_is_always_the_same() {
 fn missing_frames_and_restarts_are_reported() {
     let _turn = clock();
     let first = {
-        let link = Link::<M, 4_096, 64>::new(1);
+        let link = Link::<4_096, 64>::new(1);
         let tx = link.tx("old");
         for i in 0..100 {
             tx.send(&sample(i));
@@ -574,7 +741,7 @@ fn missing_frames_and_restarts_are_reported() {
 
     // The clock starts from zero again after a reset, and the firmware is another one.
     MockDriver::get().reset();
-    let link = Link::<M, 4_096>::new(2);
+    let link = Link::<4_096>::new(2);
     link.tx("new").send(&sample(7));
     let bytes = transmit(&link, ms(20));
     let mut witness = Receiver::new();
@@ -629,7 +796,7 @@ impl Codec for RunLength {
 }
 
 fn compressed(codec: Option<impl Codec>, value: &[u8]) -> Vec<u8> {
-    let link = Link::<M, 4_096, 2_048>::new(0);
+    let link = Link::<4_096, 2_048>::new(0);
     let sample = Sample::new(
         Instant::from_ticks(5),
         heapless_bytes::Bytes(value.to_vec()),
@@ -711,7 +878,7 @@ fn sending_wakes_the_connection() {
         }
     }
     let _turn = clock();
-    let link = Link::<M, 512>::new(0);
+    let link = Link::<512>::new(0);
     let tx = link.tx("n");
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(usize::MAX));
     let mut run = pin!(link.run(Wire {
@@ -799,7 +966,7 @@ fn heatshrink_works_over_a_link() {
 #[test]
 fn a_sample_that_is_too_large_is_counted() {
     let _turn = clock();
-    let link = Link::<M, 512, 64>::new(0);
+    let link = Link::<512, 64>::new(0);
     let tx = link.tx("bytes");
     tx.send(&Sample::new(
         Instant::from_ticks(1),
@@ -811,14 +978,14 @@ fn a_sample_that_is_too_large_is_counted() {
 #[test]
 #[should_panic(expected = "too complex to be described")]
 fn a_type_that_is_too_large_to_describe_is_refused() {
-    let link = Link::<M, 512, 64>::new(0);
+    let link = Link::<512, 64>::new(0);
     link.tx::<[Uncertain<f32>; 8]>("many");
 }
 
 #[test]
 #[should_panic(expected = "more channels")]
 fn too_many_channels_are_refused() {
-    let link = Link::<M, 512, 64, 1>::new(0);
+    let link = Link::<512, 64, 1>::new(0);
     link.tx::<f32>("a");
     link.tx::<f32>("b");
 }
@@ -830,7 +997,7 @@ fn the_format_stays_the_same() {
     // `FORMAT`.
     let _turn = clock();
     MockDriver::get().reset();
-    let link = Link::<M, 512>::new(5);
+    let link = Link::<512>::new(5);
     link.tx("t")
         .send(&Sample::new(Instant::from_ticks(300), true).give_or_take(ms(1)));
     let bytes = transmit(&link, ms(10));

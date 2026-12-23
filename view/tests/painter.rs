@@ -1,18 +1,21 @@
 //! What gets drawn for each kind of value, without opening a window.
 
+use std::pin::pin;
+
 use crabsurf_view::{Canvas, Image, Painter};
 use embassy_time::{Duration, Instant};
 use surf::{
     Sample, Uncertain,
     camera::{Pixels, Shot, Strip},
-    health::{Report, Status},
+    health::{Condition, Report},
     kalman::{Estimate, Fused, Verdict},
     lidar::{Beam, Cloud, Pose, Scan, Scanner, Twist},
-    link::{Event, Receiver},
+    link::{Event, Link, Receiver, Setting, State},
     nalgebra::{Isometry3, Matrix2, Translation3, UnitQuaternion, Vector2, Vector3},
     ops::Crossing,
     pack::{Batch, Block},
     postcard_schema::Schema,
+    replay::run_until_stalled,
     serde::Serialize,
 };
 
@@ -149,7 +152,7 @@ fn bad_news_stands_out() {
         text("x", "sensor 2: High", true),
     ];
     assert_eq!(
-        draw([report(Status::Healthy), report(Status::High)]),
+        draw([report(Condition::Healthy), report(Condition::High)]),
         expected
     );
 }
@@ -265,6 +268,50 @@ fn trouble_with_the_link_is_shown() {
     assert_eq!(painter.finish().0, expected);
 }
 
+/// Everything a program draws that listens to `link` for a moment.
+fn listen(painter: &mut Painter<Paper>, receiver: &mut Receiver, link: &'static Link<2_048>) {
+    let mut bytes: Vec<u8> = vec![];
+    let _ = run_until_stalled(pin!(link.run(&mut bytes)));
+    receiver.feed(&bytes, |event| painter.event(&event));
+}
+
+#[test]
+fn what_holds_is_drawn_in_steps_and_goes_on() {
+    static LINK: Link<2_048> = Link::new(1);
+    static ON: State<bool> = State::new(false);
+    static LIMIT: Setting<f32> = Setting::new(0.5);
+    LINK.show("fan", &ON);
+    // The setting may have the same name.
+    LINK.rx("fan", &LIMIT);
+    let (mut painter, mut receiver) = (Painter::new(Paper::default()), Receiver::new());
+    listen(&mut painter, &mut receiver, &LINK);
+    listen(&mut painter, &mut receiver, &LINK);
+    let at = Instant::now() + Duration::from_secs(5);
+    ON.update(&Sample::new(at, true));
+    listen(&mut painter, &mut receiver, &LINK);
+
+    let drawn = painter.finish().0;
+    let mut lines: Vec<(f64, &str, f64)> = vec![];
+    let mut time = 0.0;
+    for drawn in &drawn {
+        match drawn {
+            Drawn::Time(at) => time = *at,
+            Drawn::Number(path, value) => lines.push((time, path, *value)),
+            _ => {}
+        }
+    }
+    let line = |name| -> Vec<_> { lines.iter().filter(|(_, path, _)| *path == name).collect() };
+    let fan = line("fan");
+    let values: Vec<_> = fan.iter().map(|(.., value)| *value).collect();
+    // The start, a repeat, the end of the old value, and the new one with its repeat.
+    assert_eq!(values, [0.0, 0.0, 0.0, 1.0, 1.0]);
+    assert!(fan.is_sorted_by(|a, b| a.0 <= b.0));
+    let (before, after) = (fan[2].0, fan[3].0);
+    assert!(after > before && after - before < 1e-3);
+    let limit: Vec<_> = line("settings/fan").iter().map(|line| line.2).collect();
+    assert_eq!(limit, [0.5; 3]);
+}
+
 /// Drives along an arc in a room of 8 by 6 meters, and measures the distance to its walls.
 struct Robot;
 
@@ -313,7 +360,7 @@ fn worst(points: &[[f32; 3]]) -> f32 {
 fn drive(ms: u64) -> Vec<Drawn> {
     use surf::{Ride, link::Link, replay::run_until_stalled};
 
-    let link = Link::<embassy_sync::blocking_mutex::raw::NoopRawMutex, 65_536>::new(1);
+    let link = Link::<65_536>::new(1);
     let (poses, mount) = (link.tx("robot"), link.tx("robot/mount"));
     let scans = link.tx("robot/mount/lidar").with(Scan::<100>::CODEC);
     let mut scanner = Scanner::<100>::new(0.001);

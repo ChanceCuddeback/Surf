@@ -3,7 +3,6 @@
 
 use std::{convert::Infallible, pin::pin, time::Instant as Host};
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_time::{Duration, Instant};
 use embedded_io_async::{ErrorType, Write};
 use postcard_schema::Schema;
@@ -12,8 +11,8 @@ use surf::{
     Sample,
     def::{self, Messages},
     link::{
-        Commands, Difference, Event, Kind, Link, Mismatch, Reading, Receiver, Remote, SendError,
-        Setting,
+        Commands, Difference, Event, InputKind, Link, Mismatch, Reading, Receiver, Remote,
+        SendError, Setting,
     },
     replay::run_until_stalled,
 };
@@ -34,11 +33,15 @@ surf::messages! {
     pub PUMP: Pump {
         /// In degrees Celsius.
         temperature: Stream<f32>,
+        /// With a name of its own.
         shape: Stream<Shape> = "pump/shape",
+        /// How strongly it reacts.
         gain: Setting<f32>,
-        // A setting and the stream that shows it can share a name.
+        /// A setting and the stream that shows it can share a name.
         gain_now: Stream<f32> = "gain",
+        /// Answers whether it could.
         turns: Command<u16, Option<bool>>,
+        /// Right away.
         stop: Command<()>,
     }
 }
@@ -60,7 +63,7 @@ impl Write for Wire<'_> {
     }
 }
 
-type Pumps = Link<M, 4_096>;
+type Pumps = Link<4_096>;
 
 /// What a device sends right after connecting.
 fn sent(link: &Pumps) -> Vec<u8> {
@@ -85,9 +88,9 @@ fn pump() -> Pumps {
     link.tx(PUMP.temperature);
     link.tx(PUMP.shape);
     link.tx(PUMP.gain_now);
-    link.rx(PUMP.gain, leak(Setting::<M, _>::new()));
-    link.rx(PUMP.turns, leak(Commands::<M, _, _>::new()));
-    link.rx(PUMP.stop, leak(Commands::<M, _>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new(1.0)));
+    link.rx(PUMP.turns, leak(Commands::<_, _>::new()));
+    link.rx(PUMP.stop, leak(Commands::<_>::new()));
     link
 }
 
@@ -96,12 +99,12 @@ fn definitions_know_their_names_and_types() {
     let mut names = vec![];
     PUMP.each(&mut |d| names.push((d.name, d.kind, d.schema.name, d.answer.name)));
     let expected = [
-        ("temperature", def::Kind::Stream, "f32", "()"),
-        ("pump/shape", def::Kind::Stream, "Shape", "()"),
-        ("gain", def::Kind::Setting, "f32", "()"),
-        ("gain", def::Kind::Stream, "f32", "()"),
-        ("turns", def::Kind::Command, "u16", "Option<T>"),
-        ("stop", def::Kind::Command, "()", "()"),
+        ("temperature", def::MessageKind::Stream, "f32", "()"),
+        ("pump/shape", def::MessageKind::Stream, "Shape", "()"),
+        ("gain", def::MessageKind::Setting, "f32", "()"),
+        ("gain", def::MessageKind::Stream, "f32", "()"),
+        ("turns", def::MessageKind::Command, "u16", "Option<T>"),
+        ("stop", def::MessageKind::Command, "()", "()"),
     ];
     assert_eq!(names, expected);
 }
@@ -163,7 +166,7 @@ fn the_same_version_fits() {
     // What only the device has does not matter.
     let link = pump();
     link.tx::<u8>("more");
-    link.rx("more", leak(Setting::<M, u8>::new()));
+    link.rx("more", leak(Setting::<u8>::new(0)));
     assert_eq!(hear(&sent(&link)).check(&PUMP), Some(vec![]));
     // But without all descriptions, nobody can say.
     assert_eq!(Remote::new().check(&PUMP), None);
@@ -172,8 +175,12 @@ fn the_same_version_fits() {
         let some: Vec<_> = (0..frames.len()).filter(|i| *i != lost).collect();
         let some = some.into_iter().flat_map(|i| frames[i]).copied();
         let result = hear(&some.collect::<Vec<_>>()).check(&PUMP);
-        // Only the number of lost records can be missing.
-        assert_eq!(result.is_some(), lost == 1, "frame {lost}: {result:?}");
+        // Only the number of lost records and the value of the setting can be missing.
+        assert_eq!(
+            result.is_some(),
+            [1, 7].contains(&lost),
+            "frame {lost}: {result:?}"
+        );
     }
 }
 
@@ -183,9 +190,9 @@ fn another_version_is_explained() {
     link.tx::<f64>("temperature");
     link.tx::<Shape>("shape");
     link.tx(PUMP.gain_now);
-    link.rx("gain", leak(Commands::<M, f32>::new()));
-    link.rx("turns", leak(Commands::<M, u16, bool>::new()));
-    link.rx("stop", leak(Commands::<M, u8>::new()));
+    link.rx("gain", leak(Commands::<f32>::new()));
+    link.rx("turns", leak(Commands::<u16, bool>::new()));
+    link.rx("stop", leak(Commands::<u8>::new()));
     let mut remote = hear(&sent(&link));
 
     let differences = remote.check(&PUMP).unwrap();
@@ -206,7 +213,7 @@ fn another_version_is_explained() {
     let difference = Difference {
         name: "gain".into(),
         what: Mismatch::Kind {
-            device: Kind::Command,
+            device: InputKind::Command,
         },
     };
     assert_eq!(gain, Err(SendError::Different(difference)));
@@ -242,34 +249,34 @@ fn small_changes_are_found() {
     }
     version! {
         old {
-            pub struct Point { pub x: u8, pub y: u8 }
-            pub struct Pair(pub u8, pub u8);
-            pub struct Wrapper(pub u8);
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub y: u8 }
+            pub(crate) struct Pair(pub u8, pub u8);
+            pub(crate) struct Wrapper(pub u8);
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, u8) }
         }
         renamed_field {
-            pub struct Point { pub x: u8, pub z: u8 }
-            pub enum Mode { A, B(u8), C { m: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub z: u8 }
+            pub(crate) enum Mode { A, B(u8), C { m: u8 }, D(u8, u8) }
         }
         more {
-            pub struct Point { pub x: u8, pub y: u8, pub z: () }
-            pub struct Pair(pub u8, pub u8, pub u8);
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, u8), E }
+            pub(crate) struct Point { pub x: u8, pub y: u8, pub z: () }
+            pub(crate) struct Pair(pub u8, pub u8, pub u8);
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, u8), E }
         }
         other_type {
-            pub struct Point { pub x: u8, pub y: i8 }
-            pub struct Pair(pub u8, pub bool);
-            pub struct Wrapper(pub i8);
-            pub enum Mode { A, B(i8), C { n: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub y: i8 }
+            pub(crate) struct Pair(pub u8, pub bool);
+            pub(crate) struct Wrapper(pub i8);
+            pub(crate) enum Mode { A, B(i8), C { n: u8 }, D(u8, u8) }
         }
         other_shape {
-            pub enum Mode { A, B { n: u8 }, C { n: u8 }, D(u8, u8) }
+            pub(crate) enum Mode { A, B { n: u8 }, C { n: u8 }, D(u8, u8) }
         }
         other_order {
-            pub enum Mode { B(u8), A, C { n: u8 }, D(u8, u8) }
+            pub(crate) enum Mode { B(u8), A, C { n: u8 }, D(u8, u8) }
         }
         other_tuple {
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, i8) }
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, i8) }
         }
     }
 
@@ -322,6 +329,6 @@ fn a_channel_cannot_be_opened_twice() {
 #[should_panic = "two inputs have the same name"]
 fn an_input_cannot_be_opened_twice() {
     let link = Pumps::new(1);
-    link.rx(PUMP.gain, leak(Setting::<M, _>::new()));
-    link.rx("gain", leak(Setting::<M, u8>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new(1.0)));
+    link.rx("gain", leak(Setting::<u8>::new(0)));
 }

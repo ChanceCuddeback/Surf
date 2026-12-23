@@ -1,1 +1,4 @@
 target/
+# Written by `cargo run --bin horizon`.
+horizon.png
+calibration.png

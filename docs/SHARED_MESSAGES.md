@@ -20,6 +20,7 @@ surf::messages! {
     pub PUMP: Pump {
         /// In degrees Celsius.
         temperature: Stream<f32>,
+        runs: State<bool>,                        // repeated for those who connect late
         lidar: Stream<Scan<100>> = "robot/lidar", // if the name is not a Rust name
         gain: Setting<f32>,
         valve: Command<Valve, Result<(), Jammed>>,
@@ -30,10 +31,12 @@ surf::messages! {
 The firmware:
 
 ```rust
-static GAIN: link::Setting<Raw, f32> = link::Setting::new();
-static VALVE: link::Commands<Raw, Valve, Result<(), Jammed>> = link::Commands::new();
+static RUNS: link::State<bool> = link::State::new(false);
+static GAIN: link::Setting<f32> = link::Setting::new(0.5);
+static VALVE: link::Commands<Valve, Result<(), Jammed>> = link::Commands::new();
 
 let temperature = LINK.tx(PUMP.temperature);
+LINK.show(PUMP.runs, &RUNS);
 let gain = LINK.rx(PUMP.gain, &GAIN);
 let valve = LINK.rx(PUMP.valve, &VALVE);
 ```
@@ -41,9 +44,12 @@ let valve = LINK.rx(PUMP.valve, &VALVE);
 The program on the computer:
 
 ```rust
-let receipt = remote.send(PUMP.valve, &Valve::Close, limit, now)?;
-let answer = remote.answer_to(receipt);               // Option<Answer<Result<(), Jammed>>>
-let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
+let mut pump = Client::tcp(address, &PUMP)?;          // compares the definitions
+let receipt = pump.send(PUMP.valve, &Valve::Close, limit)?;
+pump.poll(|event| {
+    let reading = PUMP.temperature.read(event);       // Option<Reading<f32>>
+})?;
+let answer = pump.answer_to(receipt);                 // Option<Answer<Result<(), Jammed>>>
 ```
 
 ## What is checked, and when
@@ -54,10 +60,11 @@ let reading = PUMP.temperature.read(&event);          // Option<Reading<f32>>
 | two messages in the same direction with the same name | when compiling |
 | firmware and program built from different versions | when connecting |
 
-For the last one there is `remote.check(&PUMP)`. It compares names, kinds and types with
+A `Client` does the last one when it connects, with `Remote::check`. That compares names, kinds and types with
 what the device has announced, and lists the differences, such as "gain: f64 on the device, f32
 in this program" or "valve: the device does not have it". It needs one full round of
-announcements, which takes up to a second. Messages that only the device knows are fine.
+announcements, which takes up to a second. Messages that only the device knows are fine. It
+cannot tell a `State` from a `Stream`, because the device describes both in the same way.
 
 ## What stays the same
 
@@ -111,6 +118,8 @@ Start each one in its own terminal, all in the `demo` folder. Rerun works as bef
 
 ## Good to know
 
+- `read` also works for a `State` and a `Setting`. It yields a value when that has changed, and
+  once after connecting.
 - `Stream::read` gives you values that own their data. A `Strip` of a camera image borrows it, so
   use the viewer for images, or read the event yourself.
 - A `Remote` keeps up to 1000 answers that nobody has asked for.

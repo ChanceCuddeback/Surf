@@ -3,7 +3,7 @@
 use embassy_time::{Duration, Instant};
 use surf::{
     Either, Ride,
-    clock::{ClockSpec, ClockSync, Fix, Outcome, Stamped, Synced},
+    clock::{ClockSpec, ClockSync, Fix, FixOutcome, Stamped, Synced},
 };
 
 const fn us(n: u64) -> Duration {
@@ -46,7 +46,12 @@ impl World {
         Self {
             local: rng.range(1e6, 1e9),
             counter: rng.range(0.0, 1e9),
-            skew: rng.range(-tolerance, tolerance),
+            // One in three is as far off as it may be.
+            skew: match rng.range(0.0, 6.0) as u32 {
+                0 => -tolerance,
+                1 => tolerance,
+                _ => rng.range(-tolerance, tolerance),
+            },
             wander: f64::from(wander_ppb) * 1e-15,
             hz: f64::from(hz),
             bits,
@@ -59,8 +64,9 @@ impl World {
     fn pass(&mut self, micros: f64) {
         let change = self.rng.range(-1.0, 1.0).signum() * self.wander * micros;
         let next = (self.skew + change).clamp(-self.tolerance, self.tolerance);
-        self.local += micros * (1.0 + (self.skew + next) / 2.0);
-        self.counter += micros * self.hz / 1e6;
+        self.local += micros;
+        // As in a datasheet: the frequency is off by this much, not the length of a tick.
+        self.counter += micros * self.hz / 1e6 * (1.0 + f64::midpoint(self.skew, next));
         self.skew = next;
     }
 
@@ -69,7 +75,7 @@ impl World {
         self.pass(micros);
     }
 
-    fn ticks(&self) -> u64 {
+    const fn ticks(&self) -> u64 {
         let ticks = self.counter as u64;
         if self.bits < 64 {
             ticks % (1 << self.bits)
@@ -79,7 +85,7 @@ impl World {
     }
 }
 
-fn stamp(local: f64) -> Instant {
+const fn stamp(local: f64) -> Instant {
     Instant::from_micros(local as u64)
 }
 
@@ -149,14 +155,14 @@ fn the_bound_always_holds() {
             match message {
                 Message::Fix(fix) => {
                     let expected = if i == 0 {
-                        Outcome::Started
+                        FixOutcome::Started
                     } else {
-                        Outcome::Agreed
+                        FixOutcome::Agreed
                     };
                     assert_eq!(sync.observe(fix), expected, "seed {seed}, message {i}");
                 }
                 Message::Reading(ticks, truth) => {
-                    let near = stamp(arrival - (shortest + longest) / 2.0);
+                    let near = stamp(arrival - f64::midpoint(shortest, longest));
                     let time = sync.local(*ticks, near).unwrap();
                     let error = (time.at.as_micros() as f64 - truth).abs();
                     assert!(
@@ -178,8 +184,34 @@ fn pulses(world: &mut World, sync: &mut ClockSync, seconds: u32) {
         world.pass(1e6);
         let late = world.rng.range(0.0, 2.0);
         let fix = Fix::one_way(world.ticks(), stamp(world.local + late), us(0)..=us(2));
-        assert_ne!(sync.observe(&fix), Outcome::Restarted);
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
     }
+}
+
+#[test]
+fn a_slow_clock_that_warms_up_stays_within_the_bound() {
+    // 5 % slow at first, and its frequency rises as fast as promised all the time. The length of its
+    // ticks then changes 11 % faster than the frequency.
+    let mut world = World::new(5, 1_000_000, 32, 50_000, 0);
+    world.skew = -0.05;
+    let rate = 100_000;
+    let warm_up = |world: &mut World, micros: u32| {
+        for _ in 0..micros / 1_000 {
+            world.pass(1_000.0);
+            world.skew += f64::from(rate) * 1e-12;
+        }
+    };
+    let mut sync = ClockSync::new(ClockSpec::new(1_000_000, 32, 50_000).with_wander(rate));
+    for _ in 0..20 {
+        warm_up(&mut world, 1_000_000);
+        let fix = Fix::one_way(world.ticks(), stamp(world.local), us(0)..=us(1));
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
+    }
+    warm_up(&mut world, 30_000_000);
+    let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
+    let error = (time.at.as_micros() as f64 - world.local).abs();
+    let promised = time.error.as_micros() as f64;
+    assert!(error <= promised, "off by {error}, promised {promised}");
 }
 
 #[test]
@@ -190,7 +222,9 @@ fn learning_the_rate_keeps_time_between_fixes() {
         let mut sync = ClockSync::new(spec);
         pulses(&mut world, &mut sync, 120);
         let skew = sync.skew_ppm().unwrap();
-        assert!(skew.contains(&(world.skew * 1e6)), "{skew:?}");
+        // A clock that is too fast has ticks that are too short.
+        let longer = 1.0 / (1.0 + world.skew) - 1.0;
+        assert!(skew.contains(&(longer * 1e6)), "{skew:?}");
         world.pass(10e6);
         let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
         assert!((time.at.as_micros() as f64 - world.local).abs() <= time.error.as_micros() as f64);
@@ -211,7 +245,7 @@ fn perfect_clocks_are_limited_only_by_their_resolution() {
     for _ in 0..1_000 {
         world.pass_up_to(1_000.0);
         let fix = Fix::one_way(world.ticks(), stamp(world.local), us(0)..=us(0));
-        assert_ne!(sync.observe(&fix), Outcome::Restarted);
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
         let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
         assert!((time.at.as_micros() as f64 - world.local).abs() <= time.error.as_micros() as f64);
     }
@@ -310,7 +344,7 @@ fn a_clock_outside_its_spec_is_caught() {
             ))
         })
         .collect();
-    assert_eq!(outcomes[1..], [Outcome::Restarted; 4]);
+    assert_eq!(outcomes[1..], [FixOutcome::Restarted; 4]);
 }
 
 #[test]
@@ -320,7 +354,7 @@ fn an_exchange_is_good_to_half_the_round_trip() {
     // Sent at 10 000, handled remotely from 500 to 800, answered at 10 500.
     let at = Instant::from_micros;
     let fix = Fix::exchange(at(10_000), 500, 800, at(10_500));
-    assert_eq!(sync.observe(&fix), Outcome::Started);
+    assert_eq!(sync.observe(&fix), FixOutcome::Started);
     // 300 of the 500 us were spent remotely. The other 200 are split evenly.
     let time = sync.local(800, at(10_500)).unwrap();
     assert!(time.at.as_micros().abs_diff(10_400) <= 1);
@@ -375,7 +409,7 @@ fn a_foreign_clock_lines_up_with_a_local_sensor() {
         replay::{Collect, Replay, run_until_stalled},
         wave::{Overflow, Queue},
     };
-    type Wave<T> = Queue<embassy_sync::blocking_mutex::raw::NoopRawMutex, T, 4_096>;
+    type Wave<T> = Queue<T, 4_096>;
 
     // Both watch the same ramp of 1 unit per second.
     let mut world = World::new(12, 1_000_000, 32, 300, 0);
@@ -399,14 +433,14 @@ fn a_foreign_clock_lines_up_with_a_local_sensor() {
             ));
         }
     }
-    let translated = Wave::<Sample<f64>>::new();
+    let translated = Wave::<Sample<f64>>::new(Overflow::Block);
     let mut rows = vec![];
     {
         let spec = ClockSpec::new(1_000_000, 32, 300).with_wander(0);
         let sync = Rider::new(
             Merge::new(Replay::new(pulses), Replay::new(remote)),
             Synced::new(spec, ms(0)..=ms(5), us(50)),
-            translated.tx(Overflow::Block),
+            translated.tx(),
         );
         let align = Align::every(
             ms(10),

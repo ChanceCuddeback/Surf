@@ -18,12 +18,14 @@ pub enum Crossing {
 ///
 /// It reports only changes, so noise between `low` and `high` cannot make an
 /// actuator chatter. The first event tells you the starting state, once the
-/// signal is clearly on one side. NaN never causes an event.
+/// signal is clearly on one side. NaN never causes an event. To hear something for every reading,
+/// make it [`repeating`](Self::repeating).
 #[derive(Clone, Copy, Debug)]
 pub struct Threshold<T> {
     low: T,
     high: T,
     state: Option<Crossing>,
+    repeats: bool,
 }
 
 impl<T> Threshold<T> {
@@ -33,7 +35,22 @@ impl<T> Threshold<T> {
             low,
             high,
             state: None,
+            repeats: false,
         }
+    }
+
+    /// Says for every reading on which side the signal is, and not only when that changes.
+    ///
+    /// Between `low` and `high` it repeats the last answer. A reading that makes no sense, such as
+    /// NaN, still gives nothing. So if there is no answer, there is no reading, which is what
+    /// [`trip_if_idle`](crate::halt::Guarded::trip_if_idle) needs to know.
+    #[must_use]
+    pub const fn repeating(mut self) -> Self
+    where
+        T: Copy,
+    {
+        self.repeats = true;
+        self
     }
 
     /// Reacts only when an [`Uncertain`] value is past the limit almost certainly.
@@ -65,12 +82,15 @@ impl<T: PartialOrd> Threshold<T> {
             Crossing::Rising
         } else if *most <= self.low {
             Crossing::Falling
+        } else if self.repeats && least <= most {
+            // NaN is neither above nor below anything.
+            return self.state.map(|state| input.map(|_| state));
         } else {
             return None;
         };
         let changed = self.state != Some(now);
         self.state = Some(now);
-        changed.then_some(input.map(|_| now))
+        (changed || self.repeats).then_some(input.map(|_| now))
     }
 }
 
@@ -85,7 +105,7 @@ impl<T: PartialOrd + Copy> Ride<Sample<T>> for Threshold<T> {
 /// A [`Threshold`] that waits until it is sure. See [`Threshold::when_sure`].
 ///
 /// While it is not sure it says nothing and the last event stands. If doing nothing is
-/// not safe, watch for silence with a [`Watchdog`](crate::time::Watchdog).
+/// not safe, watch for silence with a [`Timeout`](crate::time::Timeout).
 #[derive(Clone, Copy, Debug)]
 pub struct SureThreshold<T> {
     threshold: Threshold<T>,
@@ -98,6 +118,10 @@ impl<T: FloatCore> Ride<Sample<Uncertain<T>>> for SureThreshold<T> {
     fn ride(&mut self, input: Sample<Uncertain<T>>) -> Option<Sample<Crossing>> {
         let Uncertain { value, sigma } = input.value;
         let margin = sigma * self.sigmas;
+        if !margin.is_finite() {
+            // It could be anything, so this is no reading.
+            return None;
+        }
         self.threshold
             .cross(input, &(value - margin), &(value + margin))
     }

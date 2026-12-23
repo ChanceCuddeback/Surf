@@ -52,7 +52,7 @@ describe its types. See the documentation of `crabsurf_view`.
 
 A channel can use any algorithm: `LINK.tx("status").with(Heatshrink)`. To add one, implement
 `surf::codec::Codec` for it: an id, a function to compress and one to restore. Give the
-same type to `Receiver::with` on the computer. Rules:
+same type to `Client::with_codec` on the computer. Rules:
 
 - Every block stands alone, since blocks can get lost.
 - A block that does not get smaller is sent as it is.
@@ -80,9 +80,11 @@ A single small sample has nothing to compare with, so collect some first:
   The last digits of a float are noise, and noise cannot be compressed.
 
 ```rust
-let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
-let packer = Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0);
-launch!(spawner, pack = Rider::new(ACCELERATION.rx().unwrap(), packer, tx));
+launch!(spawner, pack = Rider::new(
+    ACCELERATION.rx(),
+    Batcher::<_, 32>::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
+    LINK.tx("acceleration").with(Batch::<[i16; 3], 32>::CODEC),
+));
 ```
 
 The viewer unpacks all of this by itself and shows real units at the right times.
@@ -101,7 +103,7 @@ Also good for values that repeat. It hardly shrinks noisy readings.
 
 ```rust
 launch!(spawner, scan = Rider::new(
-    BEAMS.rx().unwrap(),
+    BEAMS.rx(),
     Scanner::<100>::new(0.001),                          // ranges in mm
     LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
 ));
@@ -129,7 +131,7 @@ compression, or 8 with brightness, so a packet of 384 points needs a `FRAME` of 
 `surf::camera` sends images in strips of a few lines, and the viewer puts them together.
 
 ```rust
-static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
+static LINK: Link<16_384, 3_072> = Link::new(1);
 
 let shot = Shot::new(320, 240, Pixels::Gray).with_line_time(Duration::from_micros(60));
 let tx = LINK.tx::<Strip>("camera").with(shot.codec());
@@ -177,21 +179,49 @@ first line and does not straighten it.
 USB at full speed, which most microcontrollers have, carries less than 1.5 MB/s. A serial
 port at 921 600 baud carries 0.09 MB/s.
 
+## Values that hold
+
+A sample is sent once. Whoever connects later has missed it, and so has everybody if it gets lost.
+For values that hold until they change, there is `State`:
+
+```rust
+static RUNS: State<bool> = State::new(false);
+
+LINK.show("motor", &RUNS); // once, at the start
+RUNS.set(true);            // from anywhere, or as the output of a rider
+```
+
+- Every change is sent at once. The newest value is repeated about once per second, with the time
+  since when it holds. So a lost change is repaired within a second.
+- A program gets each change as one event, `Event::Sample`, no matter how often it is repeated.
+  The repeats are `Event::Unchanged`.
+- Settings report their value in the same way, as `Event::Setting`, whoever has changed them.
+- The viewer draws them as steps. Settings are below `settings/`.
+- Older viewers skip the repeats and show the rest as before.
+- Every state costs its size plus about 12 bytes per second. Keep them small.
+- Timestamps must not go backwards, or a repeat may be taken for an old value.
+
+This was tested with 300 simulated devices whose connection lost 30% of all frames. After a second
+without losses, every listener knew the right values, and none had heard something twice.
+
+For a fault, let a rider pass on why a `Halt` was tripped:
+`Rider::new(&HALT, map(Some), &FAULT)` with a `State<Option<Fault>>`.
+
 ## Messages to the device
 
 A computer can change settings and give commands. On the device they arrive as a source, so a
 rider reacts to a message the way it reacts to a sensor.
 
 ```rust
-static GAIN: Setting<CriticalSectionRawMutex, f32> =
-    Setting::checked(|gain| (0.0..=2.0).contains(gain));
-static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+static GAIN: Setting<f32> =
+    Setting::new(0.5).checked(|gain| (0.0..=2.0).contains(gain));
+static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins)
     .guarded_by(&HALT));
 
-select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+LINK.connect(&mut usb_tx, &mut usb_rx).await; // both directions, until the cable is unplugged
 ```
 
 **If a function is enough,** no rider is needed. What it returns is the answer:
@@ -207,8 +237,22 @@ runs. An empty line shows what the device takes. For scripts there is `--send`:
 cargo run -- serial:/dev/ttyACM0 --send "gain 0.5" "valve Close"
 ```
 
-In your own program, use `surf::link::Remote`. Define the messages once for both sides, and the
+In your own program, use `surf::link::Client`. Define the messages once for both sides, and the
 compiler checks names and types. See [SHARED_MESSAGES.md](SHARED_MESSAGES.md).
+
+```rust
+let mut pump = Client::connect(port, &PUMP)?;               // or `Client::tcp(address, &PUMP)`
+let answer = pump.ask(PUMP.valve, &Valve::Close, limit, |_| {})?;
+```
+
+- `connect` compares the definitions with those of the device. What arrives meanwhile comes with
+  the first `poll`.
+- `poll` hands over what has arrived and sends what is due. Call it all the time.
+- `send` does not wait, and `answer_to` gives you the answer later. `ask` waits for it.
+- The port has to give up reading after about 20 ms. `Client::tcp` sets that. For a serial port, do
+  it yourself: `serialport::new(path, 115_200).timeout(Duration::from_millis(20)).open()?`.
+- If the cable was unplugged, put a new port in place: `*pump.port_mut() = port`.
+- For async programs, `Receiver` and `Remote` do the same without any input or output.
 
 ### Settings and commands
 
@@ -257,17 +301,21 @@ same clock tick as in the run before.
 - **Check settings** with `Setting::checked`. Coming from the computer does not make a
   value right.
 - **Notice silence.** For anything that moves or heats, send a setting regularly and use
-  `within` on the guarded rider. If the computer or the cable fails, the output becomes safe.
+  `trip_if_idle` on the guarded rider. If the computer or the cable fails, the output becomes safe.
 - **There are no passwords and no encryption.** Anyone who can connect can send. On a network,
   protect the connection itself, for example with TLS.
 
 ### Good to know
 
-- Settings are gone after a restart, so have a default on the device.
+- After a restart, a setting has its default again. `get` gives you that. A rider that listens to
+  a setting only gets what a computer sends.
+- If nothing is a good default, use an `Option`: `Setting::new(None)`.
 - `CAP` is the number of commands that can wait. A finished one also keeps its place until its
   time limit or until the next one from the same computer. If several computers send
   commands, use short time limits.
-- The buffer for `listen` has to be as large as the largest message, plus 48 bytes.
+- `LINK.connect` needs the size of a frame as memory for messages. To save some, use `LINK.run` and
+  `LINK.listen` side by side. The buffer for `listen` has to be as large as the largest message, plus
+  48 bytes.
 - The black box does not record messages by itself. Record what your rider makes of them.
 
 ## Still open

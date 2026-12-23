@@ -24,6 +24,8 @@ pub(crate) struct Ring<const BYTES: usize> {
     pub(crate) lost: u32,
     pub(crate) from_start: bool,
     pub(crate) frozen: bool,
+    /// Counts how often it was emptied, so that whoever writes into it can notice.
+    pub(crate) run: u32,
 }
 
 impl<const BYTES: usize> Ring<BYTES> {
@@ -35,6 +37,7 @@ impl<const BYTES: usize> Ring<BYTES> {
             lost: 0,
             from_start: true,
             frozen: false,
+            run: 0,
         }
     }
 

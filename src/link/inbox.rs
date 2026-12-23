@@ -3,14 +3,18 @@
 use core::{cell::RefCell, future::poll_fn, task::Poll, task::Waker};
 
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::WakerRegistration,
 };
 use embassy_time::{Duration, Instant};
 use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::Control;
+use super::{Control, state::with_head};
+use crate::opaque::opaque;
 use crate::{
     Sample, Source,
     def::{self, Definition},
@@ -24,7 +28,7 @@ const CLIENTS: usize = 4;
 /// How an input treats messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Kind {
+pub enum InputKind {
     /// Only the newest one counts. See [`Setting`].
     Setting,
     /// Each one counts once, in order. See [`Commands`].
@@ -71,7 +75,7 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    fn deadline(&self) -> Instant {
+    const fn deadline(&self) -> Instant {
         Instant::from_ticks(self.deadline)
     }
 
@@ -116,15 +120,13 @@ impl Memory {
     /// if that is not certain. The computer then has to join again to be told apart from others.
     fn knows(&self, envelope: &Envelope) -> Option<bool> {
         let mut clients = self.clients.iter().flatten();
-        match clients.find(|c| c.client == envelope.client) {
-            Some(last) => Some(envelope.number <= last.number),
-            // Not if the computer joined after everything that was forgotten.
-            None => {
-                let since = Instant::from_ticks(envelope.since);
-                let doubt = self.forgotten.is_some_and(|at| at >= since);
-                (!doubt).then_some(false)
-            }
+        if let Some(last) = clients.find(|c| c.client == envelope.client) {
+            return Some(envelope.number <= last.number);
         }
+        // Not if the computer joined after everything that was forgotten.
+        let since = Instant::from_ticks(envelope.since);
+        let doubt = self.forgotten.is_some_and(|at| at >= since);
+        (!doubt).then_some(false)
     }
 
     fn accept(&mut self, envelope: &Envelope, at: Instant) {
@@ -166,6 +168,19 @@ pub trait Inbox: Sync {
     /// Whether an answer is due. Wakes `waker` when there is a new one.
     #[doc(hidden)]
     fn due(&self, waker: Option<&Waker>) -> bool;
+
+    /// Writes the value that counts right now, if there is one, and returns its size.
+    #[doc(hidden)]
+    fn report(&self, input: u8, to: &mut [u8]) -> Option<usize> {
+        let _ = (input, to);
+        None
+    }
+
+    /// Panics if it was set up wrongly. `room` is as large as a message to the computer.
+    #[doc(hidden)]
+    fn verify(&self, room: &mut [u8]) {
+        let _ = room;
+    }
 }
 
 /// Which definition belongs to an inbox.
@@ -175,11 +190,15 @@ pub trait Defined: Inbox {
     type Definition: From<&'static str> + Definition;
 }
 
-impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Defined for Setting<M, T> {
+impl<T, M> Defined for Setting<T, M>
+where
+    M: RawMutex + Sync,
+    T: Clone + Serialize + DeserializeOwned + Schema + Send,
+{
     type Definition = def::Setting<T>;
 }
 
-impl<M, T, R, const CAP: usize> Defined for Commands<M, T, R, CAP>
+impl<T, R, const CAP: usize, M> Defined for Commands<T, R, CAP, M>
 where
     M: RawMutex + Sync,
     T: DeserializeOwned + Schema + Send,
@@ -189,9 +208,9 @@ where
 }
 
 #[doc(hidden)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Description {
-    pub kind: Kind,
+    pub kind: InputKind,
     pub schema: &'static NamedType,
     pub answer: &'static NamedType,
 }
@@ -204,63 +223,82 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 
 /// A value that a computer can change, such as a gain or a target temperature.
 ///
-/// Only the newest value counts. It is a [`Source`] for one rider, which gets every
-/// message that arrives, even if the value is the same. So a computer can send the same
-/// value regularly to show that it is still there. With
-/// [`within`](crate::halt::Guarded::within), the rider then stops when the computer falls
-/// silent.
+/// It starts with a default, and after a restart of the device it has that again. Only the
+/// newest value counts. The [`Link`](super::Link) reports it to every computer when it
+/// changes, and about once per second for those who connect late.
 ///
-/// ```ignore
-/// static GAIN: Setting<CriticalSectionRawMutex, f32> =
-///     Setting::checked(|gain| (0.0..=2.0).contains(gain));
+/// Read it with [`get`](Self::get) wherever you need it, or let it be the [`Source`] of one rider.
+/// That gets every value that a computer sends, but not the default. So a guarded output stays
+/// off until someone has asked for something.
+///
+/// ```no_run
+/// # use surf::{Pass, Rider, Sample, launch, link::{Link, Setting}, wave::Latest};
+/// # static LINK: Link<8_192> = Link::new(7);
+/// # static CONTROLLER_GAIN: Latest<Sample<f32>, 1> = Latest::new();
+/// # fn start(spawner: embassy_executor::Spawner) {
+/// static GAIN: Setting<f32> =
+///     Setting::new(0.5).checked(|gain| (0.0..=2.0).contains(gain));
 ///
 /// launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER_GAIN.tx()));
+/// # }
 /// ```
 ///
-/// After a restart of the device it is empty again, so have a default.
-pub struct Setting<M: RawMutex, T> {
+/// A rider also gets values that are the same as before. So a computer can send one regularly to
+/// show that it is still there. With
+/// [`trip_if_idle`](crate::halt::Guarded::trip_if_idle), the rider then stops when the computer
+/// falls silent.
+pub struct Setting<T, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<SettingState<T>>>,
     check: fn(&T) -> bool,
 }
 
+opaque!([T, M: RawMutex] Setting<T, M> as "Setting");
+
 struct SettingState<T> {
-    current: Option<Sample<T>>,
-    /// Nobody has taken the current value yet.
+    current: Sample<T>,
+    /// The rider has not taken the current value yet.
     fresh: bool,
+    /// The computers have not been told yet.
+    news: bool,
     memory: Memory,
     rider: WakerRegistration,
 }
 
-impl<M: RawMutex, T> Setting<M, T> {
-    /// Accepts every value of the right type.
-    pub const fn new() -> Self {
+impl<T, M: RawMutex> Setting<T, M> {
+    /// Has the value `default` until a computer sends another one.
+    ///
+    /// If nothing is a good default, use an `Option` and start with `None`.
+    pub const fn new(default: T) -> Self {
         const fn any<T>(_: &T) -> bool {
             true
         }
-        Self::checked(any)
+        Self {
+            state: Mutex::new(RefCell::new(SettingState {
+                current: Sample::new(Instant::MIN, default),
+                fresh: false,
+                news: false,
+                memory: Memory::new(),
+                rider: WakerRegistration::new(),
+            })),
+            check: any,
+        }
     }
 
     /// Accepts only values that pass `check`. The sender is told if one does not.
     ///
     /// Floats can be NaN, which is not in any range, so a check for a range catches it.
-    pub const fn checked(check: fn(&T) -> bool) -> Self {
-        Self {
-            state: Mutex::new(RefCell::new(SettingState {
-                current: None,
-                fresh: false,
-                memory: Memory::new(),
-                rider: WakerRegistration::new(),
-            })),
-            check,
-        }
+    #[must_use]
+    pub const fn checked(mut self, check: fn(&T) -> bool) -> Self {
+        self.check = check;
+        self
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut SettingState<T>) -> R) -> R {
         self.state.lock(|state| f(&mut state.borrow_mut()))
     }
 
-    /// The newest value and when it arrived, or `None` if there was none yet.
-    pub fn get(&self) -> Option<Sample<T>>
+    /// The value that counts, and when it arrived. The default has the time 0.
+    pub fn get(&self) -> Sample<T>
     where
         T: Clone,
     {
@@ -268,25 +306,17 @@ impl<M: RawMutex, T> Setting<M, T> {
     }
 }
 
-impl<M: RawMutex, T> Default for Setting<M, T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<M: RawMutex, T: Clone> Source for &Setting<M, T> {
+impl<T: Clone, M: RawMutex> Source for &Setting<T, M> {
     type Item = Sample<T>;
 
     async fn next(&mut self) -> Sample<T> {
         poll_fn(|cx| {
             self.with(|state| {
                 state.rider.register(cx.waker());
-                match &state.current {
-                    Some(sample) if state.fresh => {
-                        state.fresh = false;
-                        Poll::Ready(sample.clone())
-                    }
-                    _ => Poll::Pending,
+                if core::mem::take(&mut state.fresh) {
+                    Poll::Ready(state.current.clone())
+                } else {
+                    Poll::Pending
                 }
             })
         })
@@ -294,10 +324,14 @@ impl<M: RawMutex, T: Clone> Source for &Setting<M, T> {
     }
 }
 
-impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<M, T> {
+impl<T, M> Inbox for Setting<T, M>
+where
+    M: RawMutex + Sync,
+    T: Clone + Serialize + DeserializeOwned + Schema + Send,
+{
     fn describe(&self) -> Description {
         Description {
-            kind: Kind::Setting,
+            kind: InputKind::Setting,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }
@@ -323,19 +357,38 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
                 return Some(Outcome::NotAllowed);
             }
             state.memory.accept(envelope, now);
-            state.current = Some(Sample::new(now, value));
-            state.fresh = true;
+            state.current = Sample::new(now, value);
+            (state.fresh, state.news) = (true, true);
             state.rider.wake();
+            // The link wakes up for the outcome, and sends the news as well.
             Some(Outcome::Done)
         })
     }
 
-    fn answer(&self, _: u8, _: &mut [u8]) -> Option<usize> {
-        None
+    fn answer(&self, input: u8, to: &mut [u8]) -> Option<usize> {
+        // Even if it does not fit, or the link would try again forever.
+        self.with(|state| state.news = false);
+        self.report(input, to)
     }
 
     fn due(&self, _: Option<&Waker>) -> bool {
-        false
+        self.with(|state| state.news)
+    }
+
+    fn report(&self, input: u8, to: &mut [u8]) -> Option<usize> {
+        with_head(&Control::Setting { input }, &self.get(), to)
+    }
+
+    fn verify(&self, room: &mut [u8]) {
+        let default = self.get().value;
+        assert!(
+            (self.check)(&default),
+            "the default of a setting does not pass its own check"
+        );
+        assert!(
+            self.report(0, room).is_some(),
+            "the default of a setting does not fit into a frame"
+        );
     }
 }
 
@@ -346,10 +399,21 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 ///
 /// It is a [`Source`] of [`Order`]s for one rider:
 ///
-/// ```ignore
-/// static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+/// ```no_run
+/// # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema};
+/// # static LINK: Link<8_192> = Link::new(7);
+/// # #[derive(serde::Deserialize, Schema)]
+/// # enum Valve { Open, Closed }
+/// # #[derive(serde::Serialize, Schema)]
+/// # struct Jammed;
+/// # type Turn = Sample<Order<Valve, Result<(), Jammed>>>;
+/// # struct Pins;
+/// # impl Sink<Turn> for Pins { async fn put(&mut self, _: Turn) {} }
+/// # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
+/// static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 ///
 /// launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
+/// # }
 /// ```
 ///
 /// If a function is all you need, there is [`serve`](Self::serve).
@@ -362,9 +426,11 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 ///
 /// "At most", because a command can get lost, or the device can lose power halfway. The computer
 /// is then told that the result is unknown.
-pub struct Commands<M: RawMutex, T, R = (), const CAP: usize = 4> {
+pub struct Commands<T, R = (), const CAP: usize = 4, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<CommandsState<T, R, CAP>>>,
 }
+
+opaque!([T, R, const CAP: usize, M: RawMutex] Commands<T, R, CAP, M> as "Commands");
 
 struct CommandsState<T, R, const CAP: usize> {
     slots: [Option<Slot<T, R>>; CAP],
@@ -419,8 +485,9 @@ impl<T, R, const CAP: usize> CommandsState<T, R, CAP> {
     }
 }
 
-impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
+impl<T, R, const CAP: usize, M: RawMutex> Commands<T, R, CAP, M> {
     /// No commands yet.
+    #[must_use]
     pub const fn new() -> Self {
         const { assert!(CAP > 0, "there has to be room for a command") };
         Self {
@@ -440,11 +507,19 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
 
     /// Calls `f` for every command and sends back what it returns. Never ends.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use surf::link::Commands;
+    /// # struct Valve;
+    /// # impl Valve { fn level(&self) -> bool { true } }
+    /// # struct Pin;
+    /// # impl Pin { fn set_level(&mut self, _: bool) {} }
+    /// # static VALVE: Commands<Valve, Result<(), ()>> = Commands::new();
+    /// # async fn turn(mut pin: Pin) -> ! {
     /// VALVE.serve(async |valve| {
     ///     pin.set_level(valve.level());
     ///     Ok(())
     /// }).await
+    /// # }
     /// ```
     ///
     /// For anything that has to be off after a fault, use a [guarded](crate::Rider::guarded_by)
@@ -463,7 +538,7 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
     }
 }
 
-impl<M: RawMutex, T, R, const CAP: usize> Default for Commands<M, T, R, CAP> {
+impl<T, R, const CAP: usize, M: RawMutex> Default for Commands<T, R, CAP, M> {
     fn default() -> Self {
         Self::new()
     }
@@ -474,7 +549,7 @@ trait Desk<R>: Sync {
     fn finish(&self, client: u32, number: u32, answer: Option<R>);
 }
 
-impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Desk<R> for Commands<M, T, R, CAP> {
+impl<T: Send, R: Send, const CAP: usize, M: RawMutex + Sync> Desk<R> for Commands<T, R, CAP, M> {
     fn finish(&self, client: u32, number: u32, answer: Option<R>) {
         self.with(|state| {
             if let Some(slot) = state.find(client, number) {
@@ -494,6 +569,8 @@ pub struct Ticket<R: 'static> {
     client: u32,
     number: u32,
 }
+
+opaque!([R] Ticket<R> as "Ticket", client, number);
 
 impl<R> Ticket<R> {
     /// Tells the computer that the command was carried out, and with which result.
@@ -555,8 +632,8 @@ impl<T: core::fmt::Debug, R> core::fmt::Debug for Order<T, R> {
 }
 
 /// The timestamp is the time of arrival.
-impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Source
-    for &'static Commands<M, T, R, CAP>
+impl<T: Send, R: Send, const CAP: usize, M: RawMutex + Sync> Source
+    for &'static Commands<T, R, CAP, M>
 {
     type Item = Sample<Order<T, R>>;
 
@@ -596,7 +673,7 @@ impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Source
     }
 }
 
-impl<M, T, R, const CAP: usize> Inbox for Commands<M, T, R, CAP>
+impl<T, R, const CAP: usize, M> Inbox for Commands<T, R, CAP, M>
 where
     M: RawMutex + Sync,
     T: DeserializeOwned + Schema + Send,
@@ -604,7 +681,7 @@ where
 {
     fn describe(&self) -> Description {
         Description {
-            kind: Kind::Command,
+            kind: InputKind::Command,
             schema: T::SCHEMA,
             answer: R::SCHEMA,
         }
@@ -704,8 +781,6 @@ where
 mod tests {
     use std::boxed::Box;
 
-    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
-
     use super::*;
     use crate::replay::run_until_stalled;
 
@@ -719,11 +794,11 @@ mod tests {
         }
     }
 
-    fn inbox<const CAP: usize>() -> &'static Commands<M, u8, u8, CAP> {
+    fn inbox<const CAP: usize>() -> &'static Commands<u8, u8, CAP> {
         Box::leak(Box::new(Commands::new()))
     }
 
-    fn next<const CAP: usize>(inbox: &'static Commands<M, u8, u8, CAP>) -> Option<Order<u8, u8>> {
+    fn next<const CAP: usize>(inbox: &'static Commands<u8, u8, CAP>) -> Option<Order<u8, u8>> {
         let mut source = inbox;
         match run_until_stalled(core::pin::pin!(source.next())) {
             Poll::Ready(order) => Some(order.value),
@@ -747,8 +822,8 @@ mod tests {
     fn commands_of_several_computers_keep_their_order() {
         let now = Instant::now();
         let commands = inbox::<3>();
-        for client in [7, 5, 6] {
-            let taken = commands.take(&envelope(client, 1, 5), &[client as u8], now);
+        for client in [7_u8, 5, 6] {
+            let taken = commands.take(&envelope(client.into(), 1, 5), &[client], now);
             assert_eq!(taken, Some(Outcome::Working));
         }
         let order = [(); 3].map(|()| next(commands).unwrap().value);
@@ -805,14 +880,18 @@ mod tests {
     #[test]
     fn a_setting_knows_its_writers() {
         let now = Instant::now();
-        let setting = Setting::<M, u8>::new();
+        let setting = Setting::<u8>::new(0);
         let done = Some(Outcome::Done);
-        let since = envelope(1, 1, 5);
+        // Not a second look at the clock, because other tests move it.
+        let since = Envelope {
+            since: now.as_ticks(),
+            ..envelope(1, 1, 5)
+        };
         assert_eq!(setting.take(&since, &[1], now), done);
         assert_eq!(setting.take(&envelope(2, 1, 5), &[2], now), done);
         // A copy of the older one does not bring it back.
         assert_eq!(setting.take(&since, &[1], now), done);
-        assert_eq!(setting.get().unwrap().value, 2);
+        assert_eq!(setting.get().value, 2);
         // After too many others, nobody can tell whether it is a copy.
         for client in 3..=6 {
             // They have joined after everything that is forgotten.
@@ -823,6 +902,6 @@ mod tests {
             assert_eq!(setting.take(&new, &[3], now), done);
         }
         assert_eq!(setting.take(&since, &[1], now), Some(Outcome::Forgotten));
-        assert_eq!(setting.get().unwrap().value, 3);
+        assert_eq!(setting.get().value, 3);
     }
 }

@@ -14,7 +14,7 @@ const PATIENCE: f64 = 0.25;
 const HISTORY: usize = 20_000;
 
 /// Points that are ready to be drawn.
-pub struct Picture {
+pub(crate) struct Picture {
     /// The channel and the number of the sector.
     pub path: String,
     /// When the last point was measured.
@@ -25,6 +25,7 @@ pub struct Picture {
 }
 
 /// Points with their times, as the scanner saw them.
+#[derive(Debug)]
 struct Seen {
     path: String,
     end: f64,
@@ -33,6 +34,7 @@ struct Seen {
 }
 
 /// The sectors of a turn.
+#[derive(Debug)]
 struct Turn {
     number: f64,
     /// How many there are, and how many the turn before had.
@@ -40,15 +42,15 @@ struct Turn {
     before: usize,
 }
 
-#[derive(Default)]
-pub struct Space {
+#[derive(Debug, Default)]
+pub(crate) struct Space {
     poses: HashMap<String, VecDeque<(f64, Isometry3<f64>)>>,
     turns: HashMap<String, Turn>,
     waiting: VecDeque<Seen>,
 }
 
 /// Reads a `Pose`. `None` if it is something else.
-pub fn pose(value: &Value) -> Option<Isometry3<f64>> {
+pub(crate) fn pose(value: &Value) -> Option<Isometry3<f64>> {
     let Value::Struct { name, fields } = value else {
         return None;
     };
@@ -88,7 +90,7 @@ fn parents(path: &str) -> impl Iterator<Item = &str> {
 
 impl Space {
     /// Notes a pose, and returns where that is in space.
-    pub fn moved(&mut self, path: &str, time: f64, pose: Isometry3<f64>) -> Isometry3<f64> {
+    pub(crate) fn moved(&mut self, path: &str, time: f64, pose: Isometry3<f64>) -> Isometry3<f64> {
         let poses = self.poses.entry(path.into()).or_default();
         let i = poses.partition_point(|(t, _)| *t <= time);
         poses.insert(i, (time, pose));
@@ -108,7 +110,13 @@ impl Space {
 
     /// Takes a `Scan` or `Cloud`. `None` if it is something else. Returns the sectors that the
     /// last turn had in excess, which are out of date.
-    pub fn seen(&mut self, path: &str, time: f64, tick: f64, value: &Value) -> Option<Vec<String>> {
+    pub(crate) fn seen(
+        &mut self,
+        path: &str,
+        time: f64,
+        tick: f64,
+        value: &Value,
+    ) -> Option<Vec<String>> {
         let Value::Struct { name, fields } = value else {
             return None;
         };
@@ -153,7 +161,9 @@ impl Space {
             before: 0,
         });
         let mut old = Vec::new();
-        if entry.number != turn || turn == 0.0 {
+        #[expect(clippy::float_cmp, reason = "both are whole numbers")]
+        let another = entry.number != turn || turn == 0.0;
+        if another {
             // Whatever was not replaced in the last turn is from the one before.
             old.extend((entry.sectors..entry.before).map(|i| format!("{path}/{i}")));
             (entry.before, entry.sectors, entry.number) = (entry.sectors, 0, turn);
@@ -170,7 +180,7 @@ impl Space {
     }
 
     /// Everything whose place is known at `now`. With infinity, that is everything.
-    pub fn ready(&mut self, now: f64) -> Vec<Picture> {
+    pub(crate) fn ready(&mut self, now: f64) -> Vec<Picture> {
         let mut ready = Vec::new();
         let waiting = std::mem::take(&mut self.waiting);
         for seen in waiting {

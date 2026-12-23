@@ -8,7 +8,7 @@ use surf::{
     Ride, Sample,
     codec::{Codec, Rice},
     link::Value,
-    pack::{Batch, Batcher, Block, Quantize, Reading},
+    pack::{Batch, Batcher, Block, Packable, Quantize},
     postcard,
     postcard_schema::Schema,
     serde::{Serialize, de::DeserializeOwned},
@@ -174,7 +174,7 @@ fn list(numbers: &[f64]) -> Value {
 /// Through a batch and back, as bytes and as seen by a viewer.
 fn check_batch<T, const C: usize>(readings: [T; 3], numbers: [[f64; C]; 3])
 where
-    T: Reading + PartialEq + std::fmt::Debug,
+    T: Packable + PartialEq + std::fmt::Debug,
     Batch<T, 4>: Serialize + DeserializeOwned + Schema,
 {
     let mut batch = Batch::<T, 4>::new(0.5);
@@ -286,11 +286,12 @@ fn batchers_keep_every_sample_and_its_exact_time() {
 
 #[test]
 fn quantizing_errs_by_half_a_step_at_most() {
-    let mut rng = Rng::new(4);
-    let mut quantize = Quantize::<i16>::new(0.25);
     fn at<T>(value: T) -> Sample<T> {
         Sample::new(Instant::from_ticks(1), value)
     }
+
+    let mut rng = Rng::new(4);
+    let mut quantize = Quantize::<i16>::new(0.25);
     for _ in 0..10_000 {
         let value = (1_000.0 * rng.normal()) as f32;
         let number = quantize.ride(at(value)).unwrap().value;
@@ -305,12 +306,11 @@ fn quantizing_errs_by_half_a_step_at_most() {
 
 #[test]
 fn half_filled_batches_survive_in_a_recording() {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
     use surf::black_box::{BlackBox, Recording};
 
     let samples = motion(&mut Rng::new(5), 1_000);
     let make = || Batcher::<[i16; 3], 16>::new(ms(1_000));
-    let black_box = BlackBox::<NoopRawMutex, 4_096>::new(0);
+    let black_box = BlackBox::<4_096>::new(0);
     // Checkpoints fall into the middle of batches.
     let mut device = black_box.record(0, 21, make());
     let batches: Vec<_> = samples.iter().filter_map(|s| device.ride(*s)).collect();
@@ -327,7 +327,6 @@ fn half_filled_batches_survive_in_a_recording() {
 
 #[test]
 fn a_fast_sensor_fits_through_a_small_link() {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
     use std::pin::pin;
     use surf::{
         link::{Event, Link, Receiver},
@@ -350,7 +349,7 @@ fn a_fast_sensor_fits_through_a_small_link() {
     }
 
     let samples = motion(&mut Rng::new(6), 1_024);
-    let link = Link::<NoopRawMutex, 16_384>::new(0);
+    let link = Link::<16_384>::new(0);
     let tx = link
         .tx::<Batch<[i16; 3], 32>>("motion")
         .with(Batch::<[i16; 3], 32>::CODEC);
@@ -388,9 +387,9 @@ fn the_format_stays_the_same() {
         .collect();
     let mut to = [0; 100];
     let size = Rice::new(2, 1).encode(&numbers, &mut to).unwrap();
-    let hex: String = to[..size].iter().map(|b| format!("{b:02x}")).collect();
+    let hex: Vec<_> = to[..size].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
-        hex,
+        hex.concat(),
         "020100001700000102030405060708090a0b0c0d0e0f1011121314151600640af83f3fffffe4cb8004"
     );
     let mut restored = [0; 39];

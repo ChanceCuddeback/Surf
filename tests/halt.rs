@@ -15,14 +15,15 @@ use embassy_futures::{
     join::{join, join3},
     yield_now,
 };
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, MockDriver};
 use surf::{
-    Pass, Rider, Sample, Sink, Source,
+    Pass, RideExt, Rider, Sample, Sink, Source,
     halt::{NotSafe, SafeState},
+    ops::{Crossing, Threshold, map},
     replay::{Collect, OnTime, Replay, run_for, run_until_stalled},
     ride_fn, stress,
-    wave::{Overflow, Queue},
+    time::{Heard, Timeout},
+    wave::{Broadcast, Overflow, Queue},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +34,7 @@ enum Fault {
     Stuck,
 }
 
-type Halt<const N: usize> = surf::halt::Halt<CriticalSectionRawMutex, Fault, N>;
+type Halt<const N: usize> = surf::halt::Halt<Fault, N>;
 
 const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -154,7 +155,7 @@ struct Valve<'a> {
 }
 
 impl<'a> Valve<'a> {
-    fn new(log: &'a RefCell<Vec<String>>, name: &'static str) -> Self {
+    const fn new(log: &'a RefCell<Vec<String>>, name: &'static str) -> Self {
         Self {
             log,
             name,
@@ -196,7 +197,7 @@ impl Drop for Valve<'_> {
 fn idle_stuck_and_late_riders_all_become_safe() {
     let halt = Halt::<4>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let idle = Rider::new(queue.rx(), Pass, Valve::new(&log, "idle")).guarded_by(&halt);
     let mut valve = Valve::new(&log, "stuck");
     valve.hangs = true;
@@ -302,7 +303,12 @@ fn commands_that_stop_coming_trip_it() {
     let valve = Valve::new(&log, "valve");
     let input = OnTime::new(commands(5));
     let rider = Rider::new(input, ride_fn(|s: Sample<u64>| Some(s.value)), valve);
-    let mut rider = pin!(rider.guarded_by(&halt).within(ms(25), Fault::Silent).run());
+    let mut rider = pin!(
+        rider
+            .guarded_by(&halt)
+            .trip_if_idle(ms(25), Fault::Silent)
+            .run()
+    );
     // The last command comes at 50 ms.
     assert!(pass(rider.as_mut(), ms(74)).is_pending());
     assert_eq!((halt.cause(), log.borrow().len()), (None, 5));
@@ -317,14 +323,14 @@ fn the_limit_starts_with_the_first_command_and_covers_a_stuck_write() {
     let _turn = clock();
     let halt = Halt::<1>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let mut valve = Valve::new(&log, "valve");
     valve.hangs = true;
     let rider = Rider::new(queue.rx(), Pass, valve).guarded_by(&halt);
-    let mut rider = pin!(rider.within(ms(25), Fault::Stuck).run());
+    let mut rider = pin!(rider.trip_if_idle(ms(25), Fault::Stuck).run());
     assert!(pass(rider.as_mut(), ms(1_000)).is_pending());
     assert_eq!(halt.cause(), None, "it was never switched on");
-    let send = |n| assert!(run_until_stalled(pin!(queue.tx(Overflow::Block).put(n))).is_ready());
+    let send = |n| assert!(run_until_stalled(pin!(queue.tx().put(n))).is_ready());
     send(1);
     assert!(pass(rider.as_mut(), ms(24)).is_pending());
     assert_eq!(halt.cause(), None);
@@ -343,9 +349,101 @@ fn logic_that_takes_too_long_does_not_act_late() {
         Some(n)
     });
     let rider = Rider::new(Replay::new([1, 2, 3]), slow, Valve::new(&log, "valve"));
-    let rider = rider.guarded_by(&halt).within(ms(25), Fault::Silent);
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(25), Fault::Silent);
     assert!(run_until_stalled(pin!(rider.run())).is_pending());
     assert_eq!(log.borrow()[..2], ["valve 1", "valve safe"]);
+}
+
+/// A thermostat as an example of a decision: heats below 20 °C and stops at 25 °C.
+fn thermostat(crossing: Crossing) -> u32 {
+    u32::from(crossing == Crossing::Falling)
+}
+
+/// Readings every 10 ms for a second, 15 °C at first and `then` after 100 ms.
+fn readings(then: f32) -> Vec<Sample<f32>> {
+    let now = Instant::now();
+    let reading = |i: u64| Sample::new(now + ms(i * 10), if i <= 10 { 15.0 } else { then });
+    (1..=100).map(reading).collect()
+}
+
+#[test]
+fn only_what_reaches_the_output_counts() {
+    // The sensor breaks and sends nonsense. That leads to no decision, so the heater stays on.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let logic = Threshold::new(20.0, 25.0).repeating().then(map(thermostat));
+    let rider = Rider::new(
+        OnTime::new(readings(f32::NAN)),
+        logic,
+        Valve::new(&log, "heat"),
+    );
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(50), Fault::Silent);
+    let mut rider = pin!(rider.run());
+    assert!(pass(rider.as_mut(), ms(149)).is_pending());
+    assert_eq!((halt.cause(), log.borrow().len()), (None, 10));
+    assert!(pass(rider.as_mut(), ms(1)).is_pending());
+    assert_eq!(halt.cause(), Some(Fault::Silent));
+    assert_eq!(log.borrow().last().unwrap(), "heat safe");
+}
+
+#[test]
+fn silence_that_is_reported_is_still_silence() {
+    // `Timeout` turns silence into items, which must not count as commands.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let input = Timeout::new(OnTime::new(commands(5)), ms(10));
+    let logic = ride_fn(|heard: Heard<Sample<u64>>| match heard {
+        Heard::Item(command) => Some(command.value),
+        Heard::Silent => None,
+    });
+    let rider = Rider::new(input, logic, Valve::new(&log, "valve"));
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(25), Fault::Silent);
+    assert!(pass(pin!(rider.run()), ms(80)).is_pending());
+    assert_eq!(halt.cause(), Some(Fault::Silent));
+}
+
+#[test]
+fn a_decision_that_repeats_itself_keeps_going() {
+    // Between the limits nothing changes, but the readings are fine.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let logic = Threshold::new(20.0, 25.0).repeating().then(map(thermostat));
+    let rider = Rider::new(OnTime::new(readings(22.0)), logic, Valve::new(&log, "heat"));
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(50), Fault::Silent);
+    let mut rider = pin!(rider.run());
+    assert!(pass(rider.as_mut(), ms(1_000)).is_pending());
+    assert_eq!((halt.cause(), log.borrow().len()), (None, 100));
+}
+
+#[test]
+fn others_go_on_after_a_fault() {
+    // A heater and a log listen to the same wave, which waits for its slowest receiver.
+    let _turn = clock();
+    for overflow in [Overflow::Block, Overflow::DropOldest] {
+        let halt = Halt::<1>::new();
+        let log = RefCell::new(vec![]);
+        let written = Cell::new(0);
+        let wave = Broadcast::<u64, 4, 2>::new(overflow);
+        let logic = ride_fn(|s: Sample<u64>| Some(s.value));
+        let source = Rider::new(OnTime::new(commands(100)), logic, wave.tx());
+        let mut heater = Valve::new(&log, "heater");
+        // Even if it never becomes safe.
+        heater.hangs_when_closing = true;
+        let heater = Rider::new(wave.rx(), Pass, heater).guarded_by(&halt);
+        let count = ride_fn(|_| {
+            written.set(written.get() + 1);
+            None::<u64>
+        });
+        let mut nothing = Vec::<u64>::new();
+        let logger = Rider::new(wave.rx(), count, Collect(&mut nothing));
+        halt.trip(Fault::First);
+        let mut all = pin!(join3(source.run(), heater.run(), logger.run()));
+        assert!(pass(all.as_mut(), ms(1_000)).is_pending());
+        assert_eq!(written.get(), 100, "{overflow:?}");
+    }
 }
 
 #[test]
@@ -363,7 +461,7 @@ fn stress_finds_the_time_limit() {
         data.push(Sample::new(end, 99));
         let logic = ride_fn(|s: Sample<u64>| Some(s.value));
         let rider = Rider::new(OnTime::new(data), logic, Valve::new(&log, "valve"));
-        let rider = rider.guarded_by(&halt).within(ms(45), Fault::Silent);
+        let rider = rider.guarded_by(&halt).trip_if_idle(ms(45), Fault::Silent);
         assert!(pass(pin!(rider.run()), ms(410)).is_pending());
         halt.cause()
     };
@@ -377,7 +475,7 @@ fn the_watchdog_is_fed_while_everyone_answers() {
     let halt = Halt::<1>::new();
     let log = RefCell::new(vec![]);
     let fed = Cell::new(0);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     // Idle, but alive.
     let rider = Rider::new(queue.rx(), Pass, Valve::new(&log, "valve")).guarded_by(&halt);
     let supervise = halt.supervise(ms(10), ms(20), Fault::Stuck, || fed.set(fed.get() + 1));
@@ -398,7 +496,7 @@ fn the_watchdog_is_not_fed_when_a_rider_hangs() {
     let halt = Halt::<2>::new();
     let log = RefCell::new(vec![]);
     let fed = Cell::new(0);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let rider = |name| Rider::new(queue.rx(), Pass, Valve::new(&log, name)).guarded_by(&halt);
     let good = rider("good");
     let mut hung = pin!(rider("hung").run());
@@ -454,7 +552,7 @@ fn everyone_who_waits_is_woken_and_nobody_else() {
     let _turn = clock();
     let halt = Halt::<2>::new();
     let log = RefCell::new(vec![]);
-    let queue = Queue::<CriticalSectionRawMutex, u32, 1>::new();
+    let queue = Queue::<u32, 1>::new(Overflow::Block);
     let rider = |name| Rider::new(queue.rx(), Pass, Valve::new(&log, name)).guarded_by(&halt);
     let (mut a, mut b) = (pin!(rider("a").run()), pin!(rider("b").run()));
     let mut supervise = pin!(halt.supervise(ms(10), ms(20), Fault::Stuck, || {}));
@@ -504,4 +602,22 @@ fn recordings_can_play_on_time() {
         assert!(pass(pin!(rider.run()), ms(25)).is_pending());
     }
     assert_eq!(seen, [(1, ms(10)), (2, ms(20))]);
+}
+
+#[test]
+fn an_actuator_with_logic_in_front_can_be_made_safe() {
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let heater = Heater {
+        log: &log,
+        moment: &|| (),
+    };
+    let limited = ride_fn(|power: u32| Some(power.min(3))).put_into(heater);
+    let rider = Rider::new(Replay::new([9]), Pass, limited).guarded_by(&halt);
+    let mut rider = pin!(rider.run());
+    let _ = pass(rider.as_mut(), ms(5));
+    halt.trip(Fault::First);
+    let _ = pass(rider, ms(5));
+    assert_eq!(*log.borrow(), [Did::Begin(3), Did::Finish(3), Did::Safe]);
 }

@@ -17,7 +17,7 @@ use surf::{
 struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    const fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
@@ -39,7 +39,7 @@ const fn ms(t: u64) -> Duration {
     Duration::from_millis(t)
 }
 
-fn us(t: u64) -> Instant {
+const fn us(t: u64) -> Instant {
     Instant::from_micros(t)
 }
 
@@ -372,6 +372,41 @@ fn late_readings_are_dropped_and_simultaneous_ones_are_not() {
     let after = filter.ride(at(1_000, Either::Second(1.0))).unwrap().value;
     assert!(after.estimate.sigma(1) < before.sigma(1));
     cart.pass(1);
+}
+
+#[test]
+fn one_wrong_timestamp_does_not_stop_it() {
+    let mut cart = Cart::new(3);
+    let mut filter = cart.filter();
+    let mut lost = 0;
+    let mut last = None;
+    for i in 0..2_000 {
+        let mut reading = cart.reading();
+        if i == 1_000 {
+            reading.at += Duration::from_secs(3_600);
+        }
+        match filter.ride(reading) {
+            Some(out) => last = Some(out.value.estimate),
+            None => lost += 1,
+        }
+    }
+    // The wrong one was used, and a few after it were taken for late ones.
+    assert_eq!(lost, 7);
+    // It knew nothing after an hour without readings, so it has to be right again and to know it.
+    let last = last.unwrap();
+    assert!(error(&last, cart.truth) < 20.0);
+    assert!(last.sigma(0) < 0.5, "{}", last.sigma(0));
+}
+
+#[test]
+fn many_late_readings_are_not_a_wrong_clock() {
+    let mut filter = Cart::new(5).filter();
+    let at = |t, v| Sample::new(us(t), Either::First(v));
+    for i in 1..200_u64 {
+        assert!(filter.ride(at(i * 1_000, 1.0)).is_some());
+        // One of two arrives too late, again and again.
+        assert!(filter.ride(at(i * 1_000 - 500, 50.0)).is_none(), "{i}");
+    }
 }
 
 #[test]

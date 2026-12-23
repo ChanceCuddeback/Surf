@@ -16,17 +16,16 @@ use std::{
 };
 
 use embassy_futures::join::join4;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_time::{Duration, Instant, MockDriver, Timer};
 use embedded_io_async::{ErrorType, Read, Write};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use surf::{
     Pass, Rider, Sample, Sink, Source,
-    def::{Input, Setting as Defined},
+    def::{Setting as Defined, ToDevice},
     halt::{Halt, SafeState},
     link::{
-        Answer, Commands, Event, Kind, Link, Order, Receipt, Receiver, Refusal, Remote, Reply,
+        Answer, Commands, Event, InputKind, Link, Order, Receipt, Receiver, Refusal, Remote, Reply,
         SendError, Setting, Value,
     },
     replay::run_until_stalled,
@@ -111,12 +110,12 @@ impl Write for Pipe {
 type Device = Pin<Box<dyn Future<Output = ()>>>;
 
 /// A device whose ports are connected to two pipes.
-fn device<I: AsyncFnOnce(&'static Link<M, 4_096>) + 'static>(
+fn device<I: AsyncFnOnce(&'static Link<4_096>) + 'static>(
     to: &Pipe,
     from: &Pipe,
     inputs: I,
 ) -> Device {
-    let link: &'static Link<M, 4_096> = Box::leak(Box::new(Link::new(1)));
+    let link: &'static Link<4_096> = Box::leak(Box::new(Link::new(1)));
     let (mut to, from) = (to.clone(), from.clone());
     Box::pin(async move {
         let listen = async {
@@ -149,7 +148,7 @@ struct Desk {
 }
 
 impl Desk {
-    fn new<I: AsyncFnOnce(&'static Link<M, 4_096>) + 'static>(inputs: I) -> Self {
+    fn new<I: AsyncFnOnce(&'static Link<4_096>) + 'static>(inputs: I) -> Self {
         let (to, from) = (Pipe::default(), Pipe::default());
         let mut desk = Self {
             device: device(&to, &from, inputs),
@@ -191,7 +190,7 @@ impl Desk {
         (0..ms).for_each(|_| self.step());
     }
 
-    fn send<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Receipt
+    fn send<D: ToDevice>(&mut self, to: D, value: &D::Value, ms: u64) -> Receipt
     where
         D::Value: Serialize,
     {
@@ -200,7 +199,7 @@ impl Desk {
     }
 
     /// Sends it and waits for the answer.
-    fn ask<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Answer<Reply>
+    fn ask<D: ToDevice>(&mut self, to: D, value: &D::Value, ms: u64) -> Answer<Reply>
     where
         D::Value: Serialize,
     {
@@ -233,7 +232,7 @@ struct Jammed {
     at: u8,
 }
 
-type Valves = Commands<M, Valve, Result<u8, Jammed>>;
+type Valves = Commands<Valve, Result<u8, Jammed>>;
 
 #[test]
 fn a_command_reaches_a_rider_and_gets_an_answer() {
@@ -266,7 +265,7 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
         .inputs()
         .map(|i| (i.name.clone(), i.kind))
         .collect();
-    assert_eq!(inputs, [("valve".to_owned(), Kind::Command)]);
+    assert_eq!(inputs, [("valve".to_owned(), InputKind::Command)]);
 
     let sent_at = Instant::now();
     let answer = desk.ask(DESK.valve, &Valve::Open { percent: 40 }, 100);
@@ -294,7 +293,7 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
 fn a_function_can_serve_commands() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        let add: &'static Commands<M, (u8, u8), u16> = link.rx(DESK.add, leak(Commands::new()));
+        let add: &'static Commands<(u8, u8), u16> = link.rx(DESK.add, leak(Commands::new()));
         add.serve(async |(a, b)| {
             Timer::after(ms(5)).await;
             u16::from(a) + u16::from(b)
@@ -315,7 +314,7 @@ fn commands_are_carried_out_in_order() {
     let log = Rc::new(RefCell::new(vec![]));
     let seen = log.clone();
     let mut desk = Desk::new(async move |link| {
-        let numbers: &'static Commands<M, u32> = link.rx(DESK.numbers, leak(Commands::new()));
+        let numbers: &'static Commands<u32> = link.rx(DESK.numbers, leak(Commands::new()));
         numbers
             .serve(async |n| {
                 Timer::after(ms(3)).await;
@@ -336,8 +335,9 @@ fn commands_are_carried_out_in_order() {
 
 #[test]
 fn a_setting_is_checked_and_the_newest_counts() {
+    static GAIN: Setting<f32> = Setting::new(0.1).checked(|gain| (0.0..=2.0).contains(gain));
+
     let _clock = clock();
-    static GAIN: Setting<M, f32> = Setting::checked(|gain| (0.0..=2.0).contains(gain));
     let log = Rc::new(RefCell::new(vec![]));
     let seen = log.clone();
     let mut desk = Desk::new(async move |link| {
@@ -347,8 +347,11 @@ fn a_setting_is_checked_and_the_newest_counts() {
             seen.borrow_mut().push(gain);
         }
     });
-    assert_eq!(GAIN.get(), None);
-    assert_eq!(desk.remote.inputs().next().unwrap().kind, Kind::Setting);
+    assert_eq!(GAIN.get(), Sample::new(Instant::MIN, 0.1));
+    assert_eq!(
+        desk.remote.inputs().next().unwrap().kind,
+        InputKind::Setting
+    );
     assert!(matches!(
         desk.ask(DESK.gain, &0.5_f32, 100),
         Answer::Done(_)
@@ -357,7 +360,7 @@ fn a_setting_is_checked_and_the_newest_counts() {
         let answer = desk.ask(DESK.gain, &bad, 100);
         assert_eq!(answer, Answer::Refused(Refusal::NotAllowed));
     }
-    assert_eq!(GAIN.get().unwrap().value, 0.5);
+    assert_eq!(GAIN.get().value, 0.5);
     // Every message counts, even with the same value.
     assert!(matches!(
         desk.ask(DESK.gain, &0.5_f32, 100),
@@ -369,6 +372,7 @@ fn a_setting_is_checked_and_the_newest_counts() {
     desk.run(20);
     assert_eq!(desk.answers[&old], Answer::Refused(Refusal::Replaced));
     assert!(matches!(desk.answers[&new], Answer::Done(_)));
+    // The rider does not get the default.
     assert_eq!(*log.borrow(), [0.5, 0.5, 1.5]);
 }
 
@@ -376,8 +380,8 @@ fn a_setting_is_checked_and_the_newest_counts() {
 fn mistakes_are_noticed_before_anything_is_sent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx(DESK.gain, leak(Setting::<M, f32>::new()));
-        link.rx(DESK.text, leak(Setting::<M, String>::new()));
+        link.rx(DESK.gain, leak(Setting::<f32>::new(1.0)));
+        link.rx(DESK.text, leak(Setting::<_>::new(String::new())));
     });
     let now = desk.now;
     let mut send = |name, limit| {
@@ -437,7 +441,7 @@ fn a_command_nobody_takes_is_never_carried_out() {
 fn a_full_inbox_is_asked_again() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        let slow: &'static Commands<M, u8, u8, 1> = link.rx(DESK.slow, leak(Commands::new()));
+        let slow: &'static Commands<u8, u8, 1> = link.rx(DESK.slow, leak(Commands::new()));
         slow.serve(async |n| {
             Timer::after(ms(400)).await;
             n
@@ -492,12 +496,12 @@ fn a_message_can_stop_the_device_but_not_start_it_again() {
     }
 
     let _clock = clock();
-    let halt: &'static Halt<M, Fault, 1> = leak(Halt::new());
+    let halt: &'static Halt<Fault, 1> = leak(Halt::new());
     let log = Rc::new(RefCell::new(vec![]));
     let motor = Motor(log.clone());
     let mut desk = Desk::new(async move |link| {
-        let turn = link.rx(DESK.turn, leak(Commands::<M, u8>::new()));
-        let stop = link.rx(DESK.stop, leak(Commands::<M, ()>::new()));
+        let turn = link.rx(DESK.turn, leak(Commands::<u8>::new()));
+        let stop = link.rx(DESK.stop, leak(Commands::<()>::new()));
         let decide = ride_fn(|order: Sample<Order<()>>| {
             order.value.answer(());
             Some(Fault::Remote)
@@ -524,6 +528,45 @@ fn a_message_can_stop_the_device_but_not_start_it_again() {
     assert_eq!(*log.borrow(), ["running", "off"]);
 }
 
+/// A motor that needs a computer to be there, as the docs recommend.
+#[test]
+fn a_guarded_rider_waits_for_the_first_value_and_then_for_the_next() {
+    struct Motor(Rc<RefCell<Vec<Option<f32>>>>);
+    impl Sink<Sample<f32>> for Motor {
+        async fn put(&mut self, speed: Sample<f32>) {
+            self.0.borrow_mut().push(Some(speed.value));
+        }
+    }
+    impl SafeState for Motor {
+        async fn make_safe(&mut self) {
+            self.0.borrow_mut().push(None);
+        }
+    }
+
+    let _clock = clock();
+    let halt: &'static Halt<(), 1> = leak(Halt::new());
+    let log = Rc::new(RefCell::new(vec![]));
+    let motor = Motor(log.clone());
+    let mut desk = Desk::new(async move |link| {
+        let speed = link.rx(DESK.gain, leak(Setting::<f32>::new(0.0)));
+        let rider = Rider::new(speed, Pass, motor).guarded_by(halt);
+        rider.trip_if_idle(ms(500), ()).run().await;
+    });
+    // Nobody has asked for anything yet, so there is nothing to miss.
+    desk.run(5_000);
+    assert!(halt.cause().is_none() && log.borrow().is_empty());
+    // Now it depends on the computer.
+    for _ in 0..5 {
+        let answer = desk.ask(DESK.gain, &1.5_f32, 100);
+        assert!(matches!(answer, Answer::Done(_)));
+        desk.run(200);
+    }
+    assert_eq!(*log.borrow(), [Some(1.5); 5]);
+    desk.run(600);
+    assert!(halt.cause().is_some());
+    assert_eq!(log.borrow().last(), Some(&None));
+}
+
 #[test]
 fn answers_wake_the_link() {
     struct Woken(AtomicBool);
@@ -535,8 +578,8 @@ fn answers_wake_the_link() {
 
     let _clock = clock();
     // On a chip, every one of these is a task with its own waker.
-    let link: &'static Link<M, 4_096> = leak(Link::new(1));
-    let valve: &'static Commands<M, u8, u8> = link.rx(DESK.turned, leak(Commands::new()));
+    let link: &'static Link<4_096> = leak(Link::new(1));
+    let valve: &'static Commands<u8, u8> = link.rx(DESK.turned, leak(Commands::new()));
     let (to, from) = (Pipe::default(), Pipe::default());
     let mut buffer = [0; 128];
     let mut ear = to.clone();
@@ -624,7 +667,7 @@ struct Weather {
 }
 
 impl Weather {
-    fn new(seed: u64, echo: bool) -> Self {
+    const fn new(seed: u64, echo: bool) -> Self {
         Self {
             rng: Rng::new(seed),
             way: VecDeque::new(),
@@ -635,11 +678,11 @@ impl Weather {
         }
     }
 
-    fn chance(&mut self, one_in: u64) -> bool {
+    const fn chance(&mut self, one_in: u64) -> bool {
         self.storm && (self.rng.bits() >> 7).is_multiple_of(one_in)
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    const fn below(&mut self, n: u64) -> u64 {
         (self.rng.bits() >> 7) % n
     }
 
@@ -690,10 +733,10 @@ fn stormy_device(
 ) -> Device {
     let (done, last) = (done.clone(), last.clone());
     device(to, from, async move |link| {
-        let count: &'static Commands<M, u32, u32, 3> = link.rx(DESK.count, leak(Commands::new()));
+        let count: &'static Commands<u32, u32, 3> = link.rx(DESK.count, leak(Commands::new()));
         let level = link.rx(
             DESK.level,
-            leak(Setting::<M, u32>::checked(|n| !n.is_multiple_of(7))),
+            leak(Setting::<u32>::new(1).checked(|n| !n.is_multiple_of(7))),
         );
         let rng = RefCell::new(Rng::new(seed));
         let work = count.serve(async |id| {
@@ -846,8 +889,8 @@ fn at_most_once_in_any_weather() {
 fn every_answer_goes_to_its_receipt() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        let turned = link.rx(DESK.turned, leak(Commands::<M, _, _>::new()));
-        link.rx(DESK.level, leak(Setting::<M, u32>::new()));
+        let turned = link.rx(DESK.turned, leak(Commands::<_, _>::new()));
+        link.rx(DESK.level, leak(Setting::<u32>::new(0)));
         turned.serve(async |n| n * 2).await;
     });
     desk.leave = true;
@@ -880,7 +923,7 @@ fn every_answer_goes_to_its_receipt() {
 fn a_viewer_that_never_sends_stays_silent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx(DESK.gain, leak(Setting::<M, f32>::new()));
+        link.rx(DESK.gain, leak(Setting::<f32>::new(1.0)));
     });
     for _ in 0..3_000 {
         desk.step();

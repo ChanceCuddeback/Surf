@@ -53,12 +53,19 @@
 //!
 //! The arithmetic uses `f64`, which is done in software on most microcontrollers.
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "timestamps stay far below 2^63, and raw counters wrap around on purpose"
+)]
+
 use core::ops::RangeInclusive;
 
 use embassy_time::{Duration, Instant, TICK_HZ};
 use num_traits::float::FloatCore;
 
-use crate::{Either, Ride, Sample};
+use crate::{Counter, Either, Ride, Sample, counter::Dropped};
 
 /// What the datasheets promise about a remote clock, relative to the local one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,30 +74,33 @@ pub struct ClockSpec {
     tick: f64,
     /// Counter values before it rolls over, or `None` if it never does.
     rollover: Option<i64>,
-    /// Largest rate error, as a fraction.
+    /// How much longer or shorter than nominal a tick can be at most, as a fraction.
     tolerance: f64,
-    /// Fastest change of the rate error, as a fraction per local tick.
+    /// Fastest change of that, as a fraction per local tick, while the remote clock ticks at its
+    /// nominal rate.
     wander: f64,
 }
 
 impl ClockSpec {
     /// A counter that ticks `hz` times per second and is `bits` wide.
     ///
-    /// `tolerance_ppm` is the largest rate error between the two clocks. Add the
-    /// figures for both, over the full temperature range. Crystals are typically
-    /// tens of ppm each. Oscillators inside sensors can be off by several percent
+    /// `tolerance_ppm` is how far off the frequency can be at most, as datasheets state it, between
+    /// the two clocks. Add the figures for both, over the full temperature range. Crystals are
+    /// typically tens of ppm each. Oscillators inside sensors can be off by several percent
     /// (10 000 ppm is 1%).
     ///
     /// # Panics
     ///
     /// If `hz` or `bits` is zero, or the tolerance is 100% or more.
+    #[must_use]
     pub const fn new(hz: u32, bits: u32, tolerance_ppm: u32) -> Self {
         assert!(hz > 0 && bits > 0, "a clock needs a rate and a width");
         assert!(tolerance_ppm < 1_000_000, "tolerance must be below 100%");
         Self {
             tick: TICK_HZ as f64 / hz as f64,
             rollover: if bits < 62 { Some(1 << bits) } else { None },
-            tolerance: tolerance_ppm as f64 * 1e-6,
+            // A clock that is 5 % slow has ticks that are 5.26 % longer.
+            tolerance: tolerance_ppm as f64 / (1_000_000 - tolerance_ppm) as f64,
             // Without a promise the rate may jump, so nothing can be learned about it.
             wander: 1e30,
         }
@@ -102,8 +112,13 @@ impl ClockSpec {
     /// are far apart. Estimate it as the crystal's worst ppb per °C times the fastest
     /// temperature change in °C per second, for both clocks together. If in doubt,
     /// leave it out: sync then assumes the full tolerance at all times.
+    #[must_use]
     pub const fn with_wander(mut self, ppb_per_second: u32) -> Self {
-        self.wander = ppb_per_second as f64 * 1e-9 / TICK_HZ as f64;
+        // This is stored per nominal tick of the remote clock, and for the length of its ticks. Both
+        // make a difference if that clock is slow: its length is 1 / frequency, which changes by
+        // the square of the length, and more time passes until it has ticked as often.
+        let longest = 1.0 + self.tolerance;
+        self.wander = ppb_per_second as f64 * 1e-9 / TICK_HZ as f64 * longest * longest * longest;
         self
     }
 
@@ -136,7 +151,8 @@ impl Fix {
     ///
     /// For a sync pulse the delay is your interrupt latency, or zero with hardware
     /// input capture. For a message it is the transfer time.
-    pub fn one_way(ticks: u64, received: Instant, delay: RangeInclusive<Duration>) -> Self {
+    #[must_use]
+    pub const fn one_way(ticks: u64, received: Instant, delay: RangeInclusive<Duration>) -> Self {
         Self {
             not_before: received.saturating_sub(*delay.end()),
             first: ticks,
@@ -150,6 +166,7 @@ impl Fix {
     /// `sent` and `received` are local. `arrived` and `replied` are remote, for the
     /// request arriving and the reply leaving. When reading a counter register, pass
     /// its value for both. Needs no assumption about the delays at all.
+    #[must_use]
     pub const fn exchange(sent: Instant, arrived: u64, replied: u64, received: Instant) -> Self {
         Self {
             not_before: sent,
@@ -163,7 +180,8 @@ impl Fix {
 /// What a [`Fix`] did to a [`ClockSync`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Outcome {
+#[non_exhaustive]
+pub enum FixOutcome {
     /// It was the first one.
     Started,
     /// It agrees with what was known, and may have improved it.
@@ -251,12 +269,13 @@ pub struct ClockSync {
 
 impl ClockSync {
     /// A clock nothing is known about yet, except its specification.
+    #[must_use]
     pub const fn new(spec: ClockSpec) -> Self {
         Self { spec, state: None }
     }
 
     /// Takes a fix into account. Fixes may arrive somewhat out of order.
-    pub fn observe(&mut self, fix: &Fix) -> Outcome {
+    pub fn observe(&mut self, fix: &Fix) -> FixOutcome {
         let known = self.state.is_some();
         let near = midpoint(fix.not_before, fix.not_after);
         let refined = self
@@ -272,9 +291,9 @@ impl ClockSync {
             })
         });
         match (known, agreed) {
-            (false, _) => Outcome::Started,
-            (true, true) => Outcome::Agreed,
-            (true, false) => Outcome::Restarted,
+            (false, _) => FixOutcome::Started,
+            (true, true) => FixOutcome::Agreed,
+            (true, false) => FixOutcome::Restarted,
         }
     }
 
@@ -285,12 +304,13 @@ impl ClockSync {
     ///
     /// Returns `None` before the first fix, or if it has been so long since the last
     /// one that the rollover count is uncertain.
+    #[must_use]
     pub fn local(&self, ticks: u64, near: Instant) -> Option<LocalTime> {
         let state = self.state.as_ref()?;
         let when = self.predict(state, self.unroll(ticks, near)?);
         // A tick lasts a while, and the event may be anywhere inside it.
         let hi = when.hi + self.spec.longest_tick();
-        let middle = FloatCore::round((when.lo + hi) / 2.0);
+        let middle = FloatCore::round(f64::midpoint(when.lo, hi));
         let error = FloatCore::ceil(f64::max(hi - middle, middle - when.lo));
         let at = u64::try_from(state.now.base + middle as i64).ok()?;
         Some(LocalTime {
@@ -301,6 +321,7 @@ impl ClockSync {
 
     /// The range the remote clock's rate error must lie in, in ppm. Positive means
     /// that it runs slow: its ticks last longer than nominal.
+    #[must_use]
     pub fn skew_ppm(&self) -> Option<RangeInclusive<f64>> {
         let skew = self.state.as_ref()?.skew;
         Some(skew.lo * 1e6..=skew.hi * 1e6)
@@ -471,13 +492,14 @@ pub struct Stamped<T> {
 ///
 /// Values whose timestamp is not known to within `max_error` are dropped, so expect
 /// silence until sync has settled. Consecutive values more than twice `max_error`
-/// apart always come out in order. Put a [`Watchdog`](crate::time::Watchdog)
+/// apart always come out in order. Put a [`Timeout`](crate::time::Timeout)
 /// downstream if losing sync matters.
 #[derive(Clone, Debug)]
 pub struct Synced {
     clock: ClockSync,
     delay: (Duration, Duration),
     max_error: Duration,
+    dropped: Dropped,
 }
 
 impl Synced {
@@ -498,6 +520,7 @@ impl Synced {
     /// # Panics
     ///
     /// If the delay can reach half a rollover period.
+    #[must_use]
     pub fn new(spec: ClockSpec, delay: RangeInclusive<Duration>, max_error: Duration) -> Self {
         if let Some(period) = spec.rollover {
             let half = period as f64 * spec.tick * (1.0 - spec.tolerance) / 2.0;
@@ -510,14 +533,22 @@ impl Synced {
             clock: ClockSync::new(spec),
             delay: (*delay.start(), *delay.end()),
             max_error,
+            dropped: Dropped::NOWHERE,
         }
     }
 }
 
-impl<T> Ride<Stamped<T>> for Synced {
-    type Out = Sample<T>;
+impl Synced {
+    /// Counts readings that are dropped, because their time is not known well
+    /// enough, or not at all yet.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
+        self
+    }
 
-    fn ride(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
+    /// Translates a value's timestamp, or drops it.
+    fn translate<T>(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
         let (shortest, longest) = self.delay;
         let fix = Fix::one_way(input.ticks, input.received, shortest..=longest);
         self.clock.observe(&fix);
@@ -525,6 +556,15 @@ impl<T> Ride<Stamped<T>> for Synced {
         let time = self.clock.local(input.ticks, near)?;
         (time.error <= self.max_error)
             .then_some(Sample::new(time.at, input.value).give_or_take(time.error))
+    }
+}
+
+impl<T> Ride<Stamped<T>> for Synced {
+    type Out = Sample<T>;
+
+    fn ride(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
+        let output = self.translate(input);
+        self.dropped.unless(output)
     }
 }
 

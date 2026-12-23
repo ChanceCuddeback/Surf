@@ -2,7 +2,6 @@
 
 use std::pin::pin;
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::Instant;
 use fan_computer::{Action, Plot};
 use fan_messages::{FAN, Fault};
@@ -13,7 +12,7 @@ use ratatui::{
 };
 use surf::{
     Sample, Uncertain,
-    link::{Answer, Link, Receiver, Refusal},
+    link::{Answer, Link, Receiver, Refusal, Setting, State},
     replay::run_until_stalled,
     watch::{Checks, Monitor},
 };
@@ -21,20 +20,25 @@ use surf::{
 /// Lets a plot hear a controller that has run for a minute. The temperature rises from 20 to 32
 /// degrees.
 fn hear(plot: &mut Plot, fault: bool) {
-    let link = Link::<Raw, 65_536>::new(1);
+    let link: &'static Link<65_536> = Box::leak(Box::new(Link::new(1)));
     let (temperature, smooth) = (link.tx(FAN.temperature), link.tx(FAN.smooth));
-    let (on, limit) = (link.tx(FAN.on), link.tx(FAN.limit));
+    let on = link.show(FAN.on, Box::leak(Box::new(State::new(false))));
+    link.rx(FAN.limit, Box::leak(Box::new(Setting::<_>::new(27.0))));
+    let halted = link.show(FAN.fault, Box::leak(Box::new(State::new(None))));
     for i in 0..=600_u16 {
         let at = Instant::from_millis(u64::from(i) * 100);
         let value = 20.0 + f32::from(i) / 50.0;
         temperature.send(&Sample::new(at, value));
         smooth.send(&Sample::new(at, Uncertain { value, sigma: 0.5 }));
-        on.send(&Sample::new(at, value > 27.0));
-        limit.send(&Sample::new(at, 27.0));
+        if on.get().value != (value > 27.0) {
+            on.update(&Sample::new(at, value > 27.0));
+        }
     }
     if fault {
-        let sample = Sample::new(Instant::from_secs(61), Fault::NoTemperature);
-        link.tx(FAN.fault).send(&sample);
+        halted.update(&Sample::new(
+            Instant::from_secs(61),
+            Some(Fault::NoTemperature),
+        ));
     }
     // One that is over, and one that is not.
     let checks = Checks::new().range(0.0, 31.0).jump(3.0).calm(1);
@@ -56,7 +60,7 @@ fn screen(plot: &Plot, width: u16, height: u16) -> Vec<String> {
     let cells = terminal.backend().buffer().content();
     let lines = cells.chunks(width.into());
     lines
-        .map(|line| line.iter().map(|cell| cell.symbol()).collect())
+        .map(|line| line.iter().map(ratatui::buffer::Cell::symbol).collect())
         .collect()
 }
 
@@ -110,6 +114,8 @@ fn it_fits_into_any_window() {
 #[test]
 fn keys_change_the_limit_step_by_step() {
     let mut plot = Plot::default();
+    // Nobody knows the limit yet.
+    assert_eq!(press(&mut plot, KeyCode::Up), None);
     hear(&mut plot, false);
     // Faster than the controller answers.
     assert_eq!(press(&mut plot, KeyCode::Up), Some(Action::Limit(27.5)));

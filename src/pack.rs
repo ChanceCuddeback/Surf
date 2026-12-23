@@ -1,13 +1,20 @@
 //! Put many readings into one, so that they can be compressed.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Rider, Sample, launch, link::Link, pack::{Batch, Batcher}, wave::{Broadcast, Overflow},
+//! # };
+//! # static ACCELERATION: Broadcast<Sample<[i16; 3]>, 64, 1> = Broadcast::new(Overflow::DropOldest);
+//! # static LINK: Link<8_192> = Link::new(1);
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! // A motion sensor with 1000 readings per second, sent as 31 batches of 32.
-//! let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
 //! launch!(spawner, pack = Rider::new(
-//!     ACCELERATION.rx().unwrap(),
-//!     Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
-//!     tx,
+//!     ACCELERATION.rx(),
+//!     Batcher::<_, 32>::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
+//!     LINK.tx("acceleration").with(Batch::<[i16; 3], 32>::CODEC),
 //! ));
+//! # }
 //! ```
 //!
 //! - [`Batch`]: samples over time, with the exact timestamp of each. Filled by [`Batcher`].
@@ -36,14 +43,14 @@ use serde::{
     ser::{SerializeSeq, SerializeTuple},
 };
 
-use crate::{Ride, Sample, TimeError, codec::Rice};
+use crate::{Ride, Sample, TimeError, codec::Rice, narrow};
 
 mod sealed {
     pub trait Sealed {}
 }
 
 /// An integer that can be packed: `i8`, `u8`, `i16`, `u16`, `i32` or `u32`.
-pub trait Number: sealed::Sealed + Copy + Default + Bounded + NumCast + 'static {
+pub trait Integer: sealed::Sealed + Copy + Default + Bounded + NumCast + 'static {
     /// Its size in bytes.
     const WIDTH: usize;
 
@@ -62,7 +69,7 @@ macro_rules! number {
     ($($t:ident $width:literal $name:literal),*) => {$(
         impl sealed::Sealed for $t {}
 
-        impl Number for $t {
+        impl Integer for $t {
             const WIDTH: usize = $width;
             const PACKED: &'static NamedType = &NamedType {
                 name: $name,
@@ -91,9 +98,9 @@ number!(
 );
 
 /// What a sensor delivers at one moment: a number, or an array of up to 16.
-pub trait Reading: sealed::Sealed + Copy {
+pub trait Packable: sealed::Sealed + Copy {
     /// The type of the numbers.
-    type Number: Number;
+    type Number: Integer;
 
     /// How many there are.
     const COLUMNS: usize;
@@ -107,7 +114,7 @@ pub trait Reading: sealed::Sealed + Copy {
 
 macro_rules! single {
     ($($t:ident),*) => {$(
-        impl Reading for $t {
+        impl Packable for $t {
             type Number = Self;
             const COLUMNS: usize = 1;
 
@@ -124,9 +131,9 @@ macro_rules! single {
 
 single!(i8, u8, i16, u16, i32, u32);
 
-impl<T: Number, const C: usize> sealed::Sealed for [T; C] {}
+impl<T: Integer, const C: usize> sealed::Sealed for [T; C] {}
 
-impl<T: Number, const C: usize> Reading for [T; C] {
+impl<T: Integer, const C: usize> Packable for [T; C] {
     type Number = T;
     const COLUMNS: usize = {
         assert!(C > 0 && C <= 16, "a reading has 1 to 16 numbers");
@@ -152,17 +159,22 @@ pub struct Batch<T, const N: usize> {
     rows: Vec<(u32, T), N>,
 }
 
-impl<T: Reading, const N: usize> Batch<T, N> {
+impl<T: Packable, const N: usize> Batch<T, N> {
     /// Timestamps are written with the same width as the numbers, so narrow ones take several.
-    const TIME: usize = 4 / <T::Number as Number>::WIDTH;
+    const TIME: usize = 4 / <T::Number as Integer>::WIDTH;
 
     /// The right settings to compress it.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "numbers have up to 4 bytes, and readings have up to 16 numbers"
+    )]
     pub const CODEC: Rice = Rice::new(
-        <T::Number as Number>::WIDTH as u8,
+        <T::Number as Integer>::WIDTH as u8,
         (Self::TIME + T::COLUMNS) as u8,
     );
 
     /// An empty one. Multiplied by `scale`, the numbers have their real unit.
+    #[must_use]
     pub const fn new(scale: f32) -> Self {
         Self {
             scale,
@@ -220,9 +232,13 @@ pub struct Block<T, const N: usize> {
     pub numbers: Vec<T, N>,
 }
 
-impl<T: Number, const N: usize> Block<T, N> {
+impl<T: Integer, const N: usize> Block<T, N> {
     /// The right settings to compress it. For images, add
     /// [`with_line`](Rice::with_line).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "numbers have up to 4 bytes"
+    )]
     pub const CODEC: Rice = Rice::new(T::WIDTH as u8, 1);
 
     /// Copies the numbers, or returns `None` if there are more than `N`.
@@ -252,7 +268,7 @@ impl<I: Iterator<Item = u8>> Serialize for Bytes<I> {
     }
 }
 
-pub(crate) fn bytes<T: Number>(number: T) -> impl Iterator<Item = u8> {
+pub(crate) fn bytes<T: Integer>(number: T) -> impl Iterator<Item = u8> {
     number.bytes().into_iter().take(T::WIDTH)
 }
 
@@ -293,7 +309,7 @@ pub(crate) struct Join<T> {
     number: PhantomData<T>,
 }
 
-impl<T: Number> Join<T> {
+impl<T: Integer> Join<T> {
     pub(crate) const fn new() -> Self {
         Self {
             bytes: [0; 4],
@@ -312,26 +328,26 @@ impl<T: Number> Join<T> {
     }
 }
 
-impl<T: Reading, const N: usize> Serialize for Batch<T, N> {
+impl<T: Packable, const N: usize> Serialize for Batch<T, N> {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         let rows = self.rows.iter().flat_map(|(after, reading)| {
             let numbers = reading.numbers().iter().flat_map(|n| bytes(*n));
             after.to_le_bytes().into_iter().chain(numbers)
         });
-        let size = self.rows.len() * (4 + T::COLUMNS * <T::Number as Number>::WIDTH);
+        let size = self.rows.len() * (4 + T::COLUMNS * <T::Number as Integer>::WIDTH);
         let mut to = to.serialize_tuple(3)?;
         to.serialize_element(&self.scale)?;
-        to.serialize_element(&(T::COLUMNS as u8))?;
+        to.serialize_element(&narrow::to_u8(T::COLUMNS))?;
         to.serialize_element(&Bytes::new(rows, size))?;
         to.end()
     }
 }
 
-impl<'de, T: Reading, const N: usize> Deserialize<'de> for Batch<T, N> {
+impl<'de, T: Packable, const N: usize> Deserialize<'de> for Batch<T, N> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         struct Read<T, const N: usize>(PhantomData<T>);
 
-        impl<'de, T: Reading, const N: usize> Visitor<'de> for Read<T, N> {
+        impl<'de, T: Packable, const N: usize> Visitor<'de> for Read<T, N> {
             type Value = Batch<T, N>;
 
             fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -379,7 +395,7 @@ impl<'de, T: Reading, const N: usize> Deserialize<'de> for Batch<T, N> {
     }
 }
 
-impl<T: Reading, const N: usize> Schema for Batch<T, N> {
+impl<T: Packable, const N: usize> Schema for Batch<T, N> {
     const SCHEMA: &'static NamedType = &NamedType {
         name: "Batch",
         ty: &DataModelType::Struct(&[
@@ -399,7 +415,7 @@ impl<T: Reading, const N: usize> Schema for Batch<T, N> {
     };
 }
 
-impl<T: Number, const N: usize> Serialize for Block<T, N> {
+impl<T: Integer, const N: usize> Serialize for Block<T, N> {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         let numbers = self.numbers.iter().flat_map(|n| bytes(*n));
         let size = self.numbers.len() * T::WIDTH;
@@ -410,11 +426,11 @@ impl<T: Number, const N: usize> Serialize for Block<T, N> {
     }
 }
 
-impl<'de, T: Number, const N: usize> Deserialize<'de> for Block<T, N> {
+impl<'de, T: Integer, const N: usize> Deserialize<'de> for Block<T, N> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         struct Read<T, const N: usize>(PhantomData<T>);
 
-        impl<'de, T: Number, const N: usize> Visitor<'de> for Read<T, N> {
+        impl<'de, T: Integer, const N: usize> Visitor<'de> for Read<T, N> {
             type Value = Block<T, N>;
 
             fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -439,7 +455,7 @@ impl<'de, T: Number, const N: usize> Deserialize<'de> for Block<T, N> {
     }
 }
 
-impl<T: Number, const N: usize> Schema for Block<T, N> {
+impl<T: Integer, const N: usize> Schema for Block<T, N> {
     const SCHEMA: &'static NamedType = &NamedType {
         name: "Block",
         ty: &DataModelType::Struct(&[
@@ -467,8 +483,9 @@ pub struct Batcher<T, const N: usize> {
     batch: Batch<T, N>,
 }
 
-impl<T: Reading, const N: usize> Batcher<T, N> {
+impl<T: Packable, const N: usize> Batcher<T, N> {
     /// `wait` limits how old data can get before it is sent.
+    #[must_use]
     pub const fn new(wait: Duration) -> Self {
         const { assert!(N > 0, "a batch needs room for at least one reading") };
         Self {
@@ -479,6 +496,7 @@ impl<T: Reading, const N: usize> Batcher<T, N> {
     }
 
     /// Multiplied by `scale`, the readings have their real unit. A viewer shows them like that.
+    #[must_use]
     pub const fn with_scale(mut self, scale: f32) -> Self {
         self.batch.scale = scale;
         self
@@ -505,7 +523,7 @@ impl<T: Reading, const N: usize> Batcher<T, N> {
     }
 }
 
-impl<T: Reading, const N: usize> Ride<Sample<T>> for Batcher<T, N> {
+impl<T: Packable, const N: usize> Ride<Sample<T>> for Batcher<T, N> {
     type Out = Sample<Batch<T, N>>;
 
     fn ride(&mut self, input: Sample<T>) -> Option<Self::Out> {
@@ -523,7 +541,7 @@ impl<T: Reading, const N: usize> Ride<Sample<T>> for Batcher<T, N> {
     }
 }
 
-impl<T: Reading, const N: usize> crate::black_box::Memory for Batcher<T, N> {
+impl<T: Packable, const N: usize> crate::black_box::Memory for Batcher<T, N> {
     /// First and last time in ticks, the timing error, and the readings so far.
     type State = (Option<(u64, u64, TimeError)>, Batch<T, N>);
 
@@ -552,12 +570,13 @@ pub struct Quantize<T> {
     number: PhantomData<fn() -> T>,
 }
 
-impl<T: Number> Quantize<T> {
+impl<T: Integer> Quantize<T> {
     /// Rounds to multiples of `step`.
     ///
     /// # Panics
     ///
     /// If `step` is not positive.
+    #[must_use]
     pub const fn new(step: f32) -> Self {
         assert!(step > 0.0, "a step has to be positive");
         Self {
@@ -566,12 +585,12 @@ impl<T: Number> Quantize<T> {
         }
     }
 
-    fn round(&self, value: f32) -> Option<T> {
+    fn round(self, value: f32) -> Option<T> {
         T::from(FloatCore::round(value / self.step))
     }
 }
 
-impl<T: Number> Ride<Sample<f32>> for Quantize<T> {
+impl<T: Integer> Ride<Sample<f32>> for Quantize<T> {
     type Out = Sample<T>;
 
     fn ride(&mut self, input: Sample<f32>) -> Option<Sample<T>> {
@@ -580,7 +599,7 @@ impl<T: Number> Ride<Sample<f32>> for Quantize<T> {
     }
 }
 
-impl<T: Number, const C: usize> Ride<Sample<[f32; C]>> for Quantize<T> {
+impl<T: Integer, const C: usize> Ride<Sample<[f32; C]>> for Quantize<T> {
     type Out = Sample<[T; C]>;
 
     fn ride(&mut self, input: Sample<[f32; C]>) -> Option<Self::Out> {

@@ -1,8 +1,10 @@
+use crate::halt::SafeState;
+
 /// Where a rider's input comes from: a sensor, a timer or a wave.
 ///
 /// # Cancel safety
 ///
-/// [`Merge`](crate::Merge) and [`Watchdog`](crate::time::Watchdog) drop the
+/// [`Merge`](crate::Merge) and [`Timeout`](crate::time::Timeout) drop the
 /// `next` future when something else happens first. A source used with them must
 /// not lose an item when that happens. The wave receivers, [`Ticks`] and
 /// [`Replay`] all satisfy this.
@@ -37,6 +39,8 @@ pub trait Sink<T> {
 }
 
 /// A node: an input, some logic and an output, all injected.
+#[derive(Debug)]
+#[doc(alias = "node")]
 pub struct Rider<I, R, O> {
     pub(crate) input: I,
     pub(crate) logic: R,
@@ -135,9 +139,53 @@ pub trait RideExt: Sized {
             second: next,
         }
     }
+
+    /// Puts this logic in front of an output, which makes another output.
+    ///
+    /// Use it where a [`Sink`] is wanted, but the items still need a decision. Nothing waits in a
+    /// wave in between, so nothing can get lost there:
+    ///
+    /// ```
+    /// use surf::{RideExt, Sink, ride_fn, replay::Collect};
+    ///
+    /// let mut large = vec![];
+    /// let mut output = ride_fn(|n: u32| (n > 9).then_some(n)).put_into(Collect(&mut large));
+    /// embassy_futures::block_on(async {
+    ///     output.put(4).await;
+    ///     output.put(12).await;
+    /// });
+    /// assert_eq!(large, [12]);
+    /// ```
+    fn put_into<O>(self, output: O) -> PutInto<Self, O> {
+        PutInto {
+            logic: self,
+            output,
+        }
+    }
 }
 
 impl<R> RideExt for R {}
+
+/// An output with logic in front. See [`RideExt::put_into`].
+#[derive(Clone, Copy, Debug)]
+pub struct PutInto<R, O> {
+    logic: R,
+    output: O,
+}
+
+impl<T, R: Ride<T>, O: Sink<R::Out>> Sink<T> for PutInto<R, O> {
+    async fn put(&mut self, item: T) {
+        if let Some(out) = self.logic.ride(item) {
+            self.output.put(out).await;
+        }
+    }
+}
+
+impl<R, O: SafeState> SafeState for PutInto<R, O> {
+    async fn make_safe(&mut self) {
+        self.output.make_safe().await;
+    }
+}
 
 /// Delivers to both sinks, one after the other.
 impl<T: Clone, A: Sink<T>, B: Sink<T>> Sink<T> for (A, B) {

@@ -4,23 +4,53 @@
 /// macro writes the concrete task for you, so you never have to spell out the
 /// rider's type.
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_time::Duration;
+/// # use surf::{
+/// #     Pass, Rider, Sample, launch, ops::RollingMean, time::{Sampler, Sensor},
+/// #     wave::{Broadcast, Overflow},
+/// # };
+/// # type Wave = Broadcast<Sample<f32>, 16, 1>;
+/// # static RAW: Wave = Wave::new(Overflow::DropOldest);
+/// # static AVG: Wave = Wave::new(Overflow::DropOldest);
+/// # struct MyAdc;
+/// # impl Sensor for MyAdc {
+/// #     type Value = f32;
+/// #     async fn read(&mut self) -> f32 { 0.0 }
+/// # }
+/// # fn start(spawner: embassy_executor::Spawner) {
 /// launch!(spawner, filter = Rider::new(
-///     RAW.rx().unwrap(),
+///     RAW.rx(),
 ///     RollingMean::<f32, 8>::new(),
-///     AVG.tx(Overflow::DropOldest).unwrap(),
+///     AVG.tx(),
 /// ));
+/// # }
 /// ```
 ///
 /// The rider is built inside the task, so it can use statics but not local
 /// variables. List the locals to move in, such as peripherals, with their types:
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_time::Duration;
+/// # use surf::{
+/// #     Pass, Rider, Sample, launch, ops::RollingMean, time::{Sampler, Sensor},
+/// #     wave::{Broadcast, Overflow},
+/// # };
+/// # type Wave = Broadcast<Sample<f32>, 16, 1>;
+/// # static RAW: Wave = Wave::new(Overflow::DropOldest);
+/// # static AVG: Wave = Wave::new(Overflow::DropOldest);
+/// # struct MyAdc;
+/// # impl Sensor for MyAdc {
+/// #     type Value = f32;
+/// #     async fn read(&mut self) -> f32 { 0.0 }
+/// # }
+/// # fn start(spawner: embassy_executor::Spawner, adc: MyAdc) {
 /// launch!(spawner, acquire[adc: MyAdc] = Rider::new(
 ///     Sampler::every(Duration::from_millis(10), adc),
 ///     Pass,
-///     RAW.tx(Overflow::DropOldest).unwrap(),
+///     RAW.tx(),
 /// ));
+/// # }
 /// ```
 ///
 /// It also takes a rider that is [guarded](crate::Rider::guarded_by).

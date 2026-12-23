@@ -1,0 +1,57 @@
+# Working on this repository
+
+`crabsurf` (`use surf::…`) is a Rust library for real-time time series data on microcontrollers.
+It is `no_std`, has no heap in the core and no `unsafe`, and builds on Embassy.
+
+## Rules
+
+Before writing or reviewing Rust, read `.claude/skills/rust-skills/SKILL.md`. It is an index of
+rules, and tells which ones to open. `docs/RUST_RULES.md` lists where this project deviates
+from them and why. Those decisions win.
+
+On top of that:
+
+- Never use `unsafe`. Never allocate outside of `std` code.
+- Logic does not read the clock or do I/O. It gets samples with timestamps, so that every test
+  can replay it exactly.
+- If something can be lost, count it, and let the user choose between losing and waiting.
+- What is sent or stored has a fixed format. A change of it needs a new version number, and the
+  tests that spell out its bytes guard that.
+- Comments and docs are in plain English for people who are new to the topic. State units, limits
+  and what does not work.
+- Test against something that is known to be true, such as a formula or a simulated world, and
+  not against what the code happens to return. Break the code on purpose to see the test fail.
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| `src/` | the library |
+| `tests/` | its tests, one file per topic |
+| `view/` | the viewer for streams, a package of its own |
+| `demo/` | programs that run without hardware, a workspace of its own |
+| `boards/` | firmware for real boards, and for an emulated one. Each is a package of its own and may need its own compiler. |
+| [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) | the math of filters and controllers, in another repository. It has no clock and knows nothing about riders. |
+| `docs/RIDERS.md` | everything that plugs into a rider. A test fails if something is missing there. |
+| `docs/` | designs and decisions, `ROADMAP.md` is in the root |
+
+## Checks
+
+CI runs these. Run them before every push.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --features std,flash,heatshrink,defmt
+cargo test --features std,flash,heatshrink
+cargo test --features std,flash,heatshrink --no-default-features
+cargo doc --no-deps --features std,flash,heatshrink
+(cd view && cargo fmt --check && cargo clippy --all-targets && cargo test)
+(cd demo && cargo fmt --all --check && cargo clippy --all-targets && cargo test)
+```
+
+CI treats warnings as errors and also builds for four kinds of chips, and the firmware in `boards/`.
+
+## Branches
+
+Work on a branch of its own and open a pull request into `dev`. `main` only gets what has proven
+itself on `dev`. Nobody pushes to either of them directly.

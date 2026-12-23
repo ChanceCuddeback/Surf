@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use fan_messages::{FAN, FAN_ON_ABOVE, Fault};
+use fan_messages::{FAN, Fault};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -34,11 +34,14 @@ pub enum Action {
 }
 
 /// Collects what the controller says, and draws it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Plot {
     temperature: VecDeque<(f64, f64)>,
     smooth: VecDeque<(f64, f64)>,
-    limit: VecDeque<(f64, f64)>,
+    /// As a line, so that one can see when it has changed.
+    limits: VecDeque<(f64, f64)>,
+    /// `None` until it is known.
+    limit: Option<f32>,
     /// `None` until it is known.
     fan: Option<bool>,
     fault: Option<Fault>,
@@ -68,9 +71,12 @@ impl Plot {
         }
         if let Some(reading) = FAN.smooth.read(event) {
             push(&mut self.smooth, reading.at, reading.value.value);
+            if let Some(limit) = self.limit {
+                push(&mut self.limits, reading.at, limit);
+            }
         }
         if let Some(reading) = FAN.limit.read(event) {
-            push(&mut self.limit, reading.at, reading.value);
+            self.limit = Some(reading.value);
         }
         if let Some(reading) = FAN.on.read(event) {
             self.fan = Some(reading.value);
@@ -84,24 +90,20 @@ impl Plot {
             }
         }
         if let Some(reading) = FAN.fault.read(event) {
-            self.fault = Some(reading.value);
+            self.fault = reading.value;
         }
     }
 
     /// What a key means.
     pub fn key(&mut self, key: KeyEvent) -> Option<Action> {
         let mut change = |step| {
-            let now = self
-                .limit
-                .back()
-                .map_or(FAN_ON_ABOVE, |(_, limit)| *limit as f32);
-            let wanted = self.wanted.unwrap_or(now) + step;
+            let wanted = self.wanted.or(self.limit)? + step;
             self.wanted = Some(wanted);
-            Action::Limit(wanted)
+            Some(Action::Limit(wanted))
         };
         match key.code {
-            KeyCode::Up => Some(change(STEP)),
-            KeyCode::Down => Some(change(-STEP)),
+            KeyCode::Up => change(STEP),
+            KeyCode::Down => change(-STEP),
             KeyCode::Char('p') => Some(Action::Peak),
             KeyCode::Char('s') => Some(Action::Stop),
             KeyCode::Char('q') | KeyCode::Esc => Some(Action::Quit),
@@ -141,7 +143,7 @@ impl Plot {
     }
 
     fn chart(&self, frame: &mut Frame<'_>, area: ratatui::layout::Rect) {
-        let lines = [&self.temperature, &self.smooth, &self.limit];
+        let lines = [&self.temperature, &self.smooth, &self.limits];
         let points = || lines.iter().flat_map(|line| line.iter());
         let end = points().map(|(at, _)| *at).fold(WINDOW, f64::max);
         let start = end - WINDOW;
@@ -178,11 +180,11 @@ impl Plot {
         let time = Axis::default()
             .title("seconds")
             .bounds([start, end])
-            .labels([start, (start + end) / 2.0, end].map(label));
+            .labels([start, f64::midpoint(start, end), end].map(label));
         let degrees = Axis::default()
             .title("C")
             .bounds([low, high])
-            .labels([low, (low + high) / 2.0, high].map(|v| Span::raw(format!("{v:.1}"))));
+            .labels([low, f64::midpoint(low, high), high].map(|v| Span::raw(format!("{v:.1}"))));
         let chart = Chart::new(datasets)
             .block(Block::bordered().title(" fan controller "))
             .legend_position(Some(LegendPosition::BottomLeft))
@@ -203,7 +205,7 @@ impl Plot {
         if let Some((_, value)) = self.smooth.back() {
             line.push_span(format!("  {value:.1} C"));
         }
-        if let Some((_, limit)) = self.limit.back() {
+        if let Some(limit) = self.limit {
             line.push_span(format!("  starts above {limit:.1} C"));
         }
         if !self.message.is_empty() {

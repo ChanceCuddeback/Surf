@@ -1,19 +1,10 @@
 use embassy_futures::select::{self, select};
 use embassy_time::{Duration, Instant, with_deadline};
 
-use crate::{Sample, Source};
+use crate::{Counter, Sample, Source, counter::Dropped};
 
 /// An item from one of two sources. See [`Merge`] and [`InOrder`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
-pub enum Either<A, B> {
-    /// From the first one.
-    First(A),
-    /// From the second one.
-    Second(B),
-}
+pub use skeg::Either;
 
 /// One source made from two, so a rider can react to several inputs.
 ///
@@ -73,6 +64,8 @@ impl<A: Source, B: Source> Source for Merge<A, B> {
 /// A silent source therefore stops the output. Set a limit with
 /// [`with_patience`](Self::with_patience) if the other one has to carry on alone.
 ///
+/// It trusts the timestamps. One from the future holds up its source until that time has come.
+///
 /// Nest for more than two sources. Cancel safe, and so must both sources be.
 #[derive(Debug)]
 pub struct InOrder<A: Source, B: Source> {
@@ -83,6 +76,7 @@ pub struct InOrder<A: Source, B: Source> {
     patience: Option<Duration>,
     /// Timestamp of the last output.
     last: Instant,
+    dropped: Dropped,
 }
 
 impl<A: Source, B: Source> InOrder<A, B> {
@@ -95,6 +89,7 @@ impl<A: Source, B: Source> InOrder<A, B> {
             next_b: None,
             patience: None,
             last: Instant::from_ticks(0),
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -102,8 +97,17 @@ impl<A: Source, B: Source> InOrder<A, B> {
     ///
     /// Choose the longest delay you expect. A reading that turns up even later is
     /// dropped if something newer has already gone out.
+    #[must_use]
     pub const fn with_patience(mut self, patience: Duration) -> Self {
         self.patience = Some(patience);
+        self
+    }
+
+    /// Counts readings that are dropped, because something newer has already
+    /// gone out.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
         self
     }
 }
@@ -156,7 +160,8 @@ where
             } else {
                 self.next_b.take().map(|b| b.map(Either::Second))
             };
-            if let Some(item) = item.filter(|item| item.at >= self.last) {
+            let item = item.filter(|item| item.at >= self.last);
+            if let Some(item) = self.dropped.unless(item) {
                 self.last = item.at;
                 return item;
             }

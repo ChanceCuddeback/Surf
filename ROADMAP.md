@@ -19,8 +19,8 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and steps 1 to 5 below. Everything builds for four chip families in CI. Nothing has run on
-real hardware yet.
+Kalman filter, and steps 1 to 5 below. Everything builds for four chip families in CI, and runs on an emulated
+one. Nothing has run on real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
 
@@ -164,12 +164,87 @@ switched on, and the window can have any size from 8 up.
 **Still to do.** Measure the time per reading on a real chip. More checks when someone needs
 them, such as a trend or a single frequency that stands out.
 
+## Step 8: less wiring
+
+What the demo has to do by hand should be part of the library.
+
+1. Shorter types, waves that know what to drop, `tx` and `rx` without `unwrap`, `map`. **Done.**
+2. Channels that repeat their last value for those who connect late, and settings with a default
+   that report what counts right now. **Done** with `State` and `Setting::new`.
+3. A client for programs on a computer, and one call for both directions on the device. **Done** with
+   `Client` and `Link::connect`.
+4. Clearer names, such as `Timeout` for what was called `Watchdog`, and no more doubles such as two
+   types called `Status`. **Done.**
+
+## Step 9: motion sensors
+
+**Problem.** A gyroscope drifts and an accelerometer feels every shake. Cheap ones also have
+offsets and scales that are off by a few percent, and no filter can see all of that.
+
+1. `AttitudeFilter`: which way is up, from both together, with the gyroscope's offset. **Done.** An
+   independent review found that swinging the board around a joint ruined the first version. Its
+   simulations had only pushed the board in ways that had nothing to do with how it turned.
+2. An example on a real board, with a screen. **Written**, but it has not run on the board yet. See
+   `boards/esp32-s3-lcd-1.28`.
+3. A calibration mode: `Calibrator`. A button starts it, or anything else that sends a `Start`.
+   Six positions, each side up once, give the offsets of both sensors and the accelerometer's
+   scales. With 12 or more it also finds axes that are not at right angles. `to_bytes` turns the
+   result into something that can be kept in flash. **Done.**
+4. A rider that applies it: `Compensate`. It sits between the raw wave and a new, compensated one,
+   which the filter then listens to. **Done.**
+
+   ```text
+   sensor -> RAW -> Compensate -> COMPENSATED -> AttitudeFilter -> ATTITUDE
+               \-> Calibrator -> coefficients -^
+   ```
+
+   Both waves carry the same type, `imu::Imu`, so the filter does not notice, and without a
+   calibration it works as it does now.
+
+**Shown so far.** Simulated sensors with known errors get the right coefficients within the
+uncertainty that the calibration states. A device that turns is refused, and so is a push, but the
+latter only if there are more than the six positions that are necessary.
+
+**Still to do.** Try it on the board, and record real movements to test against. The gyroscope's scale: between two positions, the direction of
+gravity tells how far it really turned. Changes with temperature.
+
+## Step 10: control
+
+**Problem.** Between a good estimate and a motor, there was nothing. And control and estimation
+belong together, in a library that does not depend on Embassy.
+
+1. The math of `Kalman`, `Health`, `AttitudeFilter` and `Calibrator` lives in
+   [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) now, next to PID, LQR, LQG and
+   more. Nothing changes for riders, and the results are the same down to the last bit. **Done.**
+2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
+3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see
+   `demo/cartpole`.
+
+Clock sync stays here, because what it estimates is the timestamps themselves.
+
+**Still to do.** Real hardware.
+
+## More from the review
+
+An independent review in December 2026 found the problems that led to steps in between. These points
+of it came later:
+
+- **Counting what is dropped.** `count_dropped` on `Kalman`, `AttitudeFilter`, `Synced`, `InOrder` and the
+  tracks of `Align`. **Done.**
+- **Warnings in a full queue.** Harmless ones could push out the one that should trip a `Halt`.
+  `put_into` puts the decision in front of the queue. **Done.**
+- **Smaller outputs.** `Attitude::brief` has 56 bytes with its timestamp instead of 216. **Done.**
+- **Tests on a chip.** CI runs riders on an emulated Cortex-M4F: interrupts at any instruction, a real
+  timer, shutdown, and filters that have to give the same numbers as on a computer. It also counts
+  instructions and bytes. **Done**, see `boards/emulated`.
+- **The motion sensor's data lock. Open.** A reading can fall into the moment in which the sensor updates it.
+  The filter copes with a single odd one, but we should look on the board whether it happens.
+
 ## Later
 
-- Measure speed and memory on real chips. This may change the filter and clock sync.
+- Measure time on real chips. So far, there are only counted instructions.
 - A constant bias per sensor as part of the filter's uncertainty. Step 1 lays the
   groundwork.
-- A filter for 3D orientation.
 - Fixed-point operators.
 
 ## Not planned

@@ -1,22 +1,92 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "computer", "force"]
+members = ["messages", "port", "computer", "force", "horizon", "cartpole"]
 # So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "computer", "force"]
+default-members = [".", "messages", "port", "computer", "force", "horizon", "cartpole"]
 
-[package]
-name = "crabsurf-demo"
-version = "0.0.0"
-edition = "2024"
-publish = false
-default-run = "crabsurf-demo"
-
-[dependencies]
-crabsurf = { path = "..", features = ["heatshrink", "std"] }
+[workspace.dependencies]
+anyhow = "1"
+cartpole = { path = "cartpole" }
+crabsurf = { path = ".." }
 critical-section = { version = "1", features = ["std"] }
 embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
 embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = { version = "0.5", features = ["std"] }
+embedded-graphics = "0.8"
 embedded-io-async = { version = "0.7", features = ["std"] }
 fan-messages = { path = "messages" }
+horizon = { path = "horizon" }
+png = "0.18"
+port = { path = "port" }
+postcard-schema = { version = "0.2.6", features = ["derive"] }
+ratatui = "0.30"
+serde = { version = "1", default-features = false, features = ["derive"] }
+
+# The same as for the library.
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+# Newer versions of Clippy know more lints than older ones.
+unknown_lints = { level = "allow", priority = -2 }
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# From `nursery` and `restriction`, only these.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+branches_sharing_code = "warn"
+derive_partial_eq_without_eq = "warn"
+missing_const_for_fn = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+significant_drop_tightening = "warn"
+too_long_first_doc_paragraph = "warn"
+use_self = "warn"
+# The formulas are easier to compare with the literature with their short names.
+many_single_char_names = "allow"
+similar_names = "allow"
+# Statistics turn counts and times into floats all the time.
+cast_precision_loss = "allow"
+# Pictures and simulated sensors turn floats into small integers, and `as` limits them.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+# Two versions of a crate are up to the dependencies.
+multiple_crate_versions = "allow"
+# An input or output that never has to wait is fine.
+unused_async_trait_impl = "allow"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package]
+name = "crabsurf-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "crabsurf-demo"
+
+[dependencies]
+anyhow.workspace = true
+cartpole.workspace = true
+crabsurf = { workspace = true, features = ["heatshrink", "std"] }
+critical-section.workspace = true
+embassy-executor.workspace = true
+embassy-time.workspace = true
+embedded-graphics.workspace = true
+fan-messages.workspace = true
+horizon.workspace = true
+png.workspace = true
+port.workspace = true
+
+[lints]
+workspace = true

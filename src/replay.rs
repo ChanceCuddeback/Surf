@@ -38,7 +38,7 @@ impl<I: Iterator> Source for Replay<I> {
 /// A source that plays back samples at the times they were taken, by the clock.
 ///
 /// Use it with a mock clock and [`run_for`] to test logic that depends on time itself, such as
-/// a [`Watchdog`](crate::time::Watchdog) or a [time limit](crate::halt::Guarded::within).
+/// a [`Timeout`](crate::time::Timeout) or a [time limit](crate::halt::Guarded::trip_if_idle).
 /// Samples from the past come at once.
 #[derive(Clone, Debug)]
 pub struct OnTime<I: Iterator> {

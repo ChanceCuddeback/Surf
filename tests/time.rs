@@ -4,12 +4,11 @@
 use std::{pin::pin, task::Poll};
 
 use embassy_futures::join::join;
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant, MockDriver, Timer};
 use surf::{
     Either, InOrder, Pass, Rider, Sample, Sink, Source,
     replay::{Collect, run_until_stalled},
-    time::{Sampler, Sensor, Watchdog, Watched},
+    time::{Heard, Sampler, Sensor, Timeout},
     wave::{Overflow, Queue},
 };
 
@@ -40,20 +39,20 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
     let clock = MockDriver::get();
     let ms = Duration::from_millis;
     let (mut samples, mut seen) = (vec![], vec![]);
-    let wave = Queue::<M, u32, 4>::new();
+    let wave = Queue::<u32, 4>::new(Overflow::Block);
     {
         let sample = Rider::new(
             Sampler::every(ms(10), Counter(0)),
             Pass,
             Collect(&mut samples),
         );
-        let watch = Rider::new(Watchdog::new(wave.rx(), ms(25)), Pass, Collect(&mut seen));
+        let watch = Rider::new(Timeout::new(wave.rx(), ms(25)), Pass, Collect(&mut seen));
         let mut lineup = pin!(join(sample.run(), watch.run()));
         assert!(run_until_stalled(lineup.as_mut()).is_pending());
         for step in 1..=6 {
             clock.advance(ms(10));
             if step == 2 {
-                let mut tx = wave.tx(Overflow::Block);
+                let mut tx = wave.tx();
                 assert!(run_until_stalled(pin!(tx.put(42))).is_ready());
             }
             assert!(run_until_stalled(lineup.as_mut()).is_pending());
@@ -64,12 +63,12 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
         .collect();
     assert_eq!(samples, expected);
     // The item at 20 ms moves the deadline to 45 ms, noticed at the 50 ms step.
-    assert_eq!(seen, [Watched::Item(42), Watched::Silent]);
+    assert_eq!(seen, [Heard::Item(42), Heard::Silent]);
 
     // Same clock, now at 60 ms. `b` is silent, so `a` may go once it is 20 ms old.
     let (a, b) = (
-        Queue::<M, Sample<u32>, 4>::new(),
-        Queue::<M, Sample<u32>, 4>::new(),
+        Queue::<Sample<u32>, 4>::new(Overflow::Block),
+        Queue::<Sample<u32>, 4>::new(Overflow::Block),
     );
     let mut merged = InOrder::new(a.rx(), b.rx()).with_patience(ms(20));
     let mut poll = || match run_until_stalled(pin!(merged.next())) {
@@ -85,9 +84,9 @@ fn sampler_keeps_time_and_watchdog_reports_silence() {
         }) => Some(("b", at.as_millis(), n)),
         Poll::Pending => None,
     };
-    let send = |wave: &Queue<M, Sample<u32>, 4>, at, value| {
+    let send = |wave: &Queue<Sample<u32>, 4>, at, value| {
         let sample = Sample::new(Instant::from_millis(at), value);
-        assert!(run_until_stalled(pin!(wave.tx(Overflow::Block).put(sample))).is_ready());
+        assert!(run_until_stalled(pin!(wave.tx().put(sample))).is_ready());
     };
     send(&a, 60, 1);
     assert_eq!(poll(), None);

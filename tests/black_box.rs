@@ -3,7 +3,6 @@
 
 use std::{collections::VecDeque, fmt::Debug};
 
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use surf::{
@@ -19,9 +18,7 @@ const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-fn image<const BYTES: usize, const RECORD: usize>(
-    black_box: &BlackBox<M, BYTES, RECORD>,
-) -> Vec<u8> {
+fn image<const BYTES: usize, const RECORD: usize>(black_box: &BlackBox<BYTES, RECORD>) -> Vec<u8> {
     let mut image = black_box.image().expect("frozen");
     let mut bytes = vec![0; image.size()];
     assert_eq!(image.read(&mut bytes), bytes.len());
@@ -37,7 +34,7 @@ where
     L: Ride<In> + Memory,
     L::Out: Debug,
 {
-    let black_box = BlackBox::<M, 4_096, 1_024>::new(1);
+    let black_box = BlackBox::<4_096, 1_024>::new(1);
     let mut device = black_box.record(3, 20, make());
     let outputs: Vec<_> = input.iter().map(|item| device.ride(item.clone())).collect();
     black_box.freeze();
@@ -139,11 +136,184 @@ fn filters_and_health_replay_exactly() {
     replays_exactly(|| filter().then(Health::<f32, 2>::new(50, 3.0)), &input);
 }
 
+#[cfg(feature = "nalgebra")]
+#[test]
+fn controllers_replay_exactly() {
+    use surf::{
+        control::Timed,
+        kalman::{Actuated, Estimate, LinearMotion, ScalarSensor},
+        nalgebra::{Matrix2, RowVector2, Vector2},
+        skeg::{
+            feedback::{Lqg, StateFeedback},
+            kalman::Kalman,
+            pid::{Gains, Pid, Tracking},
+            seek::{ExtremumSeeker, Wiggle},
+        },
+    };
+
+    let pid = || {
+        let gains = Gains {
+            proportional: 2.0_f32,
+            integral: 0.5,
+            derivative: 0.1,
+        };
+        Timed::new(Pid::new(gains, -20.0, 20.0).with_smoothing(0.02))
+    };
+    let tracking = |s: Sample<f32>| {
+        s.map(|measured| Tracking {
+            target: 1.0,
+            measured,
+        })
+    };
+    let input: Vec<_> = signal(3_000).into_iter().map(tracking).collect();
+    replays_exactly(pid, &input);
+
+    let lqg = || {
+        let motion = LinearMotion::constant_velocity(1.0_f32);
+        let filter = Kalman::new(
+            Actuated::new(motion, Vector2::new(0.0, 2.0)),
+            ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.1),
+            Estimate::new(Vector2::zeros(), Matrix2::identity()),
+        );
+        let feedback = StateFeedback::new(RowVector2::new(3.0, 2.0)).with_limit(5.0);
+        Timed::new(Lqg::new(filter, feedback))
+    };
+    replays_exactly(lqg, &signal(3_000));
+
+    let wiggle = Wiggle {
+        amplitude: 0.1_f32,
+        hertz: 5.0,
+    };
+    let seeker = || Timed::new(ExtremumSeeker::new(wiggle, 1.0, -5.0, 5.0));
+    replays_exactly(seeker, &signal(3_000));
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
+fn the_attitude_filter_replays_exactly() {
+    use surf::{
+        attitude::{AttitudeFilter, Noise},
+        imu::Imu,
+    };
+
+    let input = signal(3_000).into_iter();
+    let input: Vec<_> = input
+        .map(|s| s.map(|v| Imu::from_dps_and_g([90.0 * v, 20.0, -v], [0.2, v, 0.9])))
+        .collect();
+    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
+fn a_calibration_replays_exactly() {
+    use surf::{
+        Either,
+        attitude::{AttitudeFilter, Noise},
+        imu::{Calibration, Calibrator, Compensate, Imu, Side, Start},
+    };
+
+    let start = Sample::new(Instant::from_micros(0), Start);
+    // About five seconds on each side, with a jerk in between. The recording ends just after the
+    // sixth one is taken.
+    let readings = signal(3_000).into_iter().enumerate().map(|(i, s)| {
+        let side = Side::ALL[(i / 480).min(5)];
+        let up = side.up::<f32>().into();
+        let turn = if i % 480 < 5 { 90.0 } else { 0.01 * s.value };
+        Either::First(s.map(|_| Imu::from_dps_and_g([turn, 0.5, 0.0], up)))
+    });
+    let input: Vec<_> = std::iter::once(Either::Second(start))
+        .chain(readings.take(2_530))
+        .collect();
+    replays_exactly(Calibrator::<f32>::new, &input);
+
+    // A new calibration in the middle of the readings, which only the memory knows later.
+    let new = Calibration {
+        gyro_offset: [0.1, 0.0, -0.1].into(),
+        ..Calibration::none()
+    };
+    let input: Vec<_> = signal(3_000)
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == 1_500 {
+                Either::Second(s.map(|_| new))
+            } else {
+                Either::First(s.map(|v| Imu::from_dps_and_g([v, 1.0, 0.0], [0.1, v, 0.9])))
+            }
+        })
+        .collect();
+    replays_exactly(|| Compensate::new(Calibration::none()), &input);
+    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
+}
+
+/// Old recordings have to stay readable, so the layout of what logic remembers must not change. These
+/// readings give numbers without rounding.
+#[cfg(feature = "nalgebra")]
+#[test]
+fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
+    use surf::{
+        Either,
+        attitude::{AttitudeFilter, Noise},
+        imu::{Calibrator, Imu, Start},
+        nalgebra::Vector3,
+    };
+
+    let floats = |bytes: &mut Vec<u8>, numbers: &[f32]| {
+        for number in numbers {
+            bytes.extend(number.to_le_bytes());
+        }
+    };
+    let reading = Imu {
+        gyro: Vector3::new(0.25_f32, 0.0, -0.5),
+        accel: Vector3::new(0.0, 0.0, 9.806_65),
+    };
+    let numbers = [0.25, 0.0, -0.5, 0.0, 0.0, 9.806_65];
+    let at = |micros| Instant::from_micros(micros);
+
+    // Lying flat, with exact figures for the noise.
+    let noise = Noise {
+        gyro: 0.0,
+        drift: 0.0,
+        accel: 0.0,
+        arm: 0.0,
+    };
+    let mut filter = AttitudeFilter::new(noise).with_bias(Vector3::new(1.0, 2.0, 3.0), 0.5);
+    let _: Option<Sample<_>> = filter.ride(Sample::new(at(300), reading));
+    let mut expected = vec![1]; // it knows something
+    expected.extend([0xAC, 0x02]); // 300 µs, in groups of 7 bits
+    floats(&mut expected, &[0.0, 0.0, 0.0, 1.0]); // the orientation: x, y, z, w
+    floats(&mut expected, &[1.0, 2.0, 3.0]); // the bias
+    for i in 0..36 {
+        // The covariance. Only the bias is uncertain.
+        let bias = [21, 28, 35].contains(&i);
+        floats(&mut expected, &[if bias { 0.25 } else { 0.0 }]);
+    }
+    floats(&mut expected, &numbers[..3]); // the gyroscope
+    floats(&mut expected, &[0.0; 3]); // how it changes
+    expected.extend([0xAC, 0x02, 0xAC, 0x02, 1]); // at rest since, until, readings
+    floats(&mut expected, &numbers);
+    expected.push(0); // late readings
+    assert_eq!(postcard::to_allocvec(&filter.state()).unwrap(), expected);
+
+    let mut calibrator = Calibrator::<f32>::new();
+    calibrator.ride(Either::Second(Sample::new(at(300), Start)));
+    calibrator.ride(Either::First(Sample::new(at(500), reading)));
+    calibrator.ride(Either::First(Sample::new(at(1_000), reading)));
+    let mut expected = vec![1, 0xAC, 0x02]; // it is running since 300 µs
+    expected.extend([1, 0xF4, 0x03, 0xE8, 0x07, 2]); // at rest from 500 to 1000 µs, with 2 readings
+    floats(&mut expected, &numbers);
+    expected.extend([0; 7]); // no position yet, and none of the six sides
+    assert_eq!(
+        postcard::to_allocvec(&calibrator.state()).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn without_its_memory_a_filter_would_not_repeat_itself() {
     // The reason for checkpoints. The same inputs, but starting from nothing.
     let input = signal(1_000);
-    let black_box = BlackBox::<M, 2_048>::new(0);
+    let black_box = BlackBox::<2_048>::new(0);
     let mut device = black_box.record(0, 10, LowPass::new(ms(5_000)));
     let outputs: Vec<_> = input.iter().filter_map(|s| device.ride(*s)).collect();
     black_box.freeze();
@@ -156,8 +326,33 @@ fn without_its_memory_a_filter_would_not_repeat_itself() {
 }
 
 #[test]
+fn after_a_restart_it_can_be_replayed_at_once() {
+    let black_box = BlackBox::<4_096>::new(1);
+    let filter = || LowPass::<f32>::new(ms(50));
+    let mut device = black_box.record(0, 100, filter());
+    let input = signal(200);
+    for sample in &input[..10] {
+        device.ride(*sample);
+    }
+    black_box.freeze();
+    // Ridden while frozen, so the memory changes without a trace.
+    device.ride(input[10]);
+    black_box.restart();
+    let outputs: Vec<_> = input[11..60]
+        .iter()
+        .filter_map(|s| device.ride(*s))
+        .collect();
+    black_box.freeze();
+    let bytes = image(&black_box);
+    let recording = Recording::parse(&bytes).unwrap();
+    let replayed = recording.replay::<Sample<f32>, _>(0, filter()).unwrap();
+    assert_eq!((replayed.skipped, replayed.mismatches), (0, 0));
+    assert_eq!(replayed.outputs, outputs);
+}
+
+#[test]
 fn a_different_program_is_noticed() {
-    let black_box = BlackBox::<M, 2_048>::new(42);
+    let black_box = BlackBox::<2_048>::new(42);
     let mut device = black_box.record(0, 10, LowPass::new(ms(100)));
     for s in signal(200) {
         device.ride(s);
@@ -207,7 +402,7 @@ impl Memory for Total {
 
 #[test]
 fn a_record_that_does_not_fit_is_counted_and_the_replay_recovers() {
-    let black_box = BlackBox::<M, 4_096, 64>::new(0);
+    let black_box = BlackBox::<4_096, 64>::new(0);
     let mut device = black_box.record(0, 1_000, Total::default());
     let sizes = [3, 5, 100, 7, 2];
     let outputs: Vec<_> = sizes
@@ -234,7 +429,7 @@ fn it_always_holds_the_latest_records_that_fit() {
     // Compared with a simple model, for many sizes of record.
     for seed in 0..200 {
         let mut rng = Rng::new(seed);
-        let black_box = BlackBox::<M, 300, 100>::new(0);
+        let black_box = BlackBox::<300, 100>::new(0);
         let mut model: VecDeque<(u8, Vec<u8>)> = VecDeque::new();
         let mut evicted = false;
         for i in 0..rng.bits() % 200 {
@@ -269,7 +464,7 @@ fn it_always_holds_the_latest_records_that_fit() {
 }
 
 fn small_recording() -> Vec<u8> {
-    let black_box = BlackBox::<M, 512>::new(0x0102_0304);
+    let black_box = BlackBox::<512>::new(0x0102_0304);
     black_box.note(1, &0xAB_u8);
     black_box.note(2, &Sample::new(Instant::from_ticks(300), 1.5_f32));
     black_box.freeze();
@@ -324,7 +519,7 @@ fn any_damage_is_noticed() {
 
 #[test]
 fn it_can_be_read_in_pieces_and_restarted() {
-    let black_box = BlackBox::<M, 200, 64>::new(0);
+    let black_box = BlackBox::<200, 64>::new(0);
     assert!(black_box.image().is_none(), "still running");
     for i in 0..100_u32 {
         black_box.note(0, &i);
@@ -354,7 +549,7 @@ fn it_can_be_read_in_pieces_and_restarted() {
 
 #[test]
 fn a_sample_takes_about_as_much_as_the_docs_say() {
-    let black_box = BlackBox::<M, 65_536>::new(0);
+    let black_box = BlackBox::<65_536>::new(0);
     // An hour after the start, 1 000 samples.
     let start = Instant::from_secs(3_600);
     for i in 0..1_000_u32 {
@@ -371,7 +566,7 @@ fn own_types_and_outputs_can_be_noted() {
     enum Fault {
         TooHot { degrees: f32 },
     }
-    let black_box = BlackBox::<M, 512>::new(0);
+    let black_box = BlackBox::<512>::new(0);
     black_box.note(9, &Fault::TooHot { degrees: 99.5 });
     {
         use std::pin::pin;
@@ -435,7 +630,7 @@ mod flash {
         }
 
         /// Uses up power. Returns whether there was enough.
-        fn spend(&mut self) -> bool {
+        const fn spend(&mut self) -> bool {
             let on = self.power > 0;
             self.power = self.power.saturating_sub(1);
             on
@@ -512,13 +707,13 @@ mod flash {
         }
     }
 
-    fn shelf(chip: Chip) -> Shelf<Chip, 128> {
+    const fn shelf(chip: Chip) -> Shelf<Chip, 128> {
         let end = chip.bytes.len() as u32;
         Shelf::new(chip, 0..end)
     }
 
     /// A recording that can be told apart by its version.
-    fn recorded(version: u32) -> BlackBox<M, 1_650, 64> {
+    fn recorded(version: u32) -> BlackBox<1_650, 64> {
         let black_box = BlackBox::new(version);
         for i in 0..400_u32 {
             black_box.note(0, &(version, i));

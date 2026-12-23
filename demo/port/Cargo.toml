@@ -1,0 +1,16 @@
+[package]
+name = "port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Stands in for the USB port of a chip"
+
+[dependencies]
+critical-section.workspace = true
+embassy-sync.workspace = true
+embedded-io-async.workspace = true
+
+[lints]
+workspace = true

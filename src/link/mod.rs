@@ -1,20 +1,39 @@
 //! Stream samples to a computer while the device runs.
 //!
-//! ```ignore
-//! static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7); // firmware version 7
+//! ```no_run
+//! # use embedded_io_async::Write;
+//! # use surf::{
+//! #     Rider, Sample, launch, link::Link, ops::LowPass, wave::{Broadcast, Overflow},
+//! # };
+//! # type Wave = Broadcast<Sample<f32>, 16, 1>;
+//! # static RAW: Wave = Wave::new(Overflow::DropOldest);
+//! # static SMOOTH: Wave = Wave::new(Overflow::DropOldest);
+//! # const fn my_filter() -> LowPass<f32> { todo!() }
+//! # struct Usb;
+//! # impl Usb { async fn wait_connection(&mut self) {} }
+//! # impl embedded_io_async::ErrorType for Usb { type Error = core::convert::Infallible; }
+//! # impl Write for Usb {
+//! #     async fn write(&mut self, bytes: &[u8]) -> Result<usize, Self::Error> { Ok(bytes.len()) }
+//! #     async fn flush(&mut self) -> Result<(), Self::Error> { Ok(()) }
+//! # }
+//! static LINK: Link<8_192> = Link::new(7); // firmware version 7
 //!
 //! // Send what a rider emits, next to its real output:
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
-//!     RAW.rx().unwrap(),
+//!     RAW.rx(),
 //!     my_filter(),
-//!     (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
+//!     (SMOOTH.tx(), LINK.tx("smooth")),
 //! ));
 //!
+//! # }
+//! # async fn stream(mut usb: Usb) {
 //! // Any `embedded_io_async::Write` will do: USB, a serial port, a network socket.
 //! loop {
 //!     usb.wait_connection().await;
 //!     LINK.run(&mut usb).await; // returns when the connection breaks
 //! }
+//! # }
 //! ```
 //!
 //! Then open it with the viewer in `view/`. Every channel describes its own name and type, so
@@ -28,25 +47,46 @@
 //! For large data such as images there is [`LinkTx::offer`]. It waits for room instead of
 //! pushing out other records, but not forever.
 //!
+//! # What holds until it changes
+//!
+//! A sample is sent once, so whoever connects later has missed it. For something like "the motor
+//! runs", use a [`State`] and [`Link::show`]. It is sent when it changes and then repeated about
+//! once per second, with the time since when it holds. The values of [`Setting`]s are reported in
+//! the same way. Repeats take part of the connection, so keep states small.
+//!
+//! The receiver tells repeats from news: a change yields one event, however often it is repeated.
+//!
 //! # Messages to the device
 //!
 //! A computer can change a [`Setting`] or give [`Commands`]. Both arrive as a source for a
-//! rider. The computer sends them with `Remote`, which needs the
-//! `std` feature, or with the viewer.
+//! rider. The computer sends them with the viewer, or with a program that uses `Client`. That needs
+//! the `std` feature.
 //!
-//! ```ignore
-//! static VALVE: Commands<CriticalSectionRawMutex, Valve> = Commands::new();
+//! ```no_run
+//! # use embedded_io_async::{Read, Write};
+//! # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema, serde::Deserialize};
+//! # static LINK: Link<8_192> = Link::new(7);
+//! # #[derive(serde::Deserialize, Schema)]
+//! # enum Valve { Open, Closed }
+//! # struct Pins;
+//! # impl Sink<Sample<Order<Valve>>> for Pins { async fn put(&mut self, _: Sample<Order<Valve>>) {} }
+//! static VALVE: Commands<Valve> = Commands::new();
 //!
+//! # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
 //! launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
-//! select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+//! # }
+//! # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
+//! LINK.connect(&mut usb_tx, &mut usb_rx).await; // both directions
+//! # }
 //! ```
 //!
 //! They are not encrypted, and anyone who can connect can send them.
 //!
 //! # The format
 //!
-//! It is the same in both directions. The stream consists of frames. Each one is encoded with COBS and ends with a zero byte, so a
-//! receiver that joins late or loses bytes finds the start of the next one. Inside:
+//! It is the same in both directions. The stream consists of frames. Each one is encoded with COBS
+//! and ends with a zero byte, so a receiver that joins late or loses bytes finds the start of the
+//! next one. Inside:
 //!
 //! | Bytes | Meaning |
 //! |---|---|
@@ -62,11 +102,16 @@
 //! Channel 255 carries messages about the stream itself. Receivers skip those that they do not
 //! know, which leaves room for more kinds.
 
+#[cfg(feature = "std")]
+mod client;
 mod inbox;
 #[cfg(feature = "std")]
 mod receiver;
 #[cfg(feature = "std")]
 mod remote;
+#[cfg(feature = "std")]
+mod shape;
+mod state;
 #[cfg(feature = "std")]
 mod value;
 
@@ -74,12 +119,15 @@ use core::{
     cell::RefCell,
     future::poll_fn,
     marker::PhantomData,
-    task::{Poll, Waker},
+    task::{Context, Poll, Waker},
 };
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::{MultiWakerRegistration, WakerRegistration},
 };
 use embassy_time::{Duration, Instant, TICK_HZ, Timer};
@@ -87,21 +135,27 @@ use embedded_io_async::{Read, Write};
 use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize};
 
+use crate::opaque::opaque;
 use crate::{
     Sample, Sink,
     black_box::CHECKSUM,
     codec::{Codec, Plain},
     def::{self, Definition},
+    narrow,
     ring::{FRAME as RING_FRAME, Ring, frame},
 };
+#[cfg(feature = "std")]
+pub use client::{Client, ClientError};
 use inbox::Envelope;
-pub use inbox::{Commands, Defined, Inbox, Kind, Order, Outcome, Setting, Ticket};
+pub use inbox::{Commands, Defined, Inbox, InputKind, Order, Outcome, Setting, Ticket};
 #[cfg(feature = "std")]
 pub use receiver::{Channel, Event, Input, Receiver};
 #[cfg(feature = "std")]
 pub use remote::{
     Answer, Difference, Mismatch, Reading, Receipt, Refusal, Remote, Reply, SendError,
 };
+use state::Repeat;
+pub use state::State;
 #[cfg(feature = "std")]
 pub use value::Value;
 
@@ -138,7 +192,7 @@ enum Control<'a> {
     Input {
         input: u8,
         name: &'a str,
-        kind: Kind,
+        kind: InputKind,
         schema: &'static NamedType,
     },
     /// A computer may send messages, with this `since` and in frames of up to `room` bytes.
@@ -157,6 +211,10 @@ enum Control<'a> {
     },
     /// That was everything: so many channels and inputs.
     Described { channels: u8, inputs: u8 },
+    /// The newest value of a channel that holds until it changes. The sample comes behind it.
+    State { channel: u8 },
+    /// The value of a setting. The sample comes behind it.
+    Setting { input: u8 },
 }
 
 /// Messages to the device about the stream itself. New ones go at the end.
@@ -166,13 +224,21 @@ enum Request {
     Join { client: u32 },
 }
 
+// Programs read from the port in one thread and draw in another.
+#[cfg(feature = "std")]
+const _: () = {
+    const fn can_move_to_another_thread<T: Send>() {}
+    can_move_to_another_thread::<Receiver>();
+    can_move_to_another_thread::<Remote>();
+};
+
 /// How many computers can send messages at the same time.
 const CLIENTS: usize = 4;
 
 /// A computer that has joined.
 #[derive(Clone, Copy)]
-struct Client {
-    client: u32,
+struct Guest {
+    id: u32,
     /// When it joined. After a restart of the device this is different, so that nothing from
     /// before is accepted.
     since: u64,
@@ -205,9 +271,11 @@ struct Entrance {
 struct Announcement {
     name: &'static str,
     schema: &'static NamedType,
+    /// Only if it is a state.
+    state: Option<&'static dyn Repeat>,
 }
 
-struct State<const BYTES: usize, const CHANNELS: usize> {
+struct Buffers<const BYTES: usize, const CHANNELS: usize> {
     ring: Ring<BYTES>,
     channels: heapless::Vec<Announcement, CHANNELS>,
     sender: WakerRegistration,
@@ -216,17 +284,22 @@ struct State<const BYTES: usize, const CHANNELS: usize> {
     lost: u32,
     sequence: u16,
     inputs: heapless::Vec<Entrance, CHANNELS>,
-    clients: heapless::Vec<Client, CLIENTS>,
+    clients: heapless::Vec<Guest, CLIENTS>,
     /// If it is full, the computers have to ask again.
     notes: heapless::Deque<Note, 8>,
     /// The longest frame that can be received.
     room: u32,
 }
 
-impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
+impl<const BYTES: usize, const CHANNELS: usize> Buffers<BYTES, CHANNELS> {
     fn note(&mut self, note: Note) {
+        // If there is no room, the computer gets no reply and asks again.
         let _ = self.notes.push_back(note);
         self.sender.wake();
+    }
+
+    const fn lose(&mut self, records: u32) {
+        self.lost = self.lost.saturating_add(records);
     }
 }
 
@@ -236,18 +309,22 @@ impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
 /// - `FRAME` is the size of the largest frame. A single sample has to fit into one. Sending
 ///   takes this much from the stack, twice.
 /// - `CHANNELS` is the largest number of channels.
+/// - `M` protects it. The default suits interrupts and several executors.
+///   `NoopRawMutex` does not work for sending, because it cannot be shared.
 pub struct Link<
-    M: RawMutex,
     const BYTES: usize,
     const FRAME: usize = 512,
     const CHANNELS: usize = 16,
+    M: RawMutex = CriticalSectionRawMutex,
 > {
-    state: Mutex<M, RefCell<State<BYTES, CHANNELS>>>,
+    state: Mutex<M, RefCell<Buffers<BYTES, CHANNELS>>>,
     version: u32,
 }
 
-impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
-    Link<M, BYTES, FRAME, CHANNELS>
+opaque!([const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex] Link<BYTES, FRAME, CHANNELS, M> as "Link", version);
+
+impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
+    Link<BYTES, FRAME, CHANNELS, M>
 {
     /// The largest frame before COBS adds its part.
     const PLAIN: usize = FRAME - FRAME / 254 - 2;
@@ -255,6 +332,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     const DATA: usize = Self::PLAIN - HEAD - RECORD_HEAD - CHECK;
 
     /// A link without channels. `version` is up to you and should change with the firmware.
+    #[must_use]
     pub const fn new(version: u32) -> Self {
         const {
             assert!(FRAME >= 64, "a frame needs some room");
@@ -263,7 +341,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             assert!(CHANNELS < CONTROL as usize, "too many channels");
         };
         Self {
-            state: Mutex::new(RefCell::new(State {
+            state: Mutex::new(RefCell::new(Buffers {
                 ring: Ring::new(),
                 channels: heapless::Vec::new(),
                 sender: WakerRegistration::new(),
@@ -279,7 +357,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut State<BYTES, CHANNELS>) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut Buffers<BYTES, CHANNELS>) -> R) -> R {
         self.state.lock(|state| f(&mut state.borrow_mut()))
     }
 
@@ -293,18 +371,65 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     ///
     /// If there are more channels than `CHANNELS`, if there is another one with this name, or if
     /// the description of the type does not fit into a frame.
-    pub fn tx<T: Serialize + Schema>(
-        &self,
-        definition: impl Into<def::Stream<T>>,
-    ) -> LinkTx<'_, T, Plain, M, BYTES, FRAME, CHANNELS> {
-        let (name, schema) = (definition.into().name(), T::SCHEMA);
+    pub fn tx<T: Serialize + Schema>(&self, definition: impl Into<def::Stream<T>>) -> LinkTx<'_, T>
+    where
+        M: Sync,
+    {
+        let channel = self.open(Announcement {
+            name: definition.into().name(),
+            schema: T::SCHEMA,
+            state: None,
+        });
+        LinkTx {
+            link: self,
+            channel,
+            codec: Plain,
+            item: PhantomData,
+        }
+    }
+
+    /// Opens a channel for a value that holds until it changes. See [`State`]. `definition`
+    /// comes from [`messages!`](crate::messages), or is just a name.
+    ///
+    /// # Panics
+    ///
+    /// For the same reasons as [`tx`](Self::tx), or if the value does not fit into a frame.
+    pub fn show<T: Clone + Serialize + Schema + Send>(
+        &'static self,
+        definition: impl Into<def::State<T>>,
+        state: &'static State<T, M>,
+    ) -> &'static State<T, M>
+    where
+        M: Sync,
+    {
+        let channel = self.open(Announcement {
+            name: definition.into().name(),
+            schema: T::SCHEMA,
+            state: Some(state),
+        });
+        assert!(
+            state
+                .repeat(channel, &mut [0; FRAME][..Self::DATA])
+                .is_some(),
+            "the value does not fit into a frame"
+        );
+        state.connect(self, channel);
+        state
+    }
+
+    fn open(&self, announcement: Announcement) -> u8 {
+        let Announcement { name, schema, .. } = announcement;
         let channel = self.with(|state| {
             let known = state.channels.iter().any(|c| c.name == name);
             assert!(!known, "two channels have the same name");
-            let channel = state.channels.len() as u8;
-            let added = state.channels.push(Announcement { name, schema });
+            let channel = narrow::to_u8(state.channels.len());
+            let added = state.channels.push(announcement);
             added.is_ok().then_some(channel)
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
         let channel = channel.expect("more channels than this `Link` has");
         let description = Control::Channel {
             channel,
@@ -315,12 +440,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             postcard::to_slice(&description, &mut [0; FRAME][..Self::DATA]).is_ok(),
             "the type is too complex to be described in one frame"
         );
-        LinkTx {
-            link: self,
-            channel,
-            codec: Plain,
-            item: PhantomData,
-        }
+        channel
     }
 
     /// Opens an input, so that a computer can send messages to `inbox`. Gives it back as the
@@ -332,8 +452,9 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     ///
     /// # Panics
     ///
-    /// If there are more inputs than `CHANNELS`, if there is another one with this name, or if
-    /// the description of a type does not fit into a frame.
+    /// If there are more inputs than `CHANNELS`, if there is another one with this name, if the
+    /// description of a type does not fit into a frame, or if the default of a setting does not
+    /// fit or does not pass its own check.
     pub fn rx<I: Defined>(
         &self,
         definition: impl Into<I::Definition>,
@@ -343,10 +464,14 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         let input = self.with(|state| {
             let known = state.inputs.iter().any(|input| input.name == name);
             assert!(!known, "two inputs have the same name");
-            let input = state.inputs.len() as u8;
+            let input = narrow::to_u8(state.inputs.len());
             let added = state.inputs.push(Entrance { name, inbox });
             added.is_ok().then_some(input)
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
         let input = input.expect("more inputs than this `Link` has");
         let (a, b) = Self::invitation(input, name, inbox);
         for description in [a, b] {
@@ -355,6 +480,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 "the type is too complex to be described in one frame"
             );
         }
+        inbox.verify(&mut [0; FRAME][..Self::DATA]);
         inbox
     }
 
@@ -381,16 +507,58 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         (answers, takes)
     }
 
+    /// Talks to a computer in both directions until the connection ends, and says why it did.
+    ///
+    /// Call it again after reconnecting. Only one task may run it at a time.
+    ///
+    /// ```no_run
+    /// # use embedded_io_async::{Read, Write};
+    /// # use surf::link::Link;
+    /// # static LINK: Link<8_192> = Link::new(7);
+    /// # async fn stream(mut usb_tx: impl Write, mut usb_rx: impl Read) {
+    /// loop {
+    ///     // Wait here until somebody is connected, if your port can tell.
+    ///     LINK.connect(&mut usb_tx, &mut usb_rx).await;
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// Messages can be as large as a frame, and this needs `FRAME` bytes of memory for them. To
+    /// save memory, or if there are no inputs, use [`run`](Self::run) and [`listen`](Self::listen).
+    pub async fn connect<W: Write, R: Read>(
+        &self,
+        to: W,
+        from: R,
+    ) -> Disconnected<W::Error, R::Error> {
+        let mut buffer = [0; FRAME];
+        match select(self.run(to), self.listen(from, &mut buffer)).await {
+            Either::First(error) => Disconnected::Sending(error),
+            Either::Second(Err(error)) => Disconnected::Receiving(error),
+            Either::Second(Ok(())) => Disconnected::Closed,
+        }
+    }
+
     /// Receives messages for all inputs, until the connection ends or fails.
     ///
-    /// Let it run next to [`run`](Self::run), which sends the answers. `buffer` has to be as
-    /// large as the largest message, plus 48 bytes.
+    /// Let it run next to [`run`](Self::run), which sends the answers, or use
+    /// [`connect`](Self::connect) for both. `buffer` has to be as large as the largest message,
+    /// plus 48 bytes.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use embassy_futures::select::select;
+    /// # use embedded_io_async::{Read, Write};
+    /// # use surf::link::Link;
+    /// # static LINK: Link<8_192> = Link::new(7);
+    /// # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
     /// select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+    /// # }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// The error of `from`, which usually means that the connection is gone.
     pub async fn listen<R: Read>(&self, mut from: R, buffer: &mut [u8]) -> Result<(), R::Error> {
-        self.with(|state| state.room = buffer.len() as u32);
+        self.with(|state| state.room = narrow::to_u32(buffer.len()));
         let mut chunk = [0; 64];
         let (mut size, mut overlong) = (0, false);
         loop {
@@ -446,7 +614,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     fn join(&self, client: u32) {
         let heard = Instant::now();
         self.with(|state| {
-            let known = state.clients.iter_mut().find(|c| c.client == client);
+            let known = state.clients.iter_mut().find(|c| c.id == client);
             let since = if let Some(known) = known {
                 known.heard = heard;
                 known.since
@@ -458,8 +626,9 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                     state.clients.swap_remove(oldest.unwrap_or(0));
                 }
                 let since = heard.as_ticks();
-                let _ = state.clients.push(Client {
-                    client,
+                // Cannot fail: there is room now.
+                let _ = state.clients.push(Guest {
+                    id: client,
                     since,
                     heard,
                 });
@@ -472,7 +641,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     fn deliver(&self, input: u8, envelope: &Envelope, data: &[u8]) {
         let now = Instant::now();
         let (client, number) = (envelope.client, envelope.number);
-        let known = |c: &&mut Client| (c.client, c.since) == (client, envelope.since);
+        let known = |c: &&mut Guest| (c.id, c.since) == (client, envelope.since);
         let entrance = self.with(|state| {
             let known = state.clients.iter_mut().find(known)?;
             known.heard = now;
@@ -522,7 +691,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             let Some(entrance) = self.with(|state| state.inputs.get(input).copied()) else {
                 break;
             };
-            let write = |to: &mut [u8]| entrance.inbox.answer(input as u8, to);
+            let write = |to: &mut [u8]| entrance.inbox.answer(narrow::to_u8(input), to);
             while entrance.inbox.due(None) && self.control_with(out, write).await? {}
         }
         Ok(())
@@ -543,17 +712,17 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         self.with(|state| state.lost)
     }
 
-    fn lose(&self, records: u32) {
-        self.with(|state| state.lost = state.lost.saturating_add(records));
-    }
-
     /// Puts a record into the buffer.
-    fn send(&self, channel: u8, item: &impl Serialize, codec: &impl Codec) {
+    fn push(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    ) {
         // In the buffer, a record starts with its codec.
         let mut buffer = [0; FRAME];
-        let size = postcard::to_slice(item, &mut buffer[1..=Self::DATA]).map(|data| data.len());
-        let Ok(size) = size else {
-            self.lose(1);
+        let Some(size) = write(&mut buffer[1..=Self::DATA]) else {
+            self.with(|state| state.lose(1));
             return;
         };
         let mut packed = [0; FRAME];
@@ -568,14 +737,14 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 .filter(|n| *n <= to.len())
             {
                 *id = codec.id();
-                [*a, *b] = (size as u16).to_le_bytes();
+                [*a, *b] = narrow::to_u16(size).to_le_bytes();
                 record = &packed[..3 + n];
             }
         }
         self.with(|state| {
             while state.ring.length + RING_FRAME + record.len() > BYTES {
                 state.ring.drop_oldest();
-                state.lost = state.lost.saturating_add(1);
+                state.lose(1);
             }
             if let Some(head) = frame(channel, 0, record.len()) {
                 state.ring.push(head, record);
@@ -607,7 +776,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                         if size + RECORD_HEAD + length - 1 + CHECK > Self::PLAIN {
                             break;
                         }
-                        let [a, b] = (length as u16 - 1).to_le_bytes();
+                        let [a, b] = narrow::to_u16(length - 1).to_le_bytes();
                         state.ring.read(RING_FRAME, &mut record[1..2]);
                         (record[0], record[2], record[3]) = (channel, a, b);
                         state.ring.read(RING_FRAME + 1, &mut record[4..3 + length]);
@@ -624,28 +793,11 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                     continue;
                 }
                 if let Err(error) = self.write(&mut out, &mut plain, size).await {
-                    self.lose(records);
+                    self.with(|state| state.lose(records));
                     return error;
                 }
             }
         }
-    }
-
-    /// Waits until a record of any size fits and a quarter of the buffer is still left for
-    /// others.
-    async fn room(&self) {
-        poll_fn(|cx| {
-            self.with(|state| {
-                let full = state.ring.length + RING_FRAME + FRAME + BYTES / 4;
-                if state.ring.length == 0 || full <= BYTES {
-                    Poll::Ready(())
-                } else {
-                    state.waiting.register(cx.waker());
-                    Poll::Pending
-                }
-            })
-        })
-        .await;
     }
 
     async fn something_to_send(&self) {
@@ -672,13 +824,13 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         self.control(out, &hello).await?;
         self.control(out, &Control::Lost(self.lost())).await?;
         for channel in 0..CHANNELS {
-            let Some(Announcement { name, schema }) =
+            let Some(Announcement { name, schema, .. }) =
                 self.with(|state| state.channels.get(channel).copied())
             else {
                 break;
             };
             let description = Control::Channel {
-                channel: channel as u8,
+                channel: narrow::to_u8(channel),
                 name,
                 schema,
             };
@@ -690,15 +842,33 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             else {
                 break;
             };
-            let (answers, takes) = Self::invitation(input as u8, name, inbox);
+            let (answers, takes) = Self::invitation(narrow::to_u8(input), name, inbox);
             self.control(out, &answers).await?;
             self.control(out, &takes).await?;
+            let write = |to: &mut [u8]| inbox.report(narrow::to_u8(input), to);
+            self.control_with(out, write).await?;
         }
         let described = self.with(|state| Control::Described {
-            channels: state.channels.len() as u8,
-            inputs: state.inputs.len() as u8,
+            channels: narrow::to_u8(state.channels.len()),
+            inputs: narrow::to_u8(state.inputs.len()),
         });
-        self.control(out, &described).await
+        self.control(out, &described).await?;
+        self.repeat();
+        Ok(())
+    }
+
+    /// Repeats every state. Not directly but through the buffer, so that nobody gets it before
+    /// older values that still wait there.
+    fn repeat(&self) {
+        for channel in 0..CHANNELS {
+            let Some(announcement) = self.with(|state| state.channels.get(channel).copied()) else {
+                break;
+            };
+            if let Some(state) = announcement.state {
+                let mut write = |to: &mut [u8]| state.repeat(narrow::to_u8(channel), to);
+                self.push(CONTROL, &Plain, &mut write);
+            }
+        }
     }
 
     async fn control<W: Write>(&self, out: &mut W, message: &Control<'_>) -> Result<(), W::Error> {
@@ -718,7 +888,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         let Some(size) = message(&mut plain[start..start + Self::DATA]) else {
             return Ok(false);
         };
-        let [a, b] = (size as u16).to_le_bytes();
+        let [a, b] = narrow::to_u16(size).to_le_bytes();
         plain[HEAD..start].copy_from_slice(&[CONTROL, 0, a, b]);
         self.write(out, &mut plain, start + size).await?;
         Ok(true)
@@ -749,30 +919,86 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     }
 }
 
+/// Why [`Link::connect`] has ended. `W` and `R` are the errors of the port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disconnected<W, R> {
+    /// Writing to the port failed.
+    Sending(W),
+    /// Reading from the port failed.
+    Receiving(R),
+    /// The other side has closed the connection.
+    Closed,
+}
+
+/// What a [`LinkTx`] needs from its [`Link`], whatever the sizes of that are.
+trait Outlet: Sync {
+    /// Puts a record into the buffer. `write` puts the data into a slice and returns its size.
+    fn record(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    );
+
+    /// Ready if a record of any size fits and a quarter of the buffer is still left for others.
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()>;
+
+    fn lose(&self, records: u32);
+
+    /// The largest data of a record.
+    fn most(&self) -> usize;
+}
+
+impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex + Sync> Outlet
+    for Link<BYTES, FRAME, CHANNELS, M>
+{
+    fn record(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    ) {
+        self.push(channel, codec, write);
+    }
+
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.with(|state| {
+            let full = state.ring.length + RING_FRAME + FRAME + BYTES / 4;
+            if state.ring.length == 0 || full <= BYTES {
+                Poll::Ready(())
+            } else {
+                state.waiting.register(cx.waker());
+                Poll::Pending
+            }
+        })
+    }
+
+    fn lose(&self, records: u32) {
+        self.with(|state| state.lose(records));
+    }
+
+    fn most(&self) -> usize {
+        Self::DATA
+    }
+}
+
 /// Sends samples through a [`Link`]. Made by [`Link::tx`].
 ///
-/// It never waits, so it can stand next to a rider's real output.
-pub struct LinkTx<
-    'a,
-    T,
-    C,
-    M: RawMutex,
-    const BYTES: usize,
-    const FRAME: usize,
-    const CHANNELS: usize,
-> {
-    link: &'a Link<M, BYTES, FRAME, CHANNELS>,
+/// It never waits, so it can stand next to a rider's real output. `C` is the codec.
+pub struct LinkTx<'a, T, C = Plain> {
+    // Not a `Link`, so that nobody has to repeat its sizes to keep one of these.
+    link: &'a dyn Outlet,
     channel: u8,
     codec: C,
     // So that a channel for `Strip<'static>` also takes shorter ones.
     item: PhantomData<fn() -> T>,
 }
 
-impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
-    LinkTx<'a, T, C, M, BYTES, FRAME, CHANNELS>
-{
+opaque!([T, C] LinkTx<'_, T, C> as "LinkTx", channel);
+
+impl<'a, T, C> LinkTx<'a, T, C> {
     /// Compresses this channel. Samples that would not get smaller are sent as they are.
-    pub fn with<D: Codec>(self, codec: D) -> LinkTx<'a, T, D, M, BYTES, FRAME, CHANNELS> {
+    pub fn with<D: Codec>(self, codec: D) -> LinkTx<'a, T, D> {
         LinkTx {
             link: self.link,
             channel: self.channel,
@@ -787,7 +1013,8 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
         T: Serialize,
         C: Codec,
     {
-        self.link.send(self.channel, sample, &self.codec);
+        let mut write = |to: &mut [u8]| postcard::to_slice(sample, to).ok().map(|data| data.len());
+        self.link.record(self.channel, &self.codec, &mut write);
     }
 
     /// Sends one sample as soon as there is room, without pushing out what others have sent.
@@ -799,8 +1026,9 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
         T: Serialize,
         C: Codec,
     {
+        let room = poll_fn(|cx| self.link.poll_room(cx));
         let room = matches!(
-            select(self.link.room(), Timer::after(patience)).await,
+            select(room, Timer::after(patience)).await,
             Either::First(())
         );
         if room {
@@ -812,18 +1040,13 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
     }
 
     /// The most bytes that a sample can have, including its timestamp.
-    pub const fn most(&self) -> usize {
-        Link::<M, BYTES, FRAME, CHANNELS>::DATA
+    #[must_use]
+    pub fn most(&self) -> usize {
+        self.link.most()
     }
 }
 
-impl<T, C, M, const BYTES: usize, const FRAME: usize, const CHANNELS: usize> Sink<Sample<T>>
-    for LinkTx<'_, T, C, M, BYTES, FRAME, CHANNELS>
-where
-    T: Serialize,
-    C: Codec,
-    M: RawMutex,
-{
+impl<T: Serialize, C: Codec> Sink<Sample<T>> for LinkTx<'_, T, C> {
     async fn put(&mut self, sample: Sample<T>) {
         self.send(&sample);
     }
@@ -831,16 +1054,15 @@ where
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 
     use super::*;
 
     #[test]
     fn the_quietest_computer_has_to_join_again() {
-        let link = Link::<NoopRawMutex, 512>::new(1);
+        let link = Link::<512>::new(1);
         let since = |client: u32| {
             link.with(|state| {
-                let client = state.clients.iter().find(|c| c.client == client);
+                let client = state.clients.iter().find(|c| c.id == client);
                 client.map(|c| c.since)
             })
         };

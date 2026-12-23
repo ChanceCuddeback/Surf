@@ -19,6 +19,7 @@ impl TimeError {
     pub const NONE: Self = Self(0);
 
     /// The largest error, as a duration.
+    #[must_use]
     pub const fn as_duration(self) -> Duration {
         Duration::from_ticks(self.0 as u64)
     }
@@ -55,6 +56,9 @@ pub struct Sample<T> {
     pub value: T,
 }
 
+// Waves copy samples a lot, so a change of this should not go unnoticed.
+const _: () = assert!(size_of::<Sample<f32>>() == 16);
+
 impl<T> Sample<T> {
     /// Pairs a value with its acquisition time, which is taken to be exact.
     pub const fn new(at: Instant, value: T) -> Self {
@@ -66,6 +70,7 @@ impl<T> Sample<T> {
     }
 
     /// States how far off the timestamp may be.
+    #[must_use]
     pub fn give_or_take(mut self, error: impl Into<TimeError>) -> Self {
         self.timing = error.into();
         self
@@ -100,6 +105,44 @@ impl<T: Interpolate> Sample<T> {
             .value
             .interpolate(&after.value, Fraction::new(part, whole))
     }
+}
+
+/// Tells readings that are late from a clock that went back.
+///
+/// Logic that moves forward in time has to drop what is older than its last reading. But if that one
+/// had a wrong timestamp from the future, everything after it would look old.
+#[cfg(feature = "nalgebra")]
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Late(u8);
+
+#[cfg(feature = "nalgebra")]
+impl Late {
+    /// So many old readings in a row mean that the last timestamp was wrong, and not these.
+    const MOST: u8 = 8;
+
+    /// Whether to drop a reading from `at`, if the last one was from `last`.
+    pub(crate) fn drops(&mut self, at: Instant, last: Instant) -> bool {
+        if at >= last {
+            self.0 = 0;
+            return false;
+        }
+        self.0 += 1;
+        if self.0 < Self::MOST {
+            return true;
+        }
+        self.0 = 0;
+        false
+    }
+}
+
+/// What the filters and controllers of `skeg` want to know about time.
+#[cfg(feature = "nalgebra")]
+pub(crate) fn elapsed<T: FloatCore>(since: Duration, error: TimeError) -> Option<skeg::Elapsed<T>> {
+    Some(skeg::Elapsed {
+        since_last: seconds(since)?,
+        give_or_take: seconds(error.as_duration())?,
+    })
 }
 
 /// Converts a duration to seconds in `T`, or `None` if `T` cannot hold it.

@@ -7,7 +7,6 @@ use std::{
 };
 
 use embassy_futures::join::join3;
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant};
 use surf::{
     Angle, Held, Pass, Ride, Rider, Sample, Source,
@@ -61,8 +60,8 @@ fn jittered(mut seed: u64, min: u64, max: u64, end: u64) -> Vec<u64> {
     let mut t = 0;
     while t < end {
         seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         t += min + (seed >> 33) % (max - min);
         times.push(t);
     }
@@ -303,21 +302,21 @@ fn late_and_repeated_samples_are_ignored() {
 #[test]
 fn works_across_waves_with_very_different_rates() {
     // 1 kHz against 20 Hz. The fast wave holds one slow period of samples.
-    let fast = Broadcast::<M, Sample<f64>, 64, 1>::new();
-    let slow = Broadcast::<M, Sample<f64>, 2, 1>::new();
+    let fast = Broadcast::<Sample<f64>, 64, 1>::new(Overflow::Block);
+    let slow = Broadcast::<Sample<f64>, 2, 1>::new(Overflow::Block);
     let mut out = vec![];
     {
         let align = Align::every(
             ms(10),
             (
-                Averaged::new(fast.rx().unwrap(), ms(1)),
-                Point::new(slow.rx().unwrap(), ms(50)),
+                Averaged::new(fast.rx(), ms(1)),
+                Point::new(slow.rx(), ms(50)),
             ),
         );
         let data = sampled((0..1_000).map(|i| i * 1_000), |t| t);
-        let a = Rider::new(Replay::new(data), Pass, fast.tx(Overflow::Block).unwrap());
+        let a = Rider::new(Replay::new(data), Pass, fast.tx());
         let data = sampled((0..21).map(|i| i * 50_000), |t| t);
-        let b = Rider::new(Replay::new(data), Pass, slow.tx(Overflow::Block).unwrap());
+        let b = Rider::new(Replay::new(data), Pass, slow.tx());
         let c = Rider::new(align, Pass, Collect(&mut out));
         assert!(run_until_stalled(pin!(join3(a.run(), b.run(), c.run()))).is_pending());
     }

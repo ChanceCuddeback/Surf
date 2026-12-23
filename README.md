@@ -40,19 +40,32 @@ resolved at compile time.
 `Ride` is plain synchronous code that never touches a clock. Time arrives inside
 each `Sample`, stamped at acquisition.
 
+The [rider guide](https://github.com/ChanceCuddeback/Surf/blob/main/docs/RIDERS.md) lists every
+input, logic and output that comes with the library, and shows how to write your own.
+
 ## Launching on Embassy
 
 Embassy tasks cannot be generic, so `launch!` writes the concrete task for you:
 
 ```rust,ignore
-static RAW: Broadcast<CriticalSectionRawMutex, Sample<f32>, 8, 2> = Broadcast::new();
+// Room for 8 samples and 2 receivers. If one of them is too slow, it misses the oldest.
+static RAW: Broadcast<Sample<f32>, 8, 2> = Broadcast::new(Overflow::DropOldest);
 
 launch!(spawner, acquire[adc: MyAdc] = Rider::new(
     Sampler::every(Duration::from_millis(10), adc),
     Pass,
-    RAW.tx(Overflow::DropOldest).unwrap(),
+    RAW.tx(),
+));
+launch!(spawner, filter = Rider::new(
+    RAW.rx(),
+    map(|volts| volts * 25.0).then(RollingMean::<f32, 8>::new()),
+    SMOOTH.tx(),
 ));
 ```
+
+A wave decides what happens when it is full: wait, or drop the newest or the oldest item. If you
+launch more receivers than it has room for, it panics at the start and says which number to
+raise.
 
 See [`demo/`](https://github.com/ChanceCuddeback/Surf/tree/main/demo) for a full
 fan controller that runs on your computer.
@@ -64,8 +77,8 @@ them into rows that all describe the same instant:
 
 ```rust,ignore
 let align = Align::every(Duration::from_millis(10), (
-    Averaged::new(GYRO.rx().unwrap(), Duration::from_millis(3)),   // 1 kHz vector
-    Point::new(ATTITUDE.rx().unwrap(), Duration::from_millis(60)), // 20 Hz quaternion
+    Averaged::new(GYRO.rx(), Duration::from_millis(3)),   // 1 kHz vector
+    Point::new(ATTITUDE.rx(), Duration::from_millis(60)), // 20 Hz quaternion
 ));
 launch!(spawner, control = Rider::new(align, MyController::new(), MOTORS.tx()));
 ```
@@ -92,9 +105,9 @@ fast or slow, and drifts. `Synced` translates it to local time:
 ```rust,ignore
 let spec = ClockSpec::new(40_000, 24, 10_000);       // 25 us ticks, 24 bits, 1%
 launch!(spawner, sync = Rider::new(
-    IMU.rx().unwrap(),                               // `Stamped` values
+    IMU.rx(),                                        // `Stamped` values
     Synced::new(spec, ms(0)..=ms(8), ms(2)),         // delay range, largest error
-    IMU_LOCAL.tx(Overflow::DropOldest).unwrap(),     // ordinary `Sample`s
+    IMU_LOCAL.tx(),                                  // ordinary `Sample`s
 ));
 ```
 
@@ -119,9 +132,9 @@ let sensors = (
 let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 100.0);
 
 launch!(spawner, fuse = Rider::new(
-    InOrder::new(BARO.rx().unwrap(), CLIMB.rx().unwrap()),
+    InOrder::new(BARO.rx(), CLIMB.rx()),
     Kalman::new(motion, sensors, start).with_gate(4.0),  // ignore glitches
-    STATE.tx(Overflow::DropOldest).unwrap(),             // read by several riders
+    STATE.tx(),                                          // read by several riders
 ));
 ```
 
@@ -135,6 +148,25 @@ launch!(spawner, fuse = Rider::new(
   noise figures are right.
 - Implement `Motion` or `SensorModel` yourself for nonlinear physics.
 
+## Controlling something
+
+`control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg),
+such as a PID, an LQR or an LQG:
+
+```rust,ignore
+let gains = Gains { proportional: 8.0, integral: 0.5, derivative: 0.0 };
+let to_60 = map(|measured: f32| Tracking { target: 60.0, measured });
+
+launch!(spawner, control = Rider::new(
+    TEMPERATURE.rx(),
+    to_60.then(Timed::new(Pid::new(gains, 0.0, 100.0))), // 0 to 100 % power
+    POWER.tx(),
+));
+```
+
+The division of labor: skeg does the math and has no clock. crabsurf has the timestamps, moves the
+data, records it, and switches things off. See `surf::control`.
+
 ## Deciding when it is safe to decide
 
 Each `Sample` states how far off its timestamp may be. Clock sync and slow reads fill
@@ -142,9 +174,9 @@ that in, and operators pass it on. An `Uncertain` value also knows its own stand
 deviation, so a decision can wait until it is sure:
 
 ```rust,ignore
-let height = ride_fn(|s: Sample<Fused<f32, 2>>| Some(s.map(|f| f.estimate.element(0))));
+let height = map(|fused: Fused<f32, 2>| fused.estimate.element(0));
 launch!(spawner, decide = Rider::new(
-    STATE.rx().unwrap(),
+    STATE.rx(),
     height.then(Threshold::new(1.0, 2.0).when_sure(2.33)),  // 99%
     LANDING_GEAR.tx(),
 ));
@@ -164,12 +196,13 @@ const PRESSURE: Checks<f32, 64> = Checks::new()
     .shift(1.0)            // the median moved by this many noise levels
     .scale(2.5);           // the noise grew or shrank by this factor
 
-launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
-    .watched("pressure", WARNINGS.tx(Overflow::DropOldest), PRESSURE));
+launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx())
+    .watched("pressure", WARNINGS.tx(), PRESSURE));
 ```
 
 You get one warning when a check begins to fail and one when it is over. They are samples in a
-wave, so a rider can log them, stream them, or turn everything off. See `surf::watch` for which
+wave, so a rider can log or stream them. To turn everything off, put the decision next to the queue:
+`(ride_fn(decide).put_into(&HALT), WARNINGS.tx())`. See `surf::watch` for which
 check finds what, and for safe limits by window size.
 
 With a filter there is an even better judge, because it knows what a sensor should read.
@@ -178,9 +211,9 @@ or low, scatters more than it should, or goes suspiciously quiet:
 
 ```rust,ignore
 launch!(spawner, watch = Rider::new(
-    STATE.rx().unwrap(),
+    STATE.rx(),
     Health::<f32, 2>::new(100, 4.0),  // 2 sensors, judged on every 100 readings of each
-    ALARMS.tx(Overflow::DropOldest),
+    ALARMS.tx(),
 ));
 ```
 
@@ -216,7 +249,7 @@ A `Halt` is a latch that any code can trip, including an interrupt. Guarded ride
 whatever they are doing, even a write that is stuck, and make their output safe:
 
 ```rust,ignore
-static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new(); // guards 1 rider
+static HALT: Halt<Fault, 1> = Halt::new(); // guards 1 rider
 
 impl SafeState for Heater {
     async fn make_safe(&mut self) {
@@ -224,9 +257,9 @@ impl SafeState for Heater {
     }
 }
 
-launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
     .guarded_by(&HALT)
-    .within(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
+    .trip_if_idle(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
 
 HALT.trip(Fault::TooHot);
 ```
@@ -245,12 +278,12 @@ freeze it, save it to flash, and replay it on your computer through the same log
 
 ```rust,ignore
 // On the device
-static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
+static BLACK_BOX: BlackBox<16_384> = BlackBox::new(7);
 
 launch!(spawner, filter = Rider::new(
-    RAW.rx().unwrap(),
+    RAW.rx(),
     BLACK_BOX.record(0, 100, my_filter()), // a checkpoint every 100 items
-    SMOOTH.tx(Overflow::DropOldest).unwrap(),
+    SMOOTH.tx(),
 ));
 
 HALT.tripped().await;
@@ -275,14 +308,14 @@ cannot be recorded, because they might have memory that nobody can see.
 Send what a rider emits to your computer, next to its real output:
 
 ```rust,ignore
-static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+static LINK: Link<8_192> = Link::new(7);
 
 launch!(spawner, filter = Rider::new(
-    RAW.rx().unwrap(),
+    RAW.rx(),
     my_filter(),
-    (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
+    (SMOOTH.tx(), LINK.tx("smooth")),
 ));
-LINK.run(&mut usb).await; // or a serial port, or a network socket
+LINK.connect(usb_tx, usb_rx).await; // or a serial port, or a network socket
 ```
 
 Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Surf/tree/main/view),
@@ -296,13 +329,23 @@ try it without hardware: `cd demo && cargo run --bin robot`.
 Cameras work too: images travel in strips, wait for room instead of pushing out other data,
 and appear in the viewer. See `surf::camera`, or run `cargo run --bin camera` in `demo`.
 
+Some values hold until they change, such as whether a motor runs. The link repeats them, so that a
+program that connects late knows them within a second:
+
+```rust,ignore
+static RUNS: State<bool> = State::new(false);
+
+LINK.show("motor", &RUNS); // once, at the start
+RUNS.set(true);            // from anywhere
+```
+
 It works in both directions. A computer can change settings and give commands, and a rider or a
 function reacts to them:
 
 ```rust,ignore
-static GAIN: Setting<CriticalSectionRawMutex, f32> =
-    Setting::checked(|gain| (0.0..=2.0).contains(gain));
-static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+static GAIN: Setting<f32> =
+    Setting::new(0.5).checked(|gain| (0.0..=2.0).contains(gain));
+static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 LINK.rx("valve", &VALVE).serve(async |valve| pins.turn(valve).await).await;
@@ -315,16 +358,30 @@ both sides:
 surf::messages! {
     pub PUMP: Pump {
         temperature: Stream<f32>,
+        runs: State<bool>,
         gain: Setting<f32>,
         valve: Command<Valve, Result<(), Jammed>>,
     }
 }
 
 LINK.rx(PUMP.valve, &VALVE);                                   // firmware
-remote.send(PUMP.valve, &Valve::Close, limit, now)?;           // computer
+pump.send(PUMP.valve, &Valve::Close, limit)?;                  // computer
 ```
 
 See [docs/SHARED_MESSAGES.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/SHARED_MESSAGES.md).
+
+Your own program on the computer needs only a few lines:
+
+```rust,ignore
+let mut pump = Client::tcp("192.168.1.20:9870", &PUMP)?; // or `connect` with a serial port
+loop {
+    pump.poll(|event| {
+        if let Some(reading) = PUMP.temperature.read(event) {
+            println!("{:.1} C", reading.value);
+        }
+    })?;
+}
+```
 
 Type `gain 0.5` in the viewer's terminal to send it. A command is carried out at most once, and
 the answer says whether it was, even if the connection drops data or the device restarts.
@@ -352,20 +409,23 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Waves** with an explicit `Overflow` policy (`Block`, `DropNewest`,
   `DropOldest`) and a count of what was lost.
 - **Timing events:** `Sampler` for periodic reads, `Ticks` for periodic work, and
-  `Watchdog` to turn a silent sensor into an event.
+  `Timeout` to turn a silent sensor into an event.
 - **Several inputs** as they arrive through `Merge`, sorted by timestamp through
   `InOrder`, or on one timeline through `Align`.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
-- **Checks on every rider** through `watched`: range, jumps, gaps, spread, median shift and
+- **3D orientation** from a gyroscope and an accelerometer through `AttitudeFilter`, and a guided
+  calibration of both through `Calibrator` and `Compensate`.
+- **Checks on every rider** through `watched`: range, jumps, intervals, spread, median shift and
   more, each one only if you want it.
 - **Messages to the device** through `Setting` and `Commands`.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
+- **Counters** for every reading that a filter, an alignment or a clock sync has to drop.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
-  `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
+  `Decimate`, `map`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
 - **Safe shutdown** through `Halt`, with time limits and supervision.
 - **Live streaming** to a viewer, over any connection.
@@ -380,8 +440,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - A sink that blocks delays only its own rider. Give slow storage its own rider
   and a wave deep enough to cover the stall.
 - `Synced` uses `f64`, which most microcontrollers compute in software. `Kalman` works
-  with `f32`, but multiplies many matrices per reading. Neither has been measured on
-  real chips yet.
+  with `f32`, but multiplies many matrices per reading, and so does `AttitudeFilter`. None of them
+  has been measured on real chips yet.
 - Operators need `f32` or `f64`. Fixed-point is not supported yet.
 
 ## Roadmap
@@ -405,12 +465,14 @@ cargo test --features std,flash,heatshrink
 cd demo && cargo run
 ```
 
+The conventions are in [AGENTS.md](AGENTS.md) and [docs/RUST_RULES.md](docs/RUST_RULES.md).
+
 New work goes to the `dev` branch through pull requests. `main` only gets what has proven
 itself on `dev`. Both need passing checks.
 
 ## Examples
 
-All of them run on a computer without any hardware, in the `demo` folder:
+These run on a computer without any hardware, in the `demo` folder:
 
 | Example | Start | Listen |
 |---|---|---|
@@ -418,6 +480,14 @@ All of them run on a computer without any hardware, in the `demo` folder:
 | a fan controller that can be controlled | `cargo run` | `cargo run --bin subscriber`, or `plotter` |
 | a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
 | a camera | `cargo run --bin camera` | the viewer in `view` |
+| a pendulum that balances on a cart | `cargo run --bin cartpole` | it draws itself |
+| an artificial horizon | `cargo run --bin horizon` | look at `horizon.png` and `calibration.png` |
+
+The horizon also has firmware for a real board with a motion sensor and a round screen, the
+[Waveshare ESP32-S3-LCD-1.28](boards/esp32-s3-lcd-1.28/README.md).
+
+Without a board, [an emulated Cortex-M4F](boards/emulated/README.md) runs riders, and shows how many
+instructions and bytes they take.
 
 ## License
 

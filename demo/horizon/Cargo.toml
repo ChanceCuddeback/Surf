@@ -1,0 +1,19 @@
+[package]
+name = "horizon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Draws an artificial horizon for a small round screen"
+
+# This also has to compile for chips, so nothing here may need `std`.
+[dependencies]
+crabsurf.workspace = true
+# Without the workspace's clock, which needs `std`.
+embassy-time = "0.5"
+embedded-graphics.workspace = true
+heapless = "0.9"
+
+[lints]
+workspace = true

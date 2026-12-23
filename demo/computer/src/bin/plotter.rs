@@ -2,14 +2,21 @@
 //!
 //! `cargo run --bin plotter` in the `demo` folder, while the controller runs there.
 
-use fan_computer::{Action, Device, Plot};
+use std::{net::TcpStream, time::Duration};
+
+use anyhow::Context;
+use fan_computer::{Action, Plot};
 use fan_messages::FAN;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use std::time::Duration;
+use surf::link::Client;
+
+/// The controller must not start with a message that is older than this.
+const LIMIT: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
     let mut plot = Plot::default();
-    let mut device = Device::connect("127.0.0.1:9870", &FAN, |event| plot.hear(event))?;
+    let device = Client::tcp("127.0.0.1:9870", &FAN);
+    let mut device = device.context("start the controller first, with `cargo run`")?;
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, &mut device, &mut plot);
     ratatui::restore();
@@ -18,7 +25,7 @@ fn main() -> anyhow::Result<()> {
 
 fn run(
     terminal: &mut ratatui::DefaultTerminal,
-    device: &mut Device,
+    device: &mut Client<TcpStream>,
     plot: &mut Plot,
 ) -> anyhow::Result<()> {
     let (mut limit, mut peak, mut stop) = (None, None, None);
@@ -34,21 +41,20 @@ fn run(
             }
             match plot.key(key) {
                 Some(Action::Quit) => return Ok(()),
-                Some(Action::Limit(value)) => limit = Some(device.send(FAN.fan_on_above, &value)?),
-                Some(Action::Peak) => peak = Some(device.send(FAN.peak, &())?),
-                Some(Action::Stop) => stop = Some(device.send(FAN.stop, &())?),
+                Some(Action::Limit(value)) => limit = Some(device.send(FAN.limit, &value, LIMIT)?),
+                Some(Action::Peak) => peak = Some(device.send(FAN.peak, &(), LIMIT)?),
+                Some(Action::Stop) => stop = Some(device.send(FAN.stop, &(), LIMIT)?),
                 None => {}
             }
         }
         // Every answer has the type from the definition.
-        let remote = &mut device.remote;
-        if let Some(answer) = limit.and_then(|receipt| remote.answer_to(receipt)) {
+        if let Some(answer) = limit.and_then(|receipt| device.answer_to(receipt)) {
             plot.say(format!("limit: {answer}"));
         }
-        if let Some(answer) = peak.and_then(|receipt| remote.answer_to(receipt)) {
+        if let Some(answer) = peak.and_then(|receipt| device.answer_to(receipt)) {
             plot.peak(&answer);
         }
-        if let Some(answer) = stop.and_then(|receipt| remote.answer_to(receipt)) {
+        if let Some(answer) = stop.and_then(|receipt| device.answer_to(receipt)) {
             plot.say(format!("stop: {answer}"));
         }
         terminal.draw(|frame| plot.draw(frame))?;
