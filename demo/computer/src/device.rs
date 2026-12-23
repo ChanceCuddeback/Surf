@@ -21,20 +21,20 @@ pub struct Device {
     /// Sends messages and keeps the answers.
     pub remote: Remote,
     buffer: Vec<u8>,
+    /// What arrived while connecting. The first [`poll`](Self::poll) hands it over.
+    early: Vec<u8>,
 }
 
 impl Device {
     /// Connects, and makes sure that the device has the same definitions as this program.
-    /// `each` gets what the device sends meanwhile.
+    ///
+    /// Nothing gets lost: what the device sends meanwhile comes with the first
+    /// [`poll`](Self::poll).
     ///
     /// # Errors
     ///
     /// If there is no device, if it says nothing, or if its definitions are different.
-    pub fn connect(
-        address: &str,
-        messages: &impl Messages,
-        mut each: impl FnMut(&Event<'_>),
-    ) -> anyhow::Result<Self> {
+    pub fn connect(address: &str, messages: &impl Messages) -> anyhow::Result<Self> {
         let port = TcpStream::connect(address);
         let port = port.with_context(|| {
             format!("nothing at {address}. Start the controller with `cargo run` in `demo`")
@@ -46,10 +46,16 @@ impl Device {
             receiver: Receiver::new(),
             remote: Remote::new(),
             buffer: vec![0; 16 * 1024],
+            early: vec![],
         };
+        let mut receiver = Receiver::new();
         let start = Instant::now();
         loop {
-            device.poll(&mut each)?;
+            let size = device.read()?;
+            let now = Instant::now();
+            let bytes = &device.buffer[..size];
+            receiver.feed(bytes, |event| device.remote.hear(&event, now));
+            device.early.extend(bytes);
             match device.remote.check(messages) {
                 Some(differences) if differences.is_empty() => return Ok(device),
                 Some(differences) => {
@@ -71,12 +77,11 @@ impl Device {
     ///
     /// If the connection is gone.
     pub fn poll(&mut self, mut each: impl FnMut(&Event<'_>)) -> anyhow::Result<()> {
-        let size = match self.port.read(&mut self.buffer) {
-            Ok(0) => bail!("the device hung up"),
-            Ok(size) => size,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => 0,
-            Err(error) => return Err(error.into()),
-        };
+        // The remote has heard these already.
+        let early = std::mem::take(&mut self.early);
+        self.receiver.feed(&early, |event| each(&event));
+
+        let size = self.read()?;
         let now = Instant::now();
         self.receiver.feed(&self.buffer[..size], |event| {
             self.remote.hear(&event, now);
@@ -84,6 +89,15 @@ impl Device {
         });
         self.port.write_all(&self.remote.due(now))?;
         Ok(())
+    }
+
+    fn read(&mut self) -> anyhow::Result<usize> {
+        match self.port.read(&mut self.buffer) {
+            Ok(0) => bail!("the device hung up"),
+            Ok(size) => Ok(size),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(0),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Sends a message that the device has to start with within a second.

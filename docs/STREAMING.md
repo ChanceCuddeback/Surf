@@ -179,6 +179,34 @@ first line and does not straighten it.
 USB at full speed, which most microcontrollers have, carries less than 1.5 MB/s. A serial
 port at 921 600 baud carries 0.09 MB/s.
 
+## Values that hold
+
+A sample is sent once. Whoever connects later has missed it, and so has everybody if it gets lost.
+For values that hold until they change, there is `State`:
+
+```rust
+static RUNS: State<bool> = State::new(false);
+
+LINK.show("motor", &RUNS); // once, at the start
+RUNS.set(true);            // from anywhere, or as the output of a rider
+```
+
+- Every change is sent at once. The newest value is repeated about once per second, with the time
+  since when it holds. So a lost change is repaired within a second.
+- A program gets each change as one event, `Event::Sample`, no matter how often it is repeated.
+  The repeats are `Event::Unchanged`.
+- Settings report their value in the same way, as `Event::Setting`, whoever has changed them.
+- The viewer draws them as steps. Settings are below `settings/`.
+- Older viewers skip the repeats and show the rest as before.
+- Every state costs its size plus about 12 bytes per second. Keep them small.
+- Timestamps must not go backwards, or a repeat may be taken for an old value.
+
+This was tested with 300 simulated devices whose connection lost 30% of all frames. After a second
+without losses, every listener knew the right values, and none had heard something twice.
+
+For a fault, let a rider pass on why a `Halt` was tripped:
+`Rider::new(&HALT, map(Some), &FAULT)` with a `State<Option<Fault>>`.
+
 ## Messages to the device
 
 A computer can change settings and give commands. On the device they arrive as a source, so a
@@ -186,7 +214,7 @@ rider reacts to a message the way it reacts to a sensor.
 
 ```rust
 static GAIN: Setting<f32> =
-    Setting::checked(|gain| (0.0..=2.0).contains(gain));
+    Setting::new(0.5).checked(|gain| (0.0..=2.0).contains(gain));
 static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
@@ -265,7 +293,9 @@ same clock tick as in the run before.
 
 ### Good to know
 
-- Settings are gone after a restart, so have a default on the device.
+- After a restart, a setting has its default again. A rider that listens to a setting gets the
+  default first, so choose one that is safe.
+- If nothing is a good default, use an `Option`: `Setting::new(None)`.
 - `CAP` is the number of commands that can wait. A finished one also keeps its place until its
   time limit or until the next one from the same computer. If several computers send
   commands, use short time limits.

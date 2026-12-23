@@ -9,7 +9,7 @@ use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
     let mut plot = Plot::default();
-    let mut device = Device::connect("127.0.0.1:9870", &FAN, |event| plot.hear(event))?;
+    let mut device = Device::connect("127.0.0.1:9870", &FAN)?;
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, &mut device, &mut plot);
     ratatui::restore();
@@ -34,7 +34,7 @@ fn run(
             }
             match plot.key(key) {
                 Some(Action::Quit) => return Ok(()),
-                Some(Action::Limit(value)) => limit = Some(device.send(FAN.fan_on_above, &value)?),
+                Some(Action::Limit(value)) => limit = Some(device.send(FAN.limit, &value)?),
                 Some(Action::Peak) => peak = Some(device.send(FAN.peak, &())?),
                 Some(Action::Stop) => stop = Some(device.send(FAN.stop, &())?),
                 None => {}

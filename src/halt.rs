@@ -126,7 +126,9 @@ struct Seat {
 }
 
 struct State<F, const RIDERS: usize> {
-    cause: Option<F>,
+    cause: Option<Sample<F>>,
+    /// Whether the cause has gone to a rider.
+    told: bool,
     /// How many seats are taken.
     taken: usize,
     seats: [Seat; RIDERS],
@@ -170,6 +172,7 @@ impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
         Self {
             state: Mutex::new(RefCell::new(State {
                 cause: None,
+                told: false,
                 taken: 0,
                 seats: [const {
                     Seat {
@@ -198,7 +201,7 @@ impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
             if state.cause.is_some() {
                 return false;
             }
-            state.cause = Some(cause);
+            state.cause = Some(Sample::new(Instant::now(), cause));
             state.wake_riders();
             state.supervisor.wake();
             state.witness.wake();
@@ -208,17 +211,21 @@ impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
 
     /// Why it was tripped, or `None` if it was not.
     pub fn cause(&self) -> Option<F> {
-        self.with(|state| state.cause.clone())
+        self.with(|state| Some(state.cause.as_ref()?.value.clone()))
     }
 
-    /// Waits until it is tripped and returns the cause, for instance to log it.
+    /// Waits until it is tripped and returns the cause.
     ///
-    /// Only one task may wait here at a time. [`supervise`](Self::supervise) does not count.
+    /// Only one task may wait here at a time. [`supervise`](Self::supervise) does not count, but a
+    /// rider with this `Halt` as its source does.
     pub async fn tripped(&self) -> F {
         poll_fn(|cx| {
             self.with(|state| {
                 state.witness.register(cx.waker());
-                state.cause.clone().map_or(Poll::Pending, Poll::Ready)
+                match &state.cause {
+                    Some(cause) => Poll::Ready(cause.value.clone()),
+                    None => Poll::Pending,
+                }
             })
         })
         .await
@@ -343,6 +350,39 @@ impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
 impl<F: Clone, const RIDERS: usize, M: RawMutex> Default for Halt<F, RIDERS, M> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Yields the cause and when it was tripped, once. For a rider that reports it:
+///
+/// ```no_run
+/// # use surf::{Rider, halt::Halt, launch, link::State, ops::map};
+/// # #[derive(Clone, serde::Serialize)]
+/// # enum Fault { TooHot }
+/// static HALT: Halt<Fault, 1> = Halt::new();
+/// static FAULT: State<Option<Fault>> = State::new(None);
+///
+/// # fn start(spawner: embassy_executor::Spawner) {
+/// launch!(spawner, report = Rider::new(&HALT, map(Some), &FAULT));
+/// # }
+/// ```
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Source for &Halt<F, RIDERS, M> {
+    type Item = Sample<F>;
+
+    async fn next(&mut self) -> Sample<F> {
+        poll_fn(|cx| {
+            self.with(|state| {
+                state.witness.register(cx.waker());
+                match &state.cause {
+                    Some(cause) if !state.told => {
+                        state.told = true;
+                        Poll::Ready(cause.clone())
+                    }
+                    _ => Poll::Pending,
+                }
+            })
+        })
+        .await
     }
 }
 

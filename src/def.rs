@@ -9,6 +9,7 @@
 //!         /// In degrees Celsius.
 //!         temperature: Stream<f32>,
 //!         pressure: Stream<f32> = "pump/pressure", // if the name is not a Rust name
+//!         runs: State<bool>,
 //!         gain: Setting<f32>,
 //!         turns: Command<u16, bool>,
 //!     }
@@ -18,7 +19,8 @@
 //! | Kind | Direction | On the device |
 //! |---|---|---|
 //! | [`Stream<T>`](Stream) | from the device | [`Link::tx`](crate::link::Link::tx) |
-//! | [`Setting<T>`](Setting) | to the device, the newest counts | [`Link::rx`](crate::link::Link::rx) with a [`link::Setting`](crate::link::Setting) |
+//! | [`State<T>`](State) | from the device, repeated for those who connect late | [`Link::show`](crate::link::Link::show) with a [`link::State`](crate::link::State) |
+//! | [`Setting<T>`](Setting) | to the device, the newest counts. Reported to everyone. | [`Link::rx`](crate::link::Link::rx) with a [`link::Setting`](crate::link::Setting) |
 //! | [`Command<T, R>`](Command) | to the device, answered with `R` | [`Link::rx`](crate::link::Link::rx) with [`link::Commands`](crate::link::Commands) |
 //!
 //! ```no_run
@@ -64,7 +66,7 @@
 //!
 //! ```compile_fail,E0277
 //! surf::messages! { pub PUMP: Pump { gain: Setting<f32> } }
-//! static GAIN: surf::link::Setting<u8> = surf::link::Setting::new();
+//! static GAIN: surf::link::Setting<u8> = surf::link::Setting::new(1);
 //! fn f(link: &surf::link::Link<1024>) {
 //!     link.rx(PUMP.gain, &GAIN);
 //! }
@@ -80,7 +82,7 @@
 //!
 //! ```
 //! surf::messages! { pub PUMP: Pump { gain: Setting<f32>, gain_now: Stream<f32> = "gain" } }
-//! static GAIN: surf::link::Setting<f32> = surf::link::Setting::new();
+//! static GAIN: surf::link::Setting<f32> = surf::link::Setting::new(1.0);
 //! fn f(
 //!     link: &surf::link::Link<1024>,
 //!     remote: &mut surf::link::Remote,
@@ -160,6 +162,10 @@ definition! {
     Stream<T>, true
 }
 definition! {
+    /// A value of the device that holds until it changes. Those who connect late get it too.
+    State<T>, true
+}
+definition! {
     /// A value that a computer can change. Only the newest counts.
     Setting<T>, false
 }
@@ -186,6 +192,8 @@ pub struct Description {
 pub enum Kind {
     /// See [`Stream`].
     Stream,
+    /// See [`State`].
+    State,
     /// See [`Setting`].
     Setting,
     /// See [`Command`].
@@ -203,6 +211,17 @@ impl<T: Schema> Definition for Stream<T> {
         Description {
             name: self.name,
             kind: Kind::Stream,
+            schema: T::SCHEMA,
+            answer: <()>::SCHEMA,
+        }
+    }
+}
+
+impl<T: Schema> Definition for State<T> {
+    fn describe(&self) -> Description {
+        Description {
+            name: self.name,
+            kind: Kind::State,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }

@@ -47,6 +47,15 @@
 //! For large data such as images there is [`LinkTx::offer`]. It waits for room instead of
 //! pushing out other records, but not forever.
 //!
+//! # What holds until it changes
+//!
+//! A sample is sent once, so whoever connects later has missed it. For something like "the motor
+//! runs", use a [`State`] and [`Link::show`]. It is sent when it changes and then repeated about
+//! once per second, with the time since when it holds. The values of [`Setting`]s are reported in
+//! the same way. Repeats take part of the connection, so keep states small.
+//!
+//! The receiver tells repeats from news: a change yields one event, however often it is repeated.
+//!
 //! # Messages to the device
 //!
 //! A computer can change a [`Setting`] or give [`Commands`]. Both arrive as a source for a
@@ -76,8 +85,9 @@
 //!
 //! # The format
 //!
-//! It is the same in both directions. The stream consists of frames. Each one is encoded with COBS and ends with a zero byte, so a
-//! receiver that joins late or loses bytes finds the start of the next one. Inside:
+//! It is the same in both directions. The stream consists of frames. Each one is encoded with COBS
+//! and ends with a zero byte, so a receiver that joins late or loses bytes finds the start of the
+//! next one. Inside:
 //!
 //! | Bytes | Meaning |
 //! |---|---|
@@ -98,6 +108,7 @@ mod inbox;
 mod receiver;
 #[cfg(feature = "std")]
 mod remote;
+mod state;
 #[cfg(feature = "std")]
 mod value;
 
@@ -138,6 +149,8 @@ pub use receiver::{Channel, Event, Input, Receiver};
 pub use remote::{
     Answer, Difference, Mismatch, Reading, Receipt, Refusal, Remote, Reply, SendError,
 };
+use state::Repeat;
+pub use state::State;
 #[cfg(feature = "std")]
 pub use value::Value;
 
@@ -193,6 +206,10 @@ enum Control<'a> {
     },
     /// That was everything: so many channels and inputs.
     Described { channels: u8, inputs: u8 },
+    /// The newest value of a channel that holds until it changes. The sample comes behind it.
+    State { channel: u8 },
+    /// The value of a setting. The sample comes behind it.
+    Setting { input: u8 },
 }
 
 /// Messages to the device about the stream itself. New ones go at the end.
@@ -249,9 +266,11 @@ struct Entrance {
 struct Announcement {
     name: &'static str,
     schema: &'static NamedType,
+    /// Only if it is a state.
+    state: Option<&'static dyn Repeat>,
 }
 
-struct State<const BYTES: usize, const CHANNELS: usize> {
+struct Buffers<const BYTES: usize, const CHANNELS: usize> {
     ring: Ring<BYTES>,
     channels: heapless::Vec<Announcement, CHANNELS>,
     sender: WakerRegistration,
@@ -267,7 +286,7 @@ struct State<const BYTES: usize, const CHANNELS: usize> {
     room: u32,
 }
 
-impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
+impl<const BYTES: usize, const CHANNELS: usize> Buffers<BYTES, CHANNELS> {
     fn note(&mut self, note: Note) {
         // If there is no room, the computer gets no reply and asks again.
         let _ = self.notes.push_back(note);
@@ -293,7 +312,7 @@ pub struct Link<
     const CHANNELS: usize = 16,
     M: RawMutex = CriticalSectionRawMutex,
 > {
-    state: Mutex<M, RefCell<State<BYTES, CHANNELS>>>,
+    state: Mutex<M, RefCell<Buffers<BYTES, CHANNELS>>>,
     version: u32,
 }
 
@@ -317,7 +336,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
             assert!(CHANNELS < CONTROL as usize, "too many channels");
         };
         Self {
-            state: Mutex::new(RefCell::new(State {
+            state: Mutex::new(RefCell::new(Buffers {
                 ring: Ring::new(),
                 channels: heapless::Vec::new(),
                 sender: WakerRegistration::new(),
@@ -333,7 +352,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
         }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut State<BYTES, CHANNELS>) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut Buffers<BYTES, CHANNELS>) -> R) -> R {
         self.state.lock(|state| f(&mut state.borrow_mut()))
     }
 
@@ -351,12 +370,55 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
     where
         M: Sync,
     {
-        let (name, schema) = (definition.into().name(), T::SCHEMA);
+        let channel = self.open(Announcement {
+            name: definition.into().name(),
+            schema: T::SCHEMA,
+            state: None,
+        });
+        LinkTx {
+            link: self,
+            channel,
+            codec: Plain,
+            item: PhantomData,
+        }
+    }
+
+    /// Opens a channel for a value that holds until it changes. See [`State`]. `definition`
+    /// comes from [`messages!`](crate::messages), or is just a name.
+    ///
+    /// # Panics
+    ///
+    /// For the same reasons as [`tx`](Self::tx), or if the value does not fit into a frame.
+    pub fn show<T: Clone + Serialize + Schema + Send>(
+        &'static self,
+        definition: impl Into<def::State<T>>,
+        state: &'static State<T, M>,
+    ) -> &'static State<T, M>
+    where
+        M: Sync,
+    {
+        let channel = self.open(Announcement {
+            name: definition.into().name(),
+            schema: T::SCHEMA,
+            state: Some(state),
+        });
+        assert!(
+            state
+                .repeat(channel, &mut [0; FRAME][..Self::DATA])
+                .is_some(),
+            "the value does not fit into a frame"
+        );
+        state.connect(self, channel);
+        state
+    }
+
+    fn open(&self, announcement: Announcement) -> u8 {
+        let Announcement { name, schema, .. } = announcement;
         let channel = self.with(|state| {
             let known = state.channels.iter().any(|c| c.name == name);
             assert!(!known, "two channels have the same name");
             let channel = narrow::to_u8(state.channels.len());
-            let added = state.channels.push(Announcement { name, schema });
+            let added = state.channels.push(announcement);
             added.is_ok().then_some(channel)
         });
         #[expect(
@@ -373,12 +435,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
             postcard::to_slice(&description, &mut [0; FRAME][..Self::DATA]).is_ok(),
             "the type is too complex to be described in one frame"
         );
-        LinkTx {
-            link: self,
-            channel,
-            codec: Plain,
-            item: PhantomData,
-        }
+        channel
     }
 
     /// Opens an input, so that a computer can send messages to `inbox`. Gives it back as the
@@ -390,8 +447,9 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
     ///
     /// # Panics
     ///
-    /// If there are more inputs than `CHANNELS`, if there is another one with this name, or if
-    /// the description of a type does not fit into a frame.
+    /// If there are more inputs than `CHANNELS`, if there is another one with this name, if the
+    /// description of a type does not fit into a frame, or if the default of a setting does not
+    /// fit or does not pass its own check.
     pub fn rx<I: Defined>(
         &self,
         definition: impl Into<I::Definition>,
@@ -417,6 +475,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
                 "the type is too complex to be described in one frame"
             );
         }
+        inbox.verify(&mut [0; FRAME][..Self::DATA]);
         inbox
     }
 
@@ -616,6 +675,47 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
         self.with(|state| state.lost)
     }
 
+    /// Puts a record into the buffer.
+    fn push(
+        &self,
+        channel: u8,
+        codec: &dyn Codec,
+        write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    ) {
+        // In the buffer, a record starts with its codec.
+        let mut buffer = [0; FRAME];
+        let Some(size) = write(&mut buffer[1..=Self::DATA]) else {
+            self.with(|state| state.lose(1));
+            return;
+        };
+        let mut packed = [0; FRAME];
+        let mut record = &buffer[..=size];
+        if codec.id() != 0 {
+            let [id, a, b, to @ ..] = &mut packed[..=size] else {
+                return;
+            };
+            // Only worth it if it saves something, including the two bytes for the size.
+            if let Some(n) = codec
+                .encode(&buffer[1..=size], to)
+                .filter(|n| *n <= to.len())
+            {
+                *id = codec.id();
+                [*a, *b] = narrow::to_u16(size).to_le_bytes();
+                record = &packed[..3 + n];
+            }
+        }
+        self.with(|state| {
+            while state.ring.length + RING_FRAME + record.len() > BYTES {
+                state.ring.drop_oldest();
+                state.lose(1);
+            }
+            if let Some(head) = frame(channel, 0, record.len()) {
+                state.ring.push(head, record);
+            }
+            state.sender.wake();
+        });
+    }
+
     /// Sends everything to `out` until that fails, and returns the error.
     ///
     /// Call it again after reconnecting. Only one task may run it at a time.
@@ -687,7 +787,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
         self.control(out, &hello).await?;
         self.control(out, &Control::Lost(self.lost())).await?;
         for channel in 0..CHANNELS {
-            let Some(Announcement { name, schema }) =
+            let Some(Announcement { name, schema, .. }) =
                 self.with(|state| state.channels.get(channel).copied())
             else {
                 break;
@@ -708,12 +808,30 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
             let (answers, takes) = Self::invitation(narrow::to_u8(input), name, inbox);
             self.control(out, &answers).await?;
             self.control(out, &takes).await?;
+            let write = |to: &mut [u8]| inbox.report(narrow::to_u8(input), to);
+            self.control_with(out, write).await?;
         }
         let described = self.with(|state| Control::Described {
             channels: narrow::to_u8(state.channels.len()),
             inputs: narrow::to_u8(state.inputs.len()),
         });
-        self.control(out, &described).await
+        self.control(out, &described).await?;
+        self.repeat();
+        Ok(())
+    }
+
+    /// Repeats every state. Not directly but through the buffer, so that nobody gets it before
+    /// older values that still wait there.
+    fn repeat(&self) {
+        for channel in 0..CHANNELS {
+            let Some(announcement) = self.with(|state| state.channels.get(channel).copied()) else {
+                break;
+            };
+            if let Some(state) = announcement.state {
+                let mut write = |to: &mut [u8]| state.repeat(narrow::to_u8(channel), to);
+                self.push(CONTROL, &Plain, &mut write);
+            }
+        }
     }
 
     async fn control<W: Write>(&self, out: &mut W, message: &Control<'_>) -> Result<(), W::Error> {
@@ -792,38 +910,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex 
         codec: &dyn Codec,
         write: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
     ) {
-        // In the buffer, a record starts with its codec.
-        let mut buffer = [0; FRAME];
-        let Some(size) = write(&mut buffer[1..=Self::DATA]) else {
-            self.lose(1);
-            return;
-        };
-        let mut packed = [0; FRAME];
-        let mut record = &buffer[..=size];
-        if codec.id() != 0 {
-            let [id, a, b, to @ ..] = &mut packed[..=size] else {
-                return;
-            };
-            // Only worth it if it saves something, including the two bytes for the size.
-            if let Some(n) = codec
-                .encode(&buffer[1..=size], to)
-                .filter(|n| *n <= to.len())
-            {
-                *id = codec.id();
-                [*a, *b] = narrow::to_u16(size).to_le_bytes();
-                record = &packed[..3 + n];
-            }
-        }
-        self.with(|state| {
-            while state.ring.length + RING_FRAME + record.len() > BYTES {
-                state.ring.drop_oldest();
-                state.lose(1);
-            }
-            if let Some(head) = frame(channel, 0, record.len()) {
-                state.ring.push(head, record);
-            }
-            state.sender.wake();
-        });
+        self.push(channel, codec, write);
     }
 
     fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {

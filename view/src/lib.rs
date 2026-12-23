@@ -39,6 +39,9 @@ const BAND: f64 = 2.0;
 /// Lists that are longer become one picture instead of one line per element.
 const LINES: usize = 16;
 
+/// How long before a change the old value is drawn, in seconds, if ticks are not known.
+const MOMENT: f64 = 1e-6;
+
 /// Where things get drawn.
 pub trait Canvas {
     /// Everything after this happened at `seconds` since the device started.
@@ -73,6 +76,8 @@ pub struct Painter<C> {
     canvas: C,
     /// The last text of each path, to show only changes.
     texts: HashMap<String, String>,
+    /// The last value of everything that holds until it changes.
+    held: HashMap<String, Value>,
     space: space::Space,
     film: film::Film,
     started: bool,
@@ -85,6 +90,7 @@ impl<C: Canvas> Painter<C> {
         Self {
             canvas,
             texts: HashMap::new(),
+            held: HashMap::new(),
             space: space::Space::default(),
             film: film::Film::default(),
             started: false,
@@ -107,6 +113,7 @@ impl<C: Canvas> Painter<C> {
                     self.space = space::Space::default();
                     self.canvas.restart();
                     self.texts.clear();
+                    self.held.clear();
                 }
                 self.canvas.time(0.0);
                 let text = format!("firmware version {version} started");
@@ -129,7 +136,28 @@ impl<C: Canvas> Painter<C> {
                     self.change("link", &text, true);
                     return;
                 };
+                self.step(&channel.name, *at, *tick, &value);
                 self.sample(&channel.name, *at, *timing, *tick, &value);
+            }
+            Event::Setting { input, at, .. } => {
+                if let Some(value) = event.value() {
+                    let name = format!("settings/{}", input.name);
+                    self.step(&name, *at, MOMENT, &value);
+                    self.sample(&name, *at, 0.0, MOMENT, &value);
+                }
+            }
+            Event::Unchanged {
+                name, setting, now, ..
+            } => {
+                if let Some(value) = event.value() {
+                    let name = if *setting {
+                        format!("settings/{name}")
+                    } else {
+                        (*name).to_owned()
+                    };
+                    self.sample(&name, *now, 0.0, MOMENT, &value);
+                    self.held.insert(name, value);
+                }
             }
             Event::Accepts(input) => {
                 let text = format!("the device takes {}", describe_input(input));
@@ -178,6 +206,15 @@ impl<C: Canvas> Painter<C> {
             self.sample(name, seconds(sample.at.as_micros()), timing, tick, &value);
         }
         Ok(())
+    }
+
+    /// Draws the old value of something that holds once more, right before the new one. Otherwise
+    /// the line would look as if it had changed slowly.
+    fn step(&mut self, name: &str, at: f64, tick: f64, value: &Value) {
+        if let Some(held) = self.held.get_mut(name) {
+            let old = std::mem::replace(held, value.clone());
+            self.sample(name, at - tick, 0.0, tick, &old);
+        }
     }
 
     fn sample(&mut self, name: &str, at: f64, timing: f64, tick: f64, value: &Value) {
