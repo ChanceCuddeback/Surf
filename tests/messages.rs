@@ -369,8 +369,8 @@ fn a_setting_is_checked_and_the_newest_counts() {
     desk.run(20);
     assert_eq!(desk.answers[&old], Answer::Refused(Refusal::Replaced));
     assert!(matches!(desk.answers[&new], Answer::Done(_)));
-    // The rider got the default first.
-    assert_eq!(*log.borrow(), [0.1, 0.5, 0.5, 1.5]);
+    // The rider does not get the default.
+    assert_eq!(*log.borrow(), [0.5, 0.5, 1.5]);
 }
 
 #[test]
@@ -523,6 +523,45 @@ fn a_message_can_stop_the_device_but_not_start_it_again() {
     let answer = desk.ask(DESK.turn, &1_u8, 300);
     assert_eq!(answer, Answer::Refused(Refusal::TooLate));
     assert_eq!(*log.borrow(), ["running", "off"]);
+}
+
+/// A motor that needs a computer to be there, as the docs recommend.
+#[test]
+fn a_guarded_rider_waits_for_the_first_value_and_then_for_the_next() {
+    struct Motor(Rc<RefCell<Vec<Option<f32>>>>);
+    impl Sink<Sample<f32>> for Motor {
+        async fn put(&mut self, speed: Sample<f32>) {
+            self.0.borrow_mut().push(Some(speed.value));
+        }
+    }
+    impl SafeState for Motor {
+        async fn make_safe(&mut self) {
+            self.0.borrow_mut().push(None);
+        }
+    }
+
+    let _clock = clock();
+    let halt: &'static Halt<(), 1> = leak(Halt::new());
+    let log = Rc::new(RefCell::new(vec![]));
+    let motor = Motor(log.clone());
+    let mut desk = Desk::new(async move |link| {
+        let speed = link.rx(DESK.gain, leak(Setting::<f32>::new(0.0)));
+        let rider = Rider::new(speed, Pass, motor).guarded_by(halt);
+        rider.within(ms(500), ()).run().await;
+    });
+    // Nobody has asked for anything yet, so there is nothing to miss.
+    desk.run(5_000);
+    assert!(halt.cause().is_none() && log.borrow().is_empty());
+    // Now it depends on the computer.
+    for _ in 0..5 {
+        let answer = desk.ask(DESK.gain, &1.5_f32, 100);
+        assert!(matches!(answer, Answer::Done(_)));
+        desk.run(200);
+    }
+    assert_eq!(*log.borrow(), [Some(1.5); 5]);
+    desk.run(600);
+    assert!(halt.cause().is_some());
+    assert_eq!(log.borrow().last(), Some(&None));
 }
 
 #[test]

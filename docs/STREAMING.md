@@ -307,8 +307,8 @@ same clock tick as in the run before.
 
 ### Good to know
 
-- After a restart, a setting has its default again. A rider that listens to a setting gets the
-  default first, so choose one that is safe.
+- After a restart, a setting has its default again. `get` gives you that. A rider that listens to
+  a setting only gets what a computer sends.
 - If nothing is a good default, use an `Option`: `Setting::new(None)`.
 - `CAP` is the number of commands that can wait. A finished one also keeps its place until its
   time limit or until the next one from the same computer. If several computers send
