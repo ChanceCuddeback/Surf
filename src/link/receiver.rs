@@ -47,6 +47,12 @@ enum Control {
         channels: u8,
         inputs: u8,
     },
+    State {
+        channel: u8,
+    },
+    Setting {
+        input: u8,
+    },
 }
 
 /// What a device said about one of its channels.
@@ -95,6 +101,29 @@ pub enum Event<'a> {
         tick: f64,
         /// The value in the `postcard` format. Read it with [`Value::read`], or with
         /// `postcard` if you know its type.
+        value: &'a [u8],
+    },
+    /// A setting has this value now. Comes when it changes, and once after connecting.
+    Setting {
+        /// Which one.
+        input: &'a Input,
+        /// When the device got it, in seconds since it started. The default has 0.
+        at: f64,
+        /// The value in the `postcard` format.
+        value: &'a [u8],
+    },
+    /// A [`State`](super::State) or a setting still has the value that was reported last. Comes
+    /// about once per second for each of them.
+    Unchanged {
+        /// The name of the channel or the input.
+        name: &'a str,
+        /// Whether it is a setting. The names of settings and channels can be the same.
+        setting: bool,
+        /// The type of the value.
+        schema: &'a OwnedNamedType,
+        /// The time on the device, in seconds since it started.
+        now: f64,
+        /// The value in the `postcard` format.
         value: &'a [u8],
     },
     /// The device takes messages for this input. See [`Remote`](super::Remote).
@@ -154,6 +183,10 @@ pub struct Receiver {
     inputs: BTreeMap<u8, Input>,
     /// The types of answers of inputs that will follow.
     answers: BTreeMap<u8, OwnedNamedType>,
+    /// The last sample of each channel, to tell news from what is only repeated.
+    samples: BTreeMap<u8, Vec<u8>>,
+    /// The same for the settings.
+    settings: BTreeMap<u8, Vec<u8>>,
 }
 
 opaque!([] Receiver as "Receiver", channels, inputs);
@@ -162,6 +195,56 @@ struct Device {
     hz: u64,
     now: u64,
     lost: u32,
+}
+
+impl Device {
+    fn seconds(&self, ticks: u64) -> f64 {
+        ticks as f64 / self.hz as f64
+    }
+
+    fn sample<'a>(&self, channel: &'a Channel, data: &'a [u8]) -> Option<Event<'a>> {
+        let (at, timing, value) = split(data)?;
+        Some(Event::Sample {
+            channel,
+            at: self.seconds(at),
+            timing: self.seconds(timing.into()),
+            tick: self.seconds(1),
+            value,
+        })
+    }
+}
+
+/// Takes a sample apart: its time and how far off that may be, both in ticks, and the value.
+fn split(sample: &[u8]) -> Option<(u64, u32, &[u8])> {
+    let (at, rest) = postcard::take_from_bytes(sample).ok()?;
+    let (timing, value) = postcard::take_from_bytes(rest).ok()?;
+    Some((at, timing, value))
+}
+
+fn remember(samples: &mut BTreeMap<u8, Vec<u8>>, number: u8, data: &[u8]) {
+    let last = samples.entry(number).or_default();
+    last.clear();
+    last.extend(data);
+}
+
+/// What a repeated value means to someone who knows an earlier one.
+enum News {
+    New,
+    Same,
+    /// Something newer has arrived already.
+    Old,
+}
+
+impl News {
+    /// `None` if the sample cannot be read.
+    fn compare(last: Option<&Vec<u8>>, sample: &[u8]) -> Option<Self> {
+        let (at, ..) = split(sample)?;
+        Some(match last {
+            Some(last) if last == sample => Self::Same,
+            Some(last) if split(last)?.0 > at => Self::Old,
+            _ => Self::New,
+        })
+    }
 }
 
 /// Longer than any frame that a `Link` can send.
@@ -187,6 +270,8 @@ impl Receiver {
             channels: BTreeMap::new(),
             inputs: BTreeMap::new(),
             answers: BTreeMap::new(),
+            samples: BTreeMap::new(),
+            settings: BTreeMap::new(),
         };
         // The settings do not matter for decoding.
         let receiver = receiver.with(crate::codec::Rice::new(1, 1));
@@ -288,42 +373,88 @@ impl Receiver {
         }
         // Until a restarted device has introduced itself, its channels are unknown.
         let device = self.device.as_ref().filter(|_| !self.restarted)?;
-        let channel = self.channels.get(&channel)?;
-        let (at, rest) = postcard::take_from_bytes::<u64>(data).ok()?;
-        let (timing, value) = postcard::take_from_bytes::<u32>(rest).ok()?;
-        let seconds = |ticks: u64| ticks as f64 / device.hz as f64;
-        each(Event::Sample {
-            channel,
-            at: seconds(at),
-            timing: seconds(timing.into()),
-            tick: seconds(1),
-            value,
-        });
+        let event = device.sample(self.channels.get(&channel)?, data)?;
+        remember(&mut self.samples, channel, data);
+        each(event);
         Some(())
+    }
+
+    /// Reports a value that the device repeats, if it is news, or that it is still the same.
+    fn state(&mut self, number: u8, data: &[u8], each: &mut impl FnMut(Event<'_>)) -> Option<()> {
+        let device = self.device.as_ref()?;
+        let channel = self.channels.get(&number)?;
+        match News::compare(self.samples.get(&number), data)? {
+            News::New => {
+                let event = device.sample(channel, data)?;
+                remember(&mut self.samples, number, data);
+                each(event);
+            }
+            News::Same => {
+                let (at, _, value) = split(data)?;
+                each(Event::Unchanged {
+                    name: &channel.name,
+                    setting: false,
+                    schema: &channel.schema,
+                    now: device.seconds(device.now.max(at)),
+                    value,
+                });
+            }
+            News::Old => {}
+        }
+        Some(())
+    }
+
+    fn setting(&mut self, number: u8, data: &[u8], each: &mut impl FnMut(Event<'_>)) -> Option<()> {
+        let device = self.device.as_ref()?;
+        let input = self.inputs.get(&number)?;
+        let (at, _, value) = split(data)?;
+        match News::compare(self.settings.get(&number), data)? {
+            News::New => {
+                remember(&mut self.settings, number, data);
+                each(Event::Setting {
+                    input,
+                    at: device.seconds(at),
+                    value,
+                });
+            }
+            News::Same => each(Event::Unchanged {
+                name: &input.name,
+                setting: true,
+                schema: &input.schema,
+                now: device.seconds(device.now.max(at)),
+                value,
+            }),
+            News::Old => {}
+        }
+        Some(())
+    }
+
+    fn hello(&mut self, version: u32, hz: u64, now: u64, each: &mut impl FnMut(Event<'_>)) {
+        // Neither is enough. A device in a boot loop always has the same uptime, and one
+        // that lost its first frames can have any sequence number.
+        let restarted = core::mem::take(&mut self.restarted);
+        let same = |device: &Device| device.hz == hz && device.now <= now;
+        if restarted || !self.device.as_ref().is_some_and(same) {
+            self.channels.clear();
+            self.inputs.clear();
+            self.answers.clear();
+            self.samples.clear();
+            self.settings.clear();
+            self.device = Some(Device {
+                hz: hz.max(1),
+                now,
+                lost: 0,
+            });
+            each(Event::Started { version });
+        } else if let Some(device) = &mut self.device {
+            device.now = now;
+        }
+        each(Event::Clock { now, hz: hz.max(1) });
     }
 
     fn control(&mut self, message: Control, rest: &[u8], each: &mut impl FnMut(Event<'_>)) {
         match message {
-            Control::Hello { version, hz, now } => {
-                // Neither is enough. A device in a boot loop always has the same uptime, and one
-                // that lost its first frames can have any sequence number.
-                let restarted = core::mem::take(&mut self.restarted);
-                let same = |device: &Device| device.hz == hz && device.now <= now;
-                if restarted || !self.device.as_ref().is_some_and(same) {
-                    self.channels.clear();
-                    self.inputs.clear();
-                    self.answers.clear();
-                    self.device = Some(Device {
-                        hz: hz.max(1),
-                        now,
-                        lost: 0,
-                    });
-                    each(Event::Started { version });
-                } else if let Some(device) = &mut self.device {
-                    device.now = now;
-                }
-                each(Event::Clock { now, hz: hz.max(1) });
-            }
+            Control::Hello { version, hz, now } => self.hello(version, hz, now, each),
             Control::Channel {
                 channel,
                 name,
@@ -396,6 +527,13 @@ impl Receiver {
                     each(Event::Described);
                 }
             }
+            // Without its description, wait for the next time.
+            Control::State { channel } => {
+                let _ = self.state(channel, rest, each);
+            }
+            Control::Setting { input } => {
+                let _ = self.setting(input, rest, each);
+            }
             Control::Lost(total) => {
                 if let Some(device) = &mut self.device {
                     let new = total.saturating_sub(device.lost);
@@ -410,11 +548,13 @@ impl Receiver {
 }
 
 impl Event<'_> {
-    /// The value of a sample, taken apart according to its type.
+    /// The value of a sample, a state or a setting, taken apart according to its type.
     #[must_use]
     pub fn value(&self) -> Option<Value> {
         match self {
             Self::Sample { channel, value, .. } => Value::read(&channel.schema, value),
+            Self::Setting { input, value, .. } => Value::read(&input.schema, value),
+            Self::Unchanged { schema, value, .. } => Value::read(schema, value),
             _ => None,
         }
     }

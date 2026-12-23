@@ -88,7 +88,7 @@ fn pump() -> Pumps {
     link.tx(PUMP.temperature);
     link.tx(PUMP.shape);
     link.tx(PUMP.gain_now);
-    link.rx(PUMP.gain, leak(Setting::<_>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new(1.0)));
     link.rx(PUMP.turns, leak(Commands::<_, _>::new()));
     link.rx(PUMP.stop, leak(Commands::<_>::new()));
     link
@@ -166,7 +166,7 @@ fn the_same_version_fits() {
     // What only the device has does not matter.
     let link = pump();
     link.tx::<u8>("more");
-    link.rx("more", leak(Setting::<u8>::new()));
+    link.rx("more", leak(Setting::<u8>::new(0)));
     assert_eq!(hear(&sent(&link)).check(&PUMP), Some(vec![]));
     // But without all descriptions, nobody can say.
     assert_eq!(Remote::new().check(&PUMP), None);
@@ -175,8 +175,12 @@ fn the_same_version_fits() {
         let some: Vec<_> = (0..frames.len()).filter(|i| *i != lost).collect();
         let some = some.into_iter().flat_map(|i| frames[i]).copied();
         let result = hear(&some.collect::<Vec<_>>()).check(&PUMP);
-        // Only the number of lost records can be missing.
-        assert_eq!(result.is_some(), lost == 1, "frame {lost}: {result:?}");
+        // Only the number of lost records and the value of the setting can be missing.
+        assert_eq!(
+            result.is_some(),
+            [1, 7].contains(&lost),
+            "frame {lost}: {result:?}"
+        );
     }
 }
 
@@ -325,6 +329,6 @@ fn a_channel_cannot_be_opened_twice() {
 #[should_panic = "two inputs have the same name"]
 fn an_input_cannot_be_opened_twice() {
     let link = Pumps::new(1);
-    link.rx(PUMP.gain, leak(Setting::<_>::new()));
-    link.rx("gain", leak(Setting::<u8>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new(1.0)));
+    link.rx("gain", leak(Setting::<u8>::new(0)));
 }

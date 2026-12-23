@@ -306,12 +306,22 @@ try it without hardware: `cd demo && cargo run --bin robot`.
 Cameras work too: images travel in strips, wait for room instead of pushing out other data,
 and appear in the viewer. See `surf::camera`, or run `cargo run --bin camera` in `demo`.
 
+Some values hold until they change, such as whether a motor runs. The link repeats them, so that a
+program that connects late knows them within a second:
+
+```rust,ignore
+static RUNS: State<bool> = State::new(false);
+
+LINK.show("motor", &RUNS); // once, at the start
+RUNS.set(true);            // from anywhere
+```
+
 It works in both directions. A computer can change settings and give commands, and a rider or a
 function reacts to them:
 
 ```rust,ignore
 static GAIN: Setting<f32> =
-    Setting::checked(|gain| (0.0..=2.0).contains(gain));
+    Setting::new(0.5).checked(|gain| (0.0..=2.0).contains(gain));
 static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
@@ -325,6 +335,7 @@ both sides:
 surf::messages! {
     pub PUMP: Pump {
         temperature: Stream<f32>,
+        runs: State<bool>,
         gain: Setting<f32>,
         valve: Command<Valve, Result<(), Jammed>>,
     }

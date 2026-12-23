@@ -416,15 +416,36 @@ fn same(a: &NamedType, b: &OwnedNamedType) -> bool {
         }
 }
 
-/// A value from a [`Stream`](def::Stream).
+/// A value from the device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading<T> {
-    /// When it was taken, in seconds since the device started.
+    /// When it was taken, in seconds since the device started. For a [`State`](def::State) or a
+    /// [`Setting`](def::Setting), since when it holds.
     pub at: f64,
     /// How far off that may be, in seconds.
     pub timing: f64,
     /// The value itself.
     pub value: T,
+}
+
+fn read<T: DeserializeOwned + Schema>(name: &str, event: &Event<'_>) -> Option<Reading<T>> {
+    let Event::Sample {
+        channel,
+        at,
+        timing,
+        value,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let mine = channel.name == name && same(T::SCHEMA, &channel.schema);
+    let value = mine.then(|| postcard::from_bytes(value).ok())??;
+    Some(Reading {
+        at: *at,
+        timing: *timing,
+        value,
+    })
 }
 
 impl<T: DeserializeOwned + Schema> def::Stream<T> {
@@ -434,21 +455,31 @@ impl<T: DeserializeOwned + Schema> def::Stream<T> {
     /// [`Remote::check`] finds that.
     #[must_use]
     pub fn read(&self, event: &Event<'_>) -> Option<Reading<T>> {
-        let Event::Sample {
-            channel,
-            at,
-            timing,
-            value,
-            ..
-        } = event
-        else {
+        read(self.name(), event)
+    }
+}
+
+impl<T: DeserializeOwned + Schema> def::State<T> {
+    /// The value, if this event says that it has changed, or tells it for the first time.
+    #[must_use]
+    pub fn read(&self, event: &Event<'_>) -> Option<Reading<T>> {
+        read(self.name(), event)
+    }
+}
+
+impl<T: DeserializeOwned + Schema> def::Setting<T> {
+    /// The value, if this event says that it has changed, or tells it for the first time. It
+    /// does not matter who has changed it.
+    #[must_use]
+    pub fn read(&self, event: &Event<'_>) -> Option<Reading<T>> {
+        let Event::Setting { input, at, value } = event else {
             return None;
         };
-        let mine = channel.name == self.name() && same(T::SCHEMA, &channel.schema);
+        let mine = input.name == self.name() && same(T::SCHEMA, &input.schema);
         let value = mine.then(|| postcard::from_bytes(value).ok())??;
         Some(Reading {
             at: *at,
-            timing: *timing,
+            timing: 0.0,
             value,
         })
     }
@@ -510,7 +541,7 @@ impl Remote {
             Some(Mismatch::Answer { device, program })
         };
         let kind = match definition.kind {
-            def::Kind::Stream => None,
+            def::Kind::Stream | def::Kind::State => None,
             def::Kind::Setting => Some(Kind::Setting),
             def::Kind::Command => Some(Kind::Command),
         };

@@ -335,7 +335,7 @@ fn commands_are_carried_out_in_order() {
 
 #[test]
 fn a_setting_is_checked_and_the_newest_counts() {
-    static GAIN: Setting<f32> = Setting::checked(|gain| (0.0..=2.0).contains(gain));
+    static GAIN: Setting<f32> = Setting::new(0.1).checked(|gain| (0.0..=2.0).contains(gain));
 
     let _clock = clock();
     let log = Rc::new(RefCell::new(vec![]));
@@ -347,7 +347,7 @@ fn a_setting_is_checked_and_the_newest_counts() {
             seen.borrow_mut().push(gain);
         }
     });
-    assert_eq!(GAIN.get(), None);
+    assert_eq!(GAIN.get(), Sample::new(Instant::MIN, 0.1));
     assert_eq!(desk.remote.inputs().next().unwrap().kind, Kind::Setting);
     assert!(matches!(
         desk.ask(DESK.gain, &0.5_f32, 100),
@@ -357,7 +357,7 @@ fn a_setting_is_checked_and_the_newest_counts() {
         let answer = desk.ask(DESK.gain, &bad, 100);
         assert_eq!(answer, Answer::Refused(Refusal::NotAllowed));
     }
-    assert_eq!(GAIN.get().unwrap().value, 0.5);
+    assert_eq!(GAIN.get().value, 0.5);
     // Every message counts, even with the same value.
     assert!(matches!(
         desk.ask(DESK.gain, &0.5_f32, 100),
@@ -369,15 +369,16 @@ fn a_setting_is_checked_and_the_newest_counts() {
     desk.run(20);
     assert_eq!(desk.answers[&old], Answer::Refused(Refusal::Replaced));
     assert!(matches!(desk.answers[&new], Answer::Done(_)));
-    assert_eq!(*log.borrow(), [0.5, 0.5, 1.5]);
+    // The rider got the default first.
+    assert_eq!(*log.borrow(), [0.1, 0.5, 0.5, 1.5]);
 }
 
 #[test]
 fn mistakes_are_noticed_before_anything_is_sent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx(DESK.gain, leak(Setting::<f32>::new()));
-        link.rx(DESK.text, leak(Setting::<String>::new()));
+        link.rx(DESK.gain, leak(Setting::<f32>::new(1.0)));
+        link.rx(DESK.text, leak(Setting::<_>::new(String::new())));
     });
     let now = desk.now;
     let mut send = |name, limit| {
@@ -693,7 +694,7 @@ fn stormy_device(
         let count: &'static Commands<u32, u32, 3> = link.rx(DESK.count, leak(Commands::new()));
         let level = link.rx(
             DESK.level,
-            leak(Setting::<u32>::checked(|n| !n.is_multiple_of(7))),
+            leak(Setting::<u32>::new(1).checked(|n| !n.is_multiple_of(7))),
         );
         let rng = RefCell::new(Rng::new(seed));
         let work = count.serve(async |id| {
@@ -847,7 +848,7 @@ fn every_answer_goes_to_its_receipt() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
         let turned = link.rx(DESK.turned, leak(Commands::<_, _>::new()));
-        link.rx(DESK.level, leak(Setting::<u32>::new()));
+        link.rx(DESK.level, leak(Setting::<u32>::new(0)));
         turned.serve(async |n| n * 2).await;
     });
     desk.leave = true;
@@ -880,7 +881,7 @@ fn every_answer_goes_to_its_receipt() {
 fn a_viewer_that_never_sends_stays_silent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx(DESK.gain, leak(Setting::<f32>::new()));
+        link.rx(DESK.gain, leak(Setting::<f32>::new(1.0)));
     });
     for _ in 0..3_000 {
         desk.step();
