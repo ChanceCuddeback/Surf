@@ -651,7 +651,10 @@ fn stormy_device(
     let (done, last) = (done.clone(), last.clone());
     device(to, from, async move |link| {
         let count: &'static Commands<M, u32, u32, 3> = link.rx("count", leak(Commands::new()));
-        let level = link.rx("level", leak(Setting::<M, u32>::checked(|n| *n % 7 != 0)));
+        let level = link.rx(
+            "level",
+            leak(Setting::<M, u32>::checked(|n| !n.is_multiple_of(7))),
+        );
         let rng = RefCell::new(Rng::new(seed));
         let work = count.serve(async |id| {
             *done.borrow_mut().entry(id).or_default() += 1;
@@ -684,7 +687,8 @@ fn storm(seed: u64, restarts: bool) -> [u32; 4] {
     let mut computers: Vec<_> = (1..=crowd)
         .map(|n| {
             // An echo from the device looks like a restart, so it stops almost everything.
-            let weather = |m| Weather::new(seed * 100 + n * 2 + m, m == 0 || seed % 5 == 0);
+            let weather =
+                |m| Weather::new(seed * 100 + n * 2 + m, m == 0 || seed.is_multiple_of(5));
             (Receiver::new(), Remote::new(), weather(0), weather(1))
         })
         .collect();
@@ -730,8 +734,8 @@ fn storm(seed: u64, restarts: bool) -> [u32; 4] {
                     && let Some(level) = levels.remove(&receipt)
                 {
                     match answer {
-                        Answer::Done(_) => assert!(level % 7 != 0),
-                        Answer::Refused(Refusal::NotAllowed) => assert!(level % 7 == 0),
+                        Answer::Done(_) => assert!(!level.is_multiple_of(7)),
+                        Answer::Refused(Refusal::NotAllowed) => assert!(level.is_multiple_of(7)),
                         _ => {}
                     }
                     if newest == Some(receipt) && matches!(answer, Answer::Done(_)) {
@@ -788,7 +792,7 @@ fn at_most_once_in_any_weather() {
     let seeds = std::env::var("SEEDS").map_or(150, |n| n.parse().unwrap());
     for seed in 1..=seeds {
         MockDriver::get().reset();
-        let kinds = storm(seed, seed % 3 != 0);
+        let kinds = storm(seed, !seed.is_multiple_of(3));
         total.iter_mut().zip(kinds).for_each(|(a, b)| *a += b);
     }
     let [done, refused, dropped, unknown] = total;
