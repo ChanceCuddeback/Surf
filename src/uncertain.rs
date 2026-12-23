@@ -9,7 +9,7 @@ use crate::{Fraction, Interpolate, Linear};
 /// Interpolating and averaging it blend the uncertainty like the value. That is the right
 /// answer if the errors of all samples are the same, and too cautious if they are
 /// independent. It never claims that averaging removed an error it knows nothing about.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]

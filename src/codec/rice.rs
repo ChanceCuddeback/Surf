@@ -1,3 +1,10 @@
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "this splits and joins bits, so cutting them off is the point"
+)]
+
 use super::Codec;
 
 /// Compression for readings: numbers that are close to their neighbors.
@@ -41,6 +48,7 @@ impl Rice {
     /// # Panics
     ///
     /// If `width` is not 1, 2 or 4, or if `stride` is zero.
+    #[must_use]
     pub const fn new(width: u8, stride: u8) -> Self {
         assert!(matches!(width, 1 | 2 | 4), "numbers have 1, 2 or 4 bytes");
         assert!(stride > 0, "a number cannot be compared with itself");
@@ -57,6 +65,7 @@ impl Rice {
     ///
     /// The numbers have to end where the data ends. A wrong figure costs some space and nothing
     /// else.
+    #[must_use]
     pub const fn with_before(mut self, bytes: u16) -> Self {
         self.before = bytes;
         self
@@ -64,6 +73,7 @@ impl Rice {
 
     /// Also compares with the line above, for images with `line` numbers per line. For color
     /// images, the stride is the number of colors.
+    #[must_use]
     pub const fn with_line(mut self, line: u16) -> Self {
         self.line = line;
         self

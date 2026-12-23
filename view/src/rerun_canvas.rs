@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, fmt, path::PathBuf};
 
 use anyhow::Context;
 use rerun::{RecordingStream, RecordingStreamBuilder};
@@ -29,6 +29,16 @@ pub struct RerunCanvas {
     styled: HashSet<String>,
 }
 
+impl fmt::Debug for RerunCanvas {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RerunCanvas")
+            .field("name", &self.name)
+            .field("target", &self.target)
+            .field("runs", &self.runs)
+            .finish_non_exhaustive()
+    }
+}
+
 fn open(name: &'static str, target: &Target, run: u32) -> anyhow::Result<RecordingStream> {
     let builder = RecordingStreamBuilder::new(name);
     match target {
@@ -50,6 +60,10 @@ fn open(name: &'static str, target: &Target, run: u32) -> anyhow::Result<Recordi
 
 impl RerunCanvas {
     /// Opens a picture called `name`.
+    ///
+    /// # Errors
+    ///
+    /// If the viewer cannot be started, or the file cannot be written.
     pub fn new(name: &'static str, target: Target) -> anyhow::Result<Self> {
         Ok(Self {
             name,
@@ -61,6 +75,10 @@ impl RerunCanvas {
     }
 
     /// Makes sure that everything has arrived.
+    ///
+    /// # Errors
+    ///
+    /// If the viewer is gone, or the file cannot be written.
     pub fn flush(&self) -> anyhow::Result<()> {
         Ok(self.stream.flush_blocking()?)
     }

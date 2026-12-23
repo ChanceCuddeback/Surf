@@ -336,8 +336,9 @@ fn commands_are_carried_out_in_order() {
 
 #[test]
 fn a_setting_is_checked_and_the_newest_counts() {
-    let _clock = clock();
     static GAIN: Setting<M, f32> = Setting::checked(|gain| (0.0..=2.0).contains(gain));
+
+    let _clock = clock();
     let log = Rc::new(RefCell::new(vec![]));
     let seen = log.clone();
     let mut desk = Desk::new(async move |link| {
@@ -624,7 +625,7 @@ struct Weather {
 }
 
 impl Weather {
-    fn new(seed: u64, echo: bool) -> Self {
+    const fn new(seed: u64, echo: bool) -> Self {
         Self {
             rng: Rng::new(seed),
             way: VecDeque::new(),
@@ -635,11 +636,11 @@ impl Weather {
         }
     }
 
-    fn chance(&mut self, one_in: u64) -> bool {
+    const fn chance(&mut self, one_in: u64) -> bool {
         self.storm && (self.rng.bits() >> 7).is_multiple_of(one_in)
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    const fn below(&mut self, n: u64) -> u64 {
         (self.rng.bits() >> 7) % n
     }
 

@@ -34,7 +34,7 @@ fn drive(motion: Twist, t: f64) -> Isometry2<f64> {
     let mut at = Vector2::zeros();
     for i in 0..steps {
         let angle = turning * dt * (f64::from(i) + 0.5);
-        at += surf::nalgebra::Rotation2::new(angle) * speed * dt;
+        at += nalgebra::Rotation2::new(angle) * speed * dt;
     }
     Isometry2::new(at, turning * t)
 }
@@ -55,7 +55,7 @@ fn off(point: Point2<f64>) -> f64 {
     (outside + x.max(y).min(0.0)).abs()
 }
 
-fn beam_time(i: u64) -> Instant {
+const fn beam_time(i: u64) -> Instant {
     Instant::from_micros(5_000_000 + i * STEP)
 }
 
@@ -218,7 +218,7 @@ fn an_angle_that_is_not_a_number_has_no_echo() {
 
 fn round_trip<T>(value: &T) -> Vec<u8>
 where
-    T: Serialize + surf::serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
 {
     let bytes = postcard::to_allocvec(value).unwrap();
     assert_eq!(&postcard::from_bytes::<T>(&bytes).unwrap(), value);

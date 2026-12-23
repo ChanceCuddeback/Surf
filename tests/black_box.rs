@@ -435,7 +435,7 @@ mod flash {
         }
 
         /// Uses up power. Returns whether there was enough.
-        fn spend(&mut self) -> bool {
+        const fn spend(&mut self) -> bool {
             let on = self.power > 0;
             self.power = self.power.saturating_sub(1);
             on
@@ -512,7 +512,7 @@ mod flash {
         }
     }
 
-    fn shelf(chip: Chip) -> Shelf<Chip, 128> {
+    const fn shelf(chip: Chip) -> Shelf<Chip, 128> {
         let end = chip.bytes.len() as u32;
         Shelf::new(chip, 0..end)
     }

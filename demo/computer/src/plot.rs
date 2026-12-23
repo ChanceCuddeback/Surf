@@ -34,7 +34,7 @@ pub enum Action {
 }
 
 /// Collects what the controller says, and draws it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Plot {
     temperature: VecDeque<(f64, f64)>,
     smooth: VecDeque<(f64, f64)>,
@@ -178,11 +178,11 @@ impl Plot {
         let time = Axis::default()
             .title("seconds")
             .bounds([start, end])
-            .labels([start, (start + end) / 2.0, end].map(label));
+            .labels([start, f64::midpoint(start, end), end].map(label));
         let degrees = Axis::default()
             .title("C")
             .bounds([low, high])
-            .labels([low, (low + high) / 2.0, high].map(|v| Span::raw(format!("{v:.1}"))));
+            .labels([low, f64::midpoint(low, high), high].map(|v| Span::raw(format!("{v:.1}"))));
         let chart = Chart::new(datasets)
             .block(Block::bordered().title(" fan controller "))
             .legend_position(Some(LegendPosition::BottomLeft))

@@ -19,6 +19,7 @@ impl TimeError {
     pub const NONE: Self = Self(0);
 
     /// The largest error, as a duration.
+    #[must_use]
     pub const fn as_duration(self) -> Duration {
         Duration::from_ticks(self.0 as u64)
     }
@@ -55,6 +56,9 @@ pub struct Sample<T> {
     pub value: T,
 }
 
+// Waves copy samples a lot, so a change of this should not go unnoticed.
+const _: () = assert!(size_of::<Sample<f32>>() == 16);
+
 impl<T> Sample<T> {
     /// Pairs a value with its acquisition time, which is taken to be exact.
     pub const fn new(at: Instant, value: T) -> Self {
@@ -66,6 +70,7 @@ impl<T> Sample<T> {
     }
 
     /// States how far off the timestamp may be.
+    #[must_use]
     pub fn give_or_take(mut self, error: impl Into<TimeError>) -> Self {
         self.timing = error.into();
         self

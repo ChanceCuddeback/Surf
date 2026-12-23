@@ -102,6 +102,7 @@ impl<A: Source, B: Source> InOrder<A, B> {
     ///
     /// Choose the longest delay you expect. A reading that turns up even later is
     /// dropped if something newer has already gone out.
+    #[must_use]
     pub const fn with_patience(mut self, patience: Duration) -> Self {
         self.patience = Some(patience);
         self

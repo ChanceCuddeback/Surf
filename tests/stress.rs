@@ -48,7 +48,7 @@ fn stressed(
 fn margins_match_the_ones_worked_out_by_hand() {
     // A late timestamp moves the event by as much. 50 ms are allowed.
     let late = stressed((0..=100).step_by(5), 1, |data, n, _| {
-        stress::late(data, ms(n))
+        stress::late(data, ms(n));
     });
     assert_eq!(late.safe_up_to(), Some(&50));
 
@@ -64,7 +64,7 @@ fn margins_match_the_ones_worked_out_by_hand() {
 
     // At 1 per second, an offset of 0.05 moves the event by 50 ms.
     let offset = stressed(0..=10, 1, |data, n, _| {
-        stress::offset(data, n as f64 / 100.0)
+        stress::offset(data, n as f64 / 100.0);
     });
     assert_eq!(offset.safe_up_to(), Some(&5));
 
@@ -190,7 +190,7 @@ fn disturbances_do_what_they_say() {
     // Losses and glitches: the right share of samples.
     let data = disturbed(&mut |d| stress::drop_some(d, 0.3, rng));
     assert!((data.len() as f64 / n as f64 - 0.7).abs() < 0.015);
-    assert!(disturbed(&mut |d| stress::drop_some(d, 1.0, rng)).is_empty());
+    assert_eq!(disturbed(&mut |d| stress::drop_some(d, 1.0, rng)), []);
     assert_eq!(disturbed(&mut |d| stress::drop_some(d, 0.0, rng)), clean);
     let data = disturbed(&mut |d| stress::glitch(d, 0.1, 7.0, rng));
     let hits: Vec<_> = clean
@@ -239,7 +239,7 @@ fn disturbances_do_what_they_say() {
         newest = newest.max(s.at);
         assert!(newest - s.at <= ms(35));
     }
-    let mut sorted = data.clone();
+    let mut sorted = data;
     sorted.sort_by_key(|s| s.at);
     assert_eq!(sorted, clean);
 }
@@ -252,5 +252,5 @@ fn empty_recordings_are_fine() {
     stress::gap(&mut none, ms(5), rng);
     stress::stick(&mut none, ms(5), rng);
     stress::reorder(&mut none, ms(5), rng);
-    assert!(none.is_empty());
+    assert_eq!(none, []);
 }

@@ -110,6 +110,7 @@ pub trait Track {
 
 /// The two samples around the time of interest. This is all the history needed,
 /// because samples that are not needed yet stay in the wave.
+#[derive(Debug)]
 struct Bracket<S, T> {
     source: S,
     max_gap: Duration,
@@ -155,6 +156,7 @@ impl<T, S: Source<Item = Sample<T>>> Bracket<S, T> {
 ///
 /// Use it when the sensor is slower than the rows, or when the signal is already
 /// smooth. If the sensor is faster, prefer [`Averaged`].
+#[derive(Debug)]
 pub struct Point<S, T>(Bracket<S, T>);
 
 impl<T: Interpolate, S: Source<Item = Sample<T>>> Point<S, T> {
@@ -213,6 +215,7 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
 /// let headings: [Sample<Angle<f32>>; 0] = [];
 /// Averaged::new(Replay::new(headings), embassy_time::Duration::from_millis(1));
 /// ```
+#[derive(Debug)]
 pub struct Averaged<S, T> {
     bracket: Bracket<S, T>,
     /// What has been averaged so far, and the cell it belongs to.
@@ -220,7 +223,7 @@ pub struct Averaged<S, T> {
 }
 
 /// The mean over a part of a cell.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Partial<T> {
     mean: T,
     time: Duration,
@@ -319,7 +322,7 @@ macro_rules! tuple {
 
             // Pulls only the tracks that are behind. The rest leave their samples in
             // their waves, where the overflow policy applies and losses are counted.
-            #[allow(non_snake_case)]
+            #[expect(non_snake_case, reason = "the type parameters also name the variables")]
             async fn pull(&mut self, cell: &Cell) {
                 $(let mut $track = pin!(async {
                     if self.$i.status(cell) == Status::Waiting {
@@ -381,6 +384,7 @@ impl Status {
 /// Cancel safe, so it can go inside [`Merge`](crate::Merge) or a
 /// [`Watchdog`](crate::time::Watchdog). Use a watchdog if a dead sensor matters:
 /// without data from every track there are no rows.
+#[derive(Debug)]
 pub struct Align<T> {
     tracks: T,
     period: Duration,
@@ -403,7 +407,7 @@ impl<T: Track> Align<T> {
         }
     }
 
-    fn cell(&self) -> Cell {
+    const fn cell(&self) -> Cell {
         let period = self.period.as_ticks();
         let at = self.index * period;
         let start = at - period / 2;

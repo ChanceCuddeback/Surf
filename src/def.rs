@@ -21,12 +21,24 @@
 //! | [`Setting<T>`](Setting) | to the device, the newest counts | [`Link::rx`](crate::link::Link::rx) with a [`link::Setting`](crate::link::Setting) |
 //! | [`Command<T, R>`](Command) | to the device, answered with `R` | [`Link::rx`](crate::link::Link::rx) with [`link::Commands`](crate::link::Commands) |
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use std::time::{Duration, Instant};
+//! # use surf::link::{Commands, Event, Link, Remote, SendError};
+//! # surf::messages! {
+//! #     pub PUMP: Pump { temperature: Stream<f32>, turns: Command<u16, bool> }
+//! # }
+//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+//! # static TURNS: Commands<CriticalSectionRawMutex, u16, bool> = Commands::new();
+//! # #[cfg(feature = "std")]
+//! # fn both(event: Event<'_>, remote: &mut Remote, limit: Duration, now: Instant) -> Result<(), SendError> {
 //! let temperature = LINK.tx(PUMP.temperature);                      // firmware
 //! let turns = LINK.rx(PUMP.turns, &TURNS);
 //!
 //! let reading = PUMP.temperature.read(&event);                      // computer
 //! let receipt = remote.send(PUMP.turns, &3, limit, now)?;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # What the compiler finds
@@ -247,27 +259,30 @@ pub trait Messages {
     fn each(&self, f: &mut dyn FnMut(Description));
 }
 
-/// Makes the compiler stop if two messages in the same direction have the same name.
+/// For [`messages!`](crate::messages) only. It can change in any version.
 #[doc(hidden)]
-pub const fn distinct(names: &[(&str, bool)]) {
-    const fn same(a: &[u8], b: &[u8]) -> bool {
+pub mod __private {
+    /// Makes the compiler stop if two messages in the same direction have the same name.
+    pub const fn distinct(names: &[(&str, bool)]) {
+        const fn same(a: &[u8], b: &[u8]) -> bool {
+            let mut i = 0;
+            while i < a.len() && i < b.len() && a[i] == b[i] {
+                i += 1;
+            }
+            i == a.len() && i == b.len()
+        }
+
         let mut i = 0;
-        while i < a.len() && i < b.len() && a[i] == b[i] {
+        while i < names.len() {
+            let mut k = 0;
+            while k < i {
+                let twice =
+                    names[i].1 == names[k].1 && same(names[i].0.as_bytes(), names[k].0.as_bytes());
+                assert!(!twice, "two messages have the same name");
+                k += 1;
+            }
             i += 1;
         }
-        i == a.len() && i == b.len()
-    }
-
-    let mut i = 0;
-    while i < names.len() {
-        let mut k = 0;
-        while k < i {
-            let twice =
-                names[i].1 == names[k].1 && same(names[i].0.as_bytes(), names[k].0.as_bytes());
-            assert!(!twice, "two messages have the same name");
-            k += 1;
-        }
-        i += 1;
     }
 }
 
@@ -288,7 +303,7 @@ macro_rules! messages {
             $($field: $crate::def::$kind::new($crate::messages!(@name $field $($name)?)),)*
         };
 
-        const _: () = $crate::def::distinct(&[$($all.$field.key()),*]);
+        const _: () = $crate::def::__private::distinct(&[$($all.$field.key()),*]);
 
         impl $crate::def::Messages for $type {
             fn each(&self, f: &mut dyn FnMut($crate::def::Description)) {

@@ -11,6 +11,7 @@ use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Control;
+use crate::opaque::opaque;
 use crate::{
     Sample, Source,
     def::{self, Definition},
@@ -71,7 +72,7 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    fn deadline(&self) -> Instant {
+    const fn deadline(&self) -> Instant {
         Instant::from_ticks(self.deadline)
     }
 
@@ -116,15 +117,13 @@ impl Memory {
     /// if that is not certain. The computer then has to join again to be told apart from others.
     fn knows(&self, envelope: &Envelope) -> Option<bool> {
         let mut clients = self.clients.iter().flatten();
-        match clients.find(|c| c.client == envelope.client) {
-            Some(last) => Some(envelope.number <= last.number),
-            // Not if the computer joined after everything that was forgotten.
-            None => {
-                let since = Instant::from_ticks(envelope.since);
-                let doubt = self.forgotten.is_some_and(|at| at >= since);
-                (!doubt).then_some(false)
-            }
+        if let Some(last) = clients.find(|c| c.client == envelope.client) {
+            return Some(envelope.number <= last.number);
         }
+        // Not if the computer joined after everything that was forgotten.
+        let since = Instant::from_ticks(envelope.since);
+        let doubt = self.forgotten.is_some_and(|at| at >= since);
+        (!doubt).then_some(false)
     }
 
     fn accept(&mut self, envelope: &Envelope, at: Instant) {
@@ -189,7 +188,7 @@ where
 }
 
 #[doc(hidden)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Description {
     pub kind: Kind,
     pub schema: &'static NamedType,
@@ -210,11 +209,17 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// [`within`](crate::halt::Guarded::within), the rider then stops when the computer falls
 /// silent.
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+/// # use surf::{Pass, Rider, Sample, launch, link::{Link, Setting}, wave::Latest};
+/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+/// # static CONTROLLER_GAIN: Latest<CriticalSectionRawMutex, Sample<f32>, 1> = Latest::new();
+/// # fn start(spawner: embassy_executor::Spawner) {
 /// static GAIN: Setting<CriticalSectionRawMutex, f32> =
 ///     Setting::checked(|gain| (0.0..=2.0).contains(gain));
 ///
 /// launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER_GAIN.tx()));
+/// # }
 /// ```
 ///
 /// After a restart of the device it is empty again, so have a default.
@@ -222,6 +227,8 @@ pub struct Setting<M: RawMutex, T> {
     state: Mutex<M, RefCell<SettingState<T>>>,
     check: fn(&T) -> bool,
 }
+
+opaque!([M: RawMutex, T] Setting<M, T> as "Setting");
 
 struct SettingState<T> {
     current: Option<Sample<T>>,
@@ -346,10 +353,22 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 ///
 /// It is a [`Source`] of [`Order`]s for one rider:
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+/// # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema};
+/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+/// # #[derive(serde::Deserialize, Schema)]
+/// # enum Valve { Open, Closed }
+/// # #[derive(serde::Serialize, Schema)]
+/// # struct Jammed;
+/// # type Turn = Sample<Order<Valve, Result<(), Jammed>>>;
+/// # struct Pins;
+/// # impl Sink<Turn> for Pins { async fn put(&mut self, _: Turn) {} }
+/// # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
 /// static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
 ///
 /// launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
+/// # }
 /// ```
 ///
 /// If a function is all you need, there is [`serve`](Self::serve).
@@ -365,6 +384,8 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 pub struct Commands<M: RawMutex, T, R = (), const CAP: usize = 4> {
     state: Mutex<M, RefCell<CommandsState<T, R, CAP>>>,
 }
+
+opaque!([M: RawMutex, T, R, const CAP: usize] Commands<M, T, R, CAP> as "Commands");
 
 struct CommandsState<T, R, const CAP: usize> {
     slots: [Option<Slot<T, R>>; CAP],
@@ -421,6 +442,7 @@ impl<T, R, const CAP: usize> CommandsState<T, R, CAP> {
 
 impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
     /// No commands yet.
+    #[must_use]
     pub const fn new() -> Self {
         const { assert!(CAP > 0, "there has to be room for a command") };
         Self {
@@ -440,11 +462,20 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
 
     /// Calls `f` for every command and sends back what it returns. Never ends.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+    /// # use surf::link::Commands;
+    /// # struct Valve;
+    /// # impl Valve { fn level(&self) -> bool { true } }
+    /// # struct Pin;
+    /// # impl Pin { fn set_level(&mut self, _: bool) {} }
+    /// # static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), ()>> = Commands::new();
+    /// # async fn turn(mut pin: Pin) -> ! {
     /// VALVE.serve(async |valve| {
     ///     pin.set_level(valve.level());
     ///     Ok(())
     /// }).await
+    /// # }
     /// ```
     ///
     /// For anything that has to be off after a fault, use a [guarded](crate::Rider::guarded_by)
@@ -494,6 +525,8 @@ pub struct Ticket<R: 'static> {
     client: u32,
     number: u32,
 }
+
+opaque!([R] Ticket<R> as "Ticket", client, number);
 
 impl<R> Ticket<R> {
     /// Tells the computer that the command was carried out, and with which result.
@@ -747,8 +780,8 @@ mod tests {
     fn commands_of_several_computers_keep_their_order() {
         let now = Instant::now();
         let commands = inbox::<3>();
-        for client in [7, 5, 6] {
-            let taken = commands.take(&envelope(client, 1, 5), &[client as u8], now);
+        for client in [7_u8, 5, 6] {
+            let taken = commands.take(&envelope(client.into(), 1, 5), &[client], now);
             assert_eq!(taken, Some(Outcome::Working));
         }
         let order = [(); 3].map(|()| next(commands).unwrap().value);

@@ -56,7 +56,7 @@ fn screen(plot: &Plot, width: u16, height: u16) -> Vec<String> {
     let cells = terminal.backend().buffer().content();
     let lines = cells.chunks(width.into());
     lines
-        .map(|line| line.iter().map(|cell| cell.symbol()).collect())
+        .map(|line| line.iter().map(ratatui::buffer::Cell::symbol).collect())
         .collect()
 }
 

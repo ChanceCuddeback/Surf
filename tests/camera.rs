@@ -83,8 +83,8 @@ fn picture(pixels: Pixels, width: u32, height: u32) -> Vec<u8> {
             };
             scene.chunks(2).flat_map(pack).collect()
         }
-        // Good enough for something that nobody looks into.
-        Pixels::Jpeg => {
+        // Good enough for a JPEG file, which nobody looks into.
+        _ => {
             let mut rng = Rng::new(6);
             (0..9_001).map(|_| rng.bits() as u8).collect()
         }
@@ -313,9 +313,9 @@ fn room_wakes_those_who_wait_for_it() {
             );
         }
         // The clock for tests may wake them to make room for its timers.
-        woken
-            .iter()
-            .for_each(|w| w.0.store(false, Ordering::SeqCst));
+        for w in &woken {
+            w.0.store(false, Ordering::SeqCst);
+        }
         let wire = Slow {
             bytes: &mut wire,
             per_ms: 1,

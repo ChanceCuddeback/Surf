@@ -4,6 +4,7 @@ use postcard_schema::schema::owned::OwnedNamedType;
 use serde::Deserialize;
 
 use super::{CHECK, CONTROL, FORMAT, HEAD, Kind, Outcome, RECORD_HEAD, Value};
+use crate::opaque::opaque;
 use crate::{black_box::CHECKSUM, codec::Codec};
 
 /// The receiving side of the messages in the parent module.
@@ -73,6 +74,7 @@ pub struct Input {
 
 /// Something that came in. See [`Receiver`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A device started talking, or restarted. What was known about channels is void.
     Started {
@@ -154,6 +156,8 @@ pub struct Receiver {
     answers: BTreeMap<u8, OwnedNamedType>,
 }
 
+opaque!([] Receiver as "Receiver", channels, inputs);
+
 struct Device {
     hz: u64,
     now: u64,
@@ -171,6 +175,7 @@ impl Default for Receiver {
 
 impl Receiver {
     /// Knows the codecs of this crate that are enabled.
+    #[must_use]
     pub fn new() -> Self {
         let receiver = Self {
             codecs: Vec::new(),
@@ -191,6 +196,7 @@ impl Receiver {
     }
 
     /// Adds a codec.
+    #[must_use]
     pub fn with(mut self, codec: impl Codec + Send + 'static) -> Self {
         self.codecs.push(Box::new(codec));
         self
@@ -206,9 +212,8 @@ impl Receiver {
             bytes = &bytes[end + 1..];
             let mut frame = core::mem::take(&mut self.buffer);
             let overlong = core::mem::take(&mut self.overlong);
-            if (!frame.is_empty() || overlong)
-                && (overlong || self.frame(&mut frame, &mut each).is_none())
-            {
+            let empty = frame.is_empty() && !overlong;
+            if !empty && (overlong || self.frame(&mut frame, &mut each).is_none()) {
                 each(Event::Damaged);
             }
             frame.clear();
@@ -406,6 +411,7 @@ impl Receiver {
 
 impl Event<'_> {
     /// The value of a sample, taken apart according to its type.
+    #[must_use]
     pub fn value(&self) -> Option<Value> {
         match self {
             Self::Sample { channel, value, .. } => Value::read(&channel.schema, value),

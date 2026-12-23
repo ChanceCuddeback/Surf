@@ -1,13 +1,21 @@
 //! Put many readings into one, so that they can be compressed.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Rider, Sample, launch, link::Link, pack::{Batch, Batcher}, wave::{Broadcast, Overflow},
+//! # };
+//! # static ACCELERATION: Broadcast<CriticalSectionRawMutex, Sample<[i16; 3]>, 64, 1> = Broadcast::new();
+//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(1);
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! // A motion sensor with 1000 readings per second, sent as 31 batches of 32.
-//! let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
 //! launch!(spawner, pack = Rider::new(
 //!     ACCELERATION.rx().unwrap(),
-//!     Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
-//!     tx,
+//!     Batcher::<_, 32>::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
+//!     LINK.tx("acceleration").with(Batch::<[i16; 3], 32>::CODEC),
 //! ));
+//! # }
 //! ```
 //!
 //! - [`Batch`]: samples over time, with the exact timestamp of each. Filled by [`Batcher`].
@@ -36,7 +44,7 @@ use serde::{
     ser::{SerializeSeq, SerializeTuple},
 };
 
-use crate::{Ride, Sample, TimeError, codec::Rice};
+use crate::{Ride, Sample, TimeError, codec::Rice, narrow};
 
 mod sealed {
     pub trait Sealed {}
@@ -157,12 +165,17 @@ impl<T: Reading, const N: usize> Batch<T, N> {
     const TIME: usize = 4 / <T::Number as Number>::WIDTH;
 
     /// The right settings to compress it.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "numbers have up to 4 bytes, and readings have up to 16 numbers"
+    )]
     pub const CODEC: Rice = Rice::new(
         <T::Number as Number>::WIDTH as u8,
         (Self::TIME + T::COLUMNS) as u8,
     );
 
     /// An empty one. Multiplied by `scale`, the numbers have their real unit.
+    #[must_use]
     pub const fn new(scale: f32) -> Self {
         Self {
             scale,
@@ -223,6 +236,10 @@ pub struct Block<T, const N: usize> {
 impl<T: Number, const N: usize> Block<T, N> {
     /// The right settings to compress it. For images, add
     /// [`with_line`](Rice::with_line).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "numbers have up to 4 bytes"
+    )]
     pub const CODEC: Rice = Rice::new(T::WIDTH as u8, 1);
 
     /// Copies the numbers, or returns `None` if there are more than `N`.
@@ -321,7 +338,7 @@ impl<T: Reading, const N: usize> Serialize for Batch<T, N> {
         let size = self.rows.len() * (4 + T::COLUMNS * <T::Number as Number>::WIDTH);
         let mut to = to.serialize_tuple(3)?;
         to.serialize_element(&self.scale)?;
-        to.serialize_element(&(T::COLUMNS as u8))?;
+        to.serialize_element(&narrow::to_u8(T::COLUMNS))?;
         to.serialize_element(&Bytes::new(rows, size))?;
         to.end()
     }
@@ -469,6 +486,7 @@ pub struct Batcher<T, const N: usize> {
 
 impl<T: Reading, const N: usize> Batcher<T, N> {
     /// `wait` limits how old data can get before it is sent.
+    #[must_use]
     pub const fn new(wait: Duration) -> Self {
         const { assert!(N > 0, "a batch needs room for at least one reading") };
         Self {
@@ -479,6 +497,7 @@ impl<T: Reading, const N: usize> Batcher<T, N> {
     }
 
     /// Multiplied by `scale`, the readings have their real unit. A viewer shows them like that.
+    #[must_use]
     pub const fn with_scale(mut self, scale: f32) -> Self {
         self.batch.scale = scale;
         self
@@ -558,6 +577,7 @@ impl<T: Number> Quantize<T> {
     /// # Panics
     ///
     /// If `step` is not positive.
+    #[must_use]
     pub const fn new(step: f32) -> Self {
         assert!(step > 0.0, "a step has to be positive");
         Self {
@@ -566,7 +586,7 @@ impl<T: Number> Quantize<T> {
         }
     }
 
-    fn round(&self, value: f32) -> Option<T> {
+    fn round(self, value: f32) -> Option<T> {
         T::from(FloatCore::round(value / self.step))
     }
 }

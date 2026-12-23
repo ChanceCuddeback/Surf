@@ -3,7 +3,20 @@
 //! Everything is off until you switch it on. [`Checks`] is a builder, and
 //! [`Rider::watched`](crate::Rider::watched) attaches it to a rider of any kind:
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Pass, Rider, Sample, launch, time::{Sampler, Sensor}, watch::{Checks, Warning},
+//! #     wave::{Broadcast, Overflow, Queue},
+//! # };
+//! # static RAW: Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1> = Broadcast::new();
+//! # struct Adc;
+//! # impl Sensor for Adc {
+//! #     type Value = f32;
+//! #     async fn read(&mut self) -> f32 { 0.0 }
+//! # }
+//! # fn start(spawner: embassy_executor::Spawner, pressure: Sampler<Adc>) {
 //! static WARNINGS: Queue<CriticalSectionRawMutex, Sample<Warning>, 16> = Queue::new();
 //!
 //! const PRESSURE: Checks<f32, 64> = Checks::new()
@@ -14,8 +27,9 @@
 //!     .shift(1.0)              // the median moved by this many noise levels
 //!     .scale(2.5);             // the noise grew or shrank by this factor
 //!
-//! launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
+//! launch!(spawner, acquire[pressure: Sampler<Adc>] = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
 //!     .watched("pressure", WARNINGS.tx(Overflow::DropOldest), PRESSURE));
+//! # }
 //! ```
 //!
 //! The values go on as they are, whether they are good or bad. A [`Warning`] is sent when a
@@ -26,12 +40,22 @@
 //! Warnings are samples in a wave, so a rider can do anything with them, such as stopping the
 //! device:
 //!
-//! ```ignore
-//! let decide = ride_fn(|warning: Sample<Warning>| {
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use surf::{
+//! #     Rider, Sample, halt::Halt, launch, ride_fn, watch::{Check, Warning}, wave::Queue,
+//! # };
+//! # static WARNINGS: Queue<CriticalSectionRawMutex, Sample<Warning>, 16> = Queue::new();
+//! # static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
+//! # #[derive(Clone)]
+//! # enum Fault { Pressure }
+//! # fn start(spawner: embassy_executor::Spawner) {
+//! fn decide(warning: Sample<Warning>) -> Option<Fault> {
 //!     let w = warning.value;
 //!     (w.active && w.check == Check::Range).then_some(Fault::Pressure)
-//! });
-//! launch!(spawner, act = Rider::new(WARNINGS.rx(), decide, &HALT));
+//! }
+//! launch!(spawner, act = Rider::new(WARNINGS.rx(), ride_fn(decide), &HALT));
+//! # }
 //! ```
 //!
 //! # Which check finds what
@@ -93,6 +117,7 @@ use core::{fmt, ops::Deref};
 use embassy_time::{Duration, Instant};
 use num_traits::float::FloatCore;
 
+use crate::opaque::opaque;
 use crate::{Ride, Rider, Sample, Sink, Source, Uncertain, halt::SafeState};
 
 /// Which checks to make. See the [module docs](self).
@@ -389,6 +414,7 @@ pub struct Name {
 
 impl Name {
     /// `None` if the name has more than 24 bytes.
+    #[must_use]
     pub const fn new(name: &str) -> Option<Self> {
         let name = name.as_bytes();
         if name.len() > LONGEST {
@@ -397,6 +423,10 @@ impl Name {
         let mut bytes = [0; LONGEST];
         let (start, _) = bytes.split_at_mut(name.len());
         start.copy_from_slice(name);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "`LONGEST` is far below 256"
+        )]
         let size = name.len() as u8;
         Some(Self { bytes, size })
     }
@@ -469,6 +499,10 @@ pub trait Number: sealed::Sealed + FloatCore + fmt::Debug {
 }
 
 impl Number for f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fewer digits are what `f32` means"
+    )]
     fn from_f64(value: f64) -> Self {
         value as Self
     }
@@ -483,6 +517,10 @@ impl Number for f64 {
         value
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "warnings carry `f32` on purpose"
+    )]
     fn to_f32(self) -> f32 {
         self as f32
     }
@@ -646,6 +684,7 @@ struct Axis<T, const N: usize> {
 /// Median and noise of values that are all finite. It changes their order.
 fn median_and_noise<T: Number>(values: &mut [T]) -> (T, T) {
     fn median<T: Number>(values: &mut [T]) -> T {
+        // They can all be compared, since they are finite.
         values.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
         let half = values.len() / 2;
         if values.len() % 2 == 1 {
@@ -756,7 +795,7 @@ impl<T: Number, const N: usize> Axis<T, N> {
             return changes;
         }
         self.fresh = 0;
-        let needed = HOPS as u16;
+        let needed = u16::try_from(HOPS).unwrap_or(u16::MAX);
 
         if let Some((low, high)) = checks.spread {
             // Without square roots as long as everything is fine.
@@ -863,6 +902,8 @@ pub struct Monitor<V: Readings, const N: usize = 0> {
     axes: <V::Numbers as Numbers>::Each<Axis<NumberOf<V>, N>>,
 }
 
+opaque!([V: Readings, const N: usize] Monitor<V, N> as "Monitor", source, checks);
+
 impl<V: Readings, const N: usize> Monitor<V, N> {
     /// Nothing seen yet. `name` says in every warning where it comes from.
     ///
@@ -872,8 +913,13 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
     /// ends before it starts.
     pub fn new(name: &str, checks: Checks<NumberOf<V>, N>) -> Self {
         checks.verify();
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
+        let source = Name::new(name).expect("the name of a watched rider is too long");
         Self {
-            source: Name::new(name).expect("the name of a watched rider is too long"),
+            source,
             checks,
             last: None,
             gap: Alarm::default(),
@@ -899,7 +945,7 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
         let warning = Warning {
             source: self.source,
             check: change.check,
-            number: number as u8,
+            number: u8::try_from(number).unwrap_or(u8::MAX),
             active: change.active,
             value: change.value,
             limit: change.limit,
@@ -950,6 +996,8 @@ pub struct Watching<O, W, V: Readings, const N: usize> {
     warnings: W,
     monitor: Monitor<V, N>,
 }
+
+opaque!([O, W, V: Readings, const N: usize] Watching<O, W, V, N> as "Watching", monitor);
 
 impl<O, W, V, const N: usize> Sink<Sample<V>> for Watching<O, W, V, N>
 where

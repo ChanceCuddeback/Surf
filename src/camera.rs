@@ -3,7 +3,13 @@
 //! An image rarely fits into one frame of a [`Link`](crate::link::Link), and often not even into the memory of a
 //! chip. So it travels in strips of a few lines, and the viewer puts them together.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::{Duration, Instant};
+//! # use surf::{Sample, camera::{Pixels, Shot, Strip}, link::Link};
+//! # struct Camera;
+//! # impl Camera { async fn capture(&mut self, _: &mut [u8]) -> Instant { Instant::now() } }
+//! # async fn film(mut camera: Camera, mut buffer: [u8; 320 * 240]) {
 //! // `Link<M, BYTES, FRAME>`: larger frames mean more lines per strip, which compress better.
 //! static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
 //!
@@ -12,9 +18,10 @@
 //! let mut number = 0_u32;
 //! loop {
 //!     let start = camera.capture(&mut buffer).await;
-//!     shot.send(number, &Sample::new(start, &buffer), &tx, Duration::from_millis(50)).await;
+//!     shot.send(number, &Sample::new(start, &buffer[..]), &tx, Duration::from_millis(50)).await;
 //!     number = number.wrapping_add(1);
 //! }
+//! # }
 //! ```
 //!
 //! # It does not push out other data
@@ -46,11 +53,13 @@ use crate::{
     Sample,
     codec::{Codec, Rice},
     link::LinkTx,
+    narrow,
 };
 
 /// What the bytes of an image mean. New kinds go at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Pixels {
     /// Brightness, 1 byte per pixel.
     Gray,
@@ -67,6 +76,7 @@ pub enum Pixels {
 impl Pixels {
     /// The size of the smallest piece that makes sense, and how many pixels it has. `None` for
     /// JPEG.
+    #[must_use]
     pub const fn group(self) -> Option<(usize, usize)> {
         match self {
             Self::Gray => Some((1, 1)),
@@ -100,8 +110,7 @@ pub struct Strip<'a> {
     pub data: &'a [u8],
 }
 
-/// Not one by one.
-#[allow(clippy::trivially_copy_pass_by_ref)]
+/// Not one by one. `serde` wants the reference.
 fn raw<S: Serializer>(data: &&[u8], to: S) -> Result<S::Ok, S::Error> {
     to.serialize_bytes(data)
 }
@@ -151,6 +160,7 @@ impl Shot {
     /// # Panics
     ///
     /// If one of them is zero, or if the width is odd although the pixels come in pairs.
+    #[must_use]
     pub const fn new(width: u16, height: u16, pixels: Pixels) -> Self {
         assert!(width > 0 && height > 0, "an image needs some pixels");
         if let Some((_, group)) = pixels.group() {
@@ -166,12 +176,14 @@ impl Shot {
 
     /// States how much later each line is measured than the one before. It is in the data
     /// sheet of the camera. Leave it out for a global shutter.
+    #[must_use]
     pub const fn with_line_time(mut self, line_time: Duration) -> Self {
         self.line_time = line_time;
         self
     }
 
     /// Bytes per line. `None` for JPEG.
+    #[must_use]
     pub const fn line(&self) -> Option<usize> {
         match self.pixels.group() {
             Some((bytes, pixels)) => Some(self.width as usize / pixels * bytes),
@@ -182,6 +194,11 @@ impl Shot {
     /// The right settings to compress it without losing anything.
     ///
     /// Leave it out for JPEG, which cannot be made smaller.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a group has up to 4 bytes, and the length of a line is checked"
+    )]
     pub const fn codec(&self) -> Rice {
         let (stride, line) = match (self.pixels.group(), self.line()) {
             (Some((bytes, _)), Some(line)) => (bytes, line),
@@ -224,11 +241,11 @@ impl Shot {
                 width: shot.width,
                 height: shot.height,
                 pixels: shot.pixels,
-                offset: offset as u32,
+                offset: narrow::to_u32(offset),
                 last: offset + piece.len() == data.len(),
                 data: piece,
             };
-            Sample::new(at + shot.line_time * line as u32, strip).give_or_take(timing)
+            Sample::new(at + shot.line_time * narrow::to_u32(line), strip).give_or_take(timing)
         })
     }
 

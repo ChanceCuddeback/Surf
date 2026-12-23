@@ -8,7 +8,7 @@ use surf::{
     },
 };
 
-fn at(ms: u64, value: f64) -> Sample<f64> {
+const fn at(ms: u64, value: f64) -> Sample<f64> {
     Sample::new(Instant::from_millis(ms), value)
 }
 

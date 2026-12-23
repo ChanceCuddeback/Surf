@@ -24,6 +24,7 @@ use embassy_sync::{
 };
 use heapless::Deque;
 
+use crate::opaque::opaque;
 use crate::{Sink, Source};
 
 /// What a sender does when the wave is full.
@@ -41,17 +42,10 @@ pub enum Overflow {
 /// Every sender or receiver slot of a wave is taken.
 ///
 /// Raise the wave's `SUBS` or `PUBS` parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[error("every sender or receiver slot of this wave is taken")]
 pub struct NoSlots;
-
-impl core::fmt::Display for NoSlots {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("every sender or receiver slot of this wave is taken")
-    }
-}
-
-impl core::error::Error for NoSlots {}
 
 /// A saturating loss counter. Uses the wave's mutex, so it needs no atomics.
 struct Losses<M: RawMutex>(Mutex<M, Cell<u32>>);
@@ -77,6 +71,7 @@ impl<M: RawMutex> Losses<M> {
 ///
 /// A receiver sees only what is sent after it was created. An item sent while
 /// there are no receivers goes nowhere and is not counted as lost.
+#[doc(alias = "pubsub")]
 pub struct Broadcast<
     M: RawMutex,
     T: Clone,
@@ -88,10 +83,13 @@ pub struct Broadcast<
     losses: Losses<M>,
 }
 
+opaque!([M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize] Broadcast<M, T, CAP, SUBS, PUBS> as "Broadcast");
+
 impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize>
     Broadcast<M, T, CAP, SUBS, PUBS>
 {
     /// An empty wave.
+    #[must_use]
     pub const fn new() -> Self {
         const { assert!(CAP > 0, "a wave needs room for at least one item") };
         Self {
@@ -101,6 +99,10 @@ impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usi
     }
 
     /// Claims a sender slot.
+    ///
+    /// # Errors
+    ///
+    /// [`NoSlots`] if there are already `PUBS` senders.
     pub fn tx(
         &self,
         overflow: Overflow,
@@ -113,6 +115,10 @@ impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usi
     }
 
     /// Claims a receiver slot.
+    ///
+    /// # Errors
+    ///
+    /// [`NoSlots`] if there are already `SUBS` receivers.
     pub fn rx(&self) -> Result<BroadcastRx<'_, M, T, CAP, SUBS, PUBS>, NoSlots> {
         Ok(BroadcastRx {
             subscriber: self.channel.subscriber().map_err(|_| NoSlots)?,
@@ -151,6 +157,8 @@ pub struct BroadcastTx<
     overflow: Overflow,
 }
 
+opaque!([M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize] BroadcastTx<'_, M, T, CAP, SUBS, PUBS> as "BroadcastTx", overflow);
+
 impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize> Sink<T>
     for BroadcastTx<'_, M, T, CAP, SUBS, PUBS>
 {
@@ -181,6 +189,8 @@ pub struct BroadcastRx<
     losses: &'a Losses<M>,
 }
 
+opaque!([M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize] BroadcastRx<'_, M, T, CAP, SUBS, PUBS> as "BroadcastRx");
+
 impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize> Source
     for BroadcastRx<'_, M, T, CAP, SUBS, PUBS>
 {
@@ -200,12 +210,16 @@ impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usi
 ///
 /// Sending never waits. Overwriting an unread value is the point of this wave,
 /// so it is not counted as a loss.
+#[doc(alias = "watch")]
 pub struct Latest<M: RawMutex, T: Clone, const SUBS: usize> {
     watch: Watch<M, T, SUBS>,
 }
 
+opaque!([M: RawMutex, T: Clone, const SUBS: usize] Latest<M, T, SUBS> as "Latest");
+
 impl<M: RawMutex, T: Clone, const SUBS: usize> Latest<M, T, SUBS> {
     /// A wave with no value yet.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             watch: Watch::new(),
@@ -218,6 +232,10 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Latest<M, T, SUBS> {
     }
 
     /// Claims a receiver slot. It first yields the current value, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// [`NoSlots`] if there are already `SUBS` receivers.
     pub fn rx(&self) -> Result<LatestRx<'_, M, T, SUBS>, NoSlots> {
         self.watch.receiver().map(LatestRx).ok_or(NoSlots)
     }
@@ -232,6 +250,8 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Default for Latest<M, T, SUBS> {
 /// Sends into a [`Latest`].
 pub struct LatestTx<'a, M: RawMutex, T: Clone, const SUBS: usize>(watch::Sender<'a, M, T, SUBS>);
 
+opaque!([M: RawMutex, T: Clone, const SUBS: usize] LatestTx<'_, M, T, SUBS> as "LatestTx");
+
 impl<M: RawMutex, T: Clone, const SUBS: usize> Sink<T> for LatestTx<'_, M, T, SUBS> {
     async fn put(&mut self, item: T) {
         self.0.send(item);
@@ -240,6 +260,8 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Sink<T> for LatestTx<'_, M, T, SU
 
 /// Receives from a [`Latest`].
 pub struct LatestRx<'a, M: RawMutex, T: Clone, const SUBS: usize>(watch::Receiver<'a, M, T, SUBS>);
+
+opaque!([M: RawMutex, T: Clone, const SUBS: usize] LatestRx<'_, M, T, SUBS> as "LatestRx");
 
 impl<M: RawMutex, T: Clone, const SUBS: usize> Source for LatestRx<'_, M, T, SUBS> {
     type Item = T;
@@ -256,10 +278,14 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Source for LatestRx<'_, M, T, SUB
 /// `WAITERS` is how many receivers can sleep at the same time while the wave is empty, and
 /// how many senders while it is full. With more, it still works, but they keep waking each
 /// other and the processor never rests.
+#[doc(alias = "channel")]
+#[doc(alias = "mpmc")]
 pub struct Queue<M: RawMutex, T, const CAP: usize, const WAITERS: usize = 4> {
     inner: Mutex<M, RefCell<Inner<T, CAP, WAITERS>>>,
     losses: Losses<M>,
 }
+
+opaque!([M: RawMutex, T, const CAP: usize, const WAITERS: usize] Queue<M, T, CAP, WAITERS> as "Queue");
 
 struct Inner<T, const CAP: usize, const WAITERS: usize> {
     items: Deque<T, CAP>,
@@ -284,6 +310,7 @@ impl<T, const CAP: usize, const WAITERS: usize> Inner<T, CAP, WAITERS> {
 
 impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Queue<M, T, CAP, WAITERS> {
     /// An empty wave.
+    #[must_use]
     pub const fn new() -> Self {
         const {
             assert!(CAP > 0, "a wave needs room for at least one item");
@@ -304,7 +331,7 @@ impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Queue<M, T, CAP, WA
     }
 
     /// Creates a sender.
-    pub fn tx(&self, overflow: Overflow) -> QueueTx<'_, M, T, CAP, WAITERS> {
+    pub const fn tx(&self, overflow: Overflow) -> QueueTx<'_, M, T, CAP, WAITERS> {
         QueueTx {
             queue: self,
             overflow,
@@ -312,7 +339,7 @@ impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Queue<M, T, CAP, WA
     }
 
     /// Creates a receiver.
-    pub fn rx(&self) -> QueueRx<'_, M, T, CAP, WAITERS> {
+    pub const fn rx(&self) -> QueueRx<'_, M, T, CAP, WAITERS> {
         QueueRx { queue: self }
     }
 
@@ -333,6 +360,8 @@ pub struct QueueTx<'a, M: RawMutex, T, const CAP: usize, const WAITERS: usize = 
     queue: &'a Queue<M, T, CAP, WAITERS>,
     overflow: Overflow,
 }
+
+opaque!([M: RawMutex, T, const CAP: usize, const WAITERS: usize] QueueTx<'_, M, T, CAP, WAITERS> as "QueueTx", overflow);
 
 impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Sink<T>
     for QueueTx<'_, M, T, CAP, WAITERS>
@@ -382,6 +411,8 @@ pub struct QueueRx<'a, M: RawMutex, T, const CAP: usize, const WAITERS: usize = 
     queue: &'a Queue<M, T, CAP, WAITERS>,
 }
 
+opaque!([M: RawMutex, T, const CAP: usize, const WAITERS: usize] QueueRx<'_, M, T, CAP, WAITERS> as "QueueRx");
+
 impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Source
     for QueueRx<'_, M, T, CAP, WAITERS>
 {
@@ -389,9 +420,10 @@ impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Source
 
     async fn next(&mut self) -> T {
         poll_fn(|cx| {
-            self.queue.with(|inner| match inner.pop() {
-                Some(item) => Poll::Ready(item),
-                None => {
+            self.queue.with(|inner| {
+                if let Some(item) = inner.pop() {
+                    Poll::Ready(item)
+                } else {
                     inner.receivers.register(cx.waker());
                     Poll::Pending
                 }

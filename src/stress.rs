@@ -54,6 +54,12 @@
 //! The pipeline is not told that anything is wrong: timing errors stated in the samples
 //! stay as they were.
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "disturbances are small and rounded, and `as` limits the rest"
+)]
+
 use core::fmt;
 use std::vec::Vec;
 
@@ -70,11 +76,12 @@ pub struct Rng(u64);
 
 impl Rng {
     /// Starts a sequence.
+    #[must_use]
     pub const fn new(seed: u64) -> Self {
         Self(seed)
     }
 
-    /// 64 random bits (the SplitMix64 algorithm).
+    /// 64 random bits (the `SplitMix64` algorithm).
     pub const fn bits(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -108,7 +115,7 @@ impl Rng {
 /// A recording to disturb.
 type Recording<T> = Vec<Sample<T>>;
 
-fn shift(at: Instant, ticks: i64) -> Instant {
+const fn shift(at: Instant, ticks: i64) -> Instant {
     Instant::from_ticks(at.as_ticks().saturating_add_signed(ticks))
 }
 
@@ -247,6 +254,7 @@ impl<L> Report<L> {
     /// The last level before the first failure, or `None` if the first one failed already.
     ///
     /// Levels above it may have passed as well, but do not rely on them.
+    #[must_use]
     pub fn safe_up_to(&self) -> Option<&L> {
         let safe = self.rows.iter().take_while(|row| row.failures == 0);
         safe.last().map(|row| &row.level)
@@ -267,14 +275,13 @@ impl<L: fmt::Display> fmt::Display for Report<L> {
                 first_failure,
             } = row;
             write!(f, "{level:>10}: {failures} of {tries} failed")?;
-            match first_failure {
-                Some(seed) => writeln!(f, ", first with seed {seed}")?,
+            if let Some(seed) = first_failure {
+                writeln!(f, ", first with seed {seed}")?;
+            } else {
                 // With no failures in n tries, a true rate above this would have shown up
                 // with 95% probability.
-                None => {
-                    let rate = 100.0 * (1.0 - 0.05_f64.powf(1.0 / *tries as f64));
-                    writeln!(f, ", so the true rate is likely below {rate:.1}%")?;
-                }
+                let rate = 100.0 * (1.0 - 0.05_f64.powf(1.0 / *tries as f64));
+                writeln!(f, ", so the true rate is likely below {rate:.1}%")?;
             }
         }
         Ok(())

@@ -8,7 +8,7 @@ use embassy_time::{Duration, Instant};
 use surf::{
     Pass, Rider, Sample, Sink, Uncertain,
     halt::{Halt, SafeState},
-    replay::{Collect, Replay, run_until_stalled},
+    replay::{Replay, run_until_stalled},
     ride_fn,
     stress::Rng,
     watch::{Check, Checks, Monitor, Readings, Warning},
@@ -20,7 +20,7 @@ const fn ms(n: u64) -> Duration {
 }
 
 /// One reading every 10 ms.
-fn at(i: usize) -> Instant {
+const fn at(i: usize) -> Instant {
     Instant::from_millis(1_000 + 10 * i as u64)
 }
 
@@ -113,7 +113,7 @@ fn timestamps_are_checked() {
     for at in [100, 110, 125, 141, 151, 161, 161, 150, 160, 170] {
         let sample = Sample::new(Instant::from_millis(at), 0.0);
         monitor.check(&sample, |w| {
-            seen.push((at, w.value.check, w.value.active, w.value.value))
+            seen.push((at, w.value.check, w.value.active, w.value.value));
         });
     }
     let expected = [
@@ -403,7 +403,7 @@ fn coarse_sensors_need_a_noise_floor() {
         .collect();
     let checks = Checks::new().window::<64>().shift(3.0).scale(3.0);
     let jumpy = judge(Monitor::<i16, 64>::new("x", checks), readings.clone());
-    assert!(!jumpy.is_empty());
+    assert_ne!(jumpy, []);
     let checks = checks.noise_floor(0.5);
     assert_eq!(
         judge(Monitor::<i16, 64>::new("x", checks), readings.clone()),
@@ -452,6 +452,14 @@ fn coarse_sensors_need_a_noise_floor() {
 
 #[test]
 fn every_number_is_judged_by_itself() {
+    fn one<V: Readings<Numbers = [f32; C]>, const C: usize>(value: V) -> Vec<u8> {
+        let warnings = judge(
+            Monitor::<V>::new("x", Checks::new().range(0.0, 5.0)),
+            [value],
+        );
+        warnings.iter().map(|(_, w)| w.number).collect()
+    }
+
     struct Motion {
         acceleration: [i16; 2],
         temperature: f32,
@@ -481,13 +489,6 @@ fn every_number_is_judged_by_itself() {
         "motion[1]: Range is 70.000, limit 50.000"
     );
 
-    fn one<V: Readings<Numbers = [f32; C]>, const C: usize>(value: V) -> Vec<u8> {
-        let warnings = judge(
-            Monitor::<V>::new("x", Checks::new().range(0.0, 5.0)),
-            [value],
-        );
-        warnings.iter().map(|(_, w)| w.number).collect()
-    }
     assert_eq!(one(7.0_f32), [0]);
     assert_eq!(one([1.0_f32, 7.0, -1.0]), [1, 2]);
     assert_eq!(one([9_u8, 1]), [0]);
@@ -497,7 +498,7 @@ fn every_number_is_judged_by_itself() {
     };
     assert_eq!(one(value), [0_u8; 0]);
     #[cfg(feature = "nalgebra")]
-    assert_eq!(one(surf::nalgebra::Vector3::new(1.0_f32, 2.0, 8.0)), [2]);
+    assert_eq!(one(nalgebra::Vector3::new(1.0_f32, 2.0, 8.0)), [2]);
     let large = judge(
         Monitor::<u32>::new("x", Checks::new().jump(0.5)),
         [u32::MAX, u32::MAX - 1],
@@ -608,7 +609,7 @@ fn a_window_of_every_axis_belongs_to_that_axis() {
 fn nonsense_is_refused() {
     let refuse = |name: &'static str, checks: Checks<f32, 8>| {
         let result = std::panic::catch_unwind(|| Monitor::<f32, 8>::new(name, checks));
-        *result.err().expect(name).downcast::<&str>().unwrap()
+        *result.expect_err(name).downcast::<&str>().unwrap()
     };
     let checks = Checks::new().window::<8>();
     let long = "a name that is far too long";
@@ -656,7 +657,7 @@ fn warnings_reach_a_computer() {
     let samples = [1.0_f32, 9.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));
     let mut kept = vec![];
-    let rider = Rider::new(Replay::new(samples), Pass, Collect(&mut kept));
+    let rider = Rider::new(Replay::new(samples), Pass, surf::replay::Collect(&mut kept));
     let rider = rider.watched(
         "température",
         link.tx(API.warnings),

@@ -53,6 +53,13 @@
 //!
 //! The arithmetic uses `f64`, which is done in software on most microcontrollers.
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "timestamps stay far below 2^63, and raw counters wrap around on purpose"
+)]
+
 use core::ops::RangeInclusive;
 
 use embassy_time::{Duration, Instant, TICK_HZ};
@@ -84,6 +91,7 @@ impl ClockSpec {
     /// # Panics
     ///
     /// If `hz` or `bits` is zero, or the tolerance is 100% or more.
+    #[must_use]
     pub const fn new(hz: u32, bits: u32, tolerance_ppm: u32) -> Self {
         assert!(hz > 0 && bits > 0, "a clock needs a rate and a width");
         assert!(tolerance_ppm < 1_000_000, "tolerance must be below 100%");
@@ -102,6 +110,7 @@ impl ClockSpec {
     /// are far apart. Estimate it as the crystal's worst ppb per °C times the fastest
     /// temperature change in °C per second, for both clocks together. If in doubt,
     /// leave it out: sync then assumes the full tolerance at all times.
+    #[must_use]
     pub const fn with_wander(mut self, ppb_per_second: u32) -> Self {
         self.wander = ppb_per_second as f64 * 1e-9 / TICK_HZ as f64;
         self
@@ -136,7 +145,8 @@ impl Fix {
     ///
     /// For a sync pulse the delay is your interrupt latency, or zero with hardware
     /// input capture. For a message it is the transfer time.
-    pub fn one_way(ticks: u64, received: Instant, delay: RangeInclusive<Duration>) -> Self {
+    #[must_use]
+    pub const fn one_way(ticks: u64, received: Instant, delay: RangeInclusive<Duration>) -> Self {
         Self {
             not_before: received.saturating_sub(*delay.end()),
             first: ticks,
@@ -150,6 +160,7 @@ impl Fix {
     /// `sent` and `received` are local. `arrived` and `replied` are remote, for the
     /// request arriving and the reply leaving. When reading a counter register, pass
     /// its value for both. Needs no assumption about the delays at all.
+    #[must_use]
     pub const fn exchange(sent: Instant, arrived: u64, replied: u64, received: Instant) -> Self {
         Self {
             not_before: sent,
@@ -163,6 +174,7 @@ impl Fix {
 /// What a [`Fix`] did to a [`ClockSync`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Outcome {
     /// It was the first one.
     Started,
@@ -251,6 +263,7 @@ pub struct ClockSync {
 
 impl ClockSync {
     /// A clock nothing is known about yet, except its specification.
+    #[must_use]
     pub const fn new(spec: ClockSpec) -> Self {
         Self { spec, state: None }
     }
@@ -285,12 +298,13 @@ impl ClockSync {
     ///
     /// Returns `None` before the first fix, or if it has been so long since the last
     /// one that the rollover count is uncertain.
+    #[must_use]
     pub fn local(&self, ticks: u64, near: Instant) -> Option<LocalTime> {
         let state = self.state.as_ref()?;
         let when = self.predict(state, self.unroll(ticks, near)?);
         // A tick lasts a while, and the event may be anywhere inside it.
         let hi = when.hi + self.spec.longest_tick();
-        let middle = FloatCore::round((when.lo + hi) / 2.0);
+        let middle = FloatCore::round(f64::midpoint(when.lo, hi));
         let error = FloatCore::ceil(f64::max(hi - middle, middle - when.lo));
         let at = u64::try_from(state.now.base + middle as i64).ok()?;
         Some(LocalTime {
@@ -301,6 +315,7 @@ impl ClockSync {
 
     /// The range the remote clock's rate error must lie in, in ppm. Positive means
     /// that it runs slow: its ticks last longer than nominal.
+    #[must_use]
     pub fn skew_ppm(&self) -> Option<RangeInclusive<f64>> {
         let skew = self.state.as_ref()?.skew;
         Some(skew.lo * 1e6..=skew.hi * 1e6)
@@ -498,6 +513,7 @@ impl Synced {
     /// # Panics
     ///
     /// If the delay can reach half a rollover period.
+    #[must_use]
     pub fn new(spec: ClockSpec, delay: RangeInclusive<Duration>, max_error: Duration) -> Self {
         if let Some(period) = spec.rollover {
             let half = period as f64 * spec.tick * (1.0 - spec.tolerance) / 2.0;
