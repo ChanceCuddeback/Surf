@@ -67,6 +67,22 @@ jobs:
       - run: cargo clippy --locked --release --features touch
       - run: cargo build --locked --release
 
+  # Runs riders on a chip, although there is none.
+  emulated:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: boards/emulated
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target thumbv7em-none-eabihf && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+      - run: cargo clippy --locked --release --target thumbv7em-none-eabihf
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-system-arm
+      - run: timeout 120 cargo run --locked --release --target thumbv7em-none-eabihf
+
   # Proves the library builds without `std`, for real chips.
   embedded:
     runs-on: ubuntu-latest

@@ -30,7 +30,7 @@ On top of that:
 | `tests/` | its tests, one file per topic |
 | `view/` | the viewer for streams, a package of its own |
 | `demo/` | programs that run without hardware, a workspace of its own |
-| `boards/` | firmware for real boards. Each is a package of its own and may need its own compiler. |
+| `boards/` | firmware for real boards, and for an emulated one. Each is a package of its own and may need its own compiler. |
 | `docs/RIDERS.md` | everything that plugs into a rider. A test fails if something is missing there. |
 | `docs/` | designs and decisions, `ROADMAP.md` is in the root |
 

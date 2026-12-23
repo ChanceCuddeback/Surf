@@ -1,0 +1,51 @@
+# Standalone, because it is for another chip than the rest.
+[workspace]
+
+[package]
+name = "emulated-board"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT OR Apache-2.0"
+description = "Tests that run on an emulated Cortex-M4F"
+publish = false
+
+[lib]
+name = "numbers"
+
+[dependencies]
+crabsurf = { path = "../.." }
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+critical-section = "1"
+embassy-executor = { version = "0.10", features = ["executor-thread", "platform-cortex-m"] }
+embassy-futures = "0.1"
+embassy-time-driver = { version = "0.2", features = ["tick-hz-1_000_000"] }
+embassy-time-queue-utils = "0.3"
+
+# The tests run on a computer.
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1", features = ["std"] }
+embassy-time = { version = "0.5", features = ["mock-driver"] }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+# Not "forbid": the macros for the start of the program contain some.
+unsafe_code = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Small numbers, which fit.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+
+[profile.release]
+debug = 2
+lto = "fat"
+codegen-units = 1
