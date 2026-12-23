@@ -122,7 +122,11 @@ fn look(event: Event<'_>) -> Option<Seen> {
         Event::Dropped(n) => Seen::Dropped(n),
         Event::Missing(n) => Seen::Missing(n),
         Event::Damaged => Seen::Damaged,
-        Event::Accepts(_) | Event::Clock { .. } | Event::Welcome { .. } | Event::Answer { .. } => {
+        Event::Accepts(_)
+        | Event::Described
+        | Event::Clock { .. }
+        | Event::Welcome { .. }
+        | Event::Answer { .. } => {
             return None;
         }
     })
@@ -585,11 +589,11 @@ fn missing_frames_and_restarts_are_reported() {
     // Samples must never be taken for those of an old channel with the same number, whether
     // the description of the new one got lost or the introduction of the device.
     let frames: Vec<_> = bytes.split_inclusive(|b| *b == 0).collect();
-    let [hello, lost, _channel, sample] = frames[..] else {
+    let [hello, lost, _channel, _described, sample] = frames[..] else {
         panic!("{} frames", frames.len());
     };
     let without_channel = receive(&mut witness, &[hello, lost, sample].concat());
-    assert_eq!(without_channel, [Seen::Started(2), Seen::Missing(1)]);
+    assert_eq!(without_channel, [Seen::Started(2), Seen::Missing(2)]);
     let mut witness = Receiver::new();
     receive(&mut witness, &first);
     assert_eq!(receive(&mut witness, sample), []);
@@ -821,7 +825,8 @@ fn too_many_channels_are_refused() {
 
 #[test]
 fn the_format_stays_the_same() {
-    // Old viewers and devices must keep understanding each other. If this fails, raise
+    // Old viewers and devices must keep understanding each other. New kinds of messages about
+    // the stream are fine, because old viewers skip them. If anything else changes, raise
     // `FORMAT`.
     let _turn = clock();
     MockDriver::get().reset();
@@ -838,13 +843,14 @@ fn the_format_stays_the_same() {
             frame[..size - 4].to_vec()
         })
         .collect();
-    let expected: [&[u8]; 4] = [
+    let expected: [&[u8]; 5] = [
         &[1, 1, 0, 255, 0, 6, 0, 0, 5, 0xC0, 0x84, 0x3D, 0], // version 5, 1 MHz, time 0
         &[1, 2, 0, 255, 0, 2, 0, 2, 0],                      // nothing lost
         &[
             1, 3, 0, 255, 0, 10, 0, 1, 0, 1, b't', 4, b'b', b'o', b'o', b'l', 0,
         ], // channel 0
-        &[1, 4, 0, 0, 0, 5, 0, 0xAC, 2, 0xE8, 7, 1],         // 300 ticks, 1000 ticks, true
+        &[1, 4, 0, 255, 0, 3, 0, 7, 1, 0],                   // 1 channel, no inputs
+        &[1, 5, 0, 0, 0, 5, 0, 0xAC, 2, 0xE8, 7, 1],         // 300 ticks, 1000 ticks, true
     ];
     assert_eq!(frames, expected);
 }

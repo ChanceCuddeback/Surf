@@ -23,15 +23,32 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use surf::{
     Pass, Rider, Sample, Sink, Source,
+    def::{Input, Setting as Defined},
     halt::{Halt, SafeState},
     link::{
-        Answer, Commands, Event, Kind, Link, Order, Receipt, Receiver, Refusal, Remote, SendError,
-        Setting, Value,
+        Answer, Commands, Event, Kind, Link, Order, Receipt, Receiver, Refusal, Remote, Reply,
+        SendError, Setting, Value,
     },
     replay::run_until_stalled,
     ride_fn,
     stress::Rng,
 };
+
+surf::messages! {
+    DESK: Everything {
+        valve: Command<Valve, Result<u8, Jammed>>,
+        add: Command<(u8, u8), u16>,
+        numbers: Command<u32>,
+        gain: Setting<f32>,
+        text: Setting<String>,
+        slow: Command<u8, u8>,
+        turn: Command<u8>,
+        stop: Command<()>,
+        turned: Command<u8, u8>,
+        count: Command<u32, u32>,
+        level: Setting<u32>,
+    }
+}
 
 type Host = std::time::Instant;
 type Std = std::time::Duration;
@@ -124,7 +141,9 @@ struct Desk {
     receiver: Receiver,
     remote: Remote,
     now: Host,
-    answers: BTreeMap<Receipt, Answer>,
+    answers: BTreeMap<Receipt, Answer<Reply>>,
+    /// Leaves the answers for the test.
+    leave: bool,
     /// Another computer on the same wires.
     other: (Receiver, Remote),
 }
@@ -140,6 +159,7 @@ impl Desk {
             remote: Remote::new(),
             now: Host::now(),
             answers: BTreeMap::new(),
+            leave: false,
             other: (Receiver::new(), Remote::new()),
         };
         desk.run(5);
@@ -155,7 +175,9 @@ impl Desk {
         let (receiver, remote) = &mut self.other;
         receiver.feed(&bytes, |event| remote.hear(&event, now));
         self.to.0.borrow_mut().extend(remote.due(now));
-        while let Some((receipt, answer)) = self.remote.answer() {
+        while !self.leave
+            && let Some((receipt, answer)) = self.remote.answer()
+        {
             assert!(
                 self.answers.insert(receipt, answer).is_none(),
                 "two answers"
@@ -169,14 +191,20 @@ impl Desk {
         (0..ms).for_each(|_| self.step());
     }
 
-    fn send<T: Serialize + Schema>(&mut self, name: &str, value: &T, ms: u64) -> Receipt {
-        let sent = self.remote.send(name, value, std_ms(ms), self.now);
-        sent.unwrap_or_else(|error| panic!("{name}: {error}"))
+    fn send<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Receipt
+    where
+        D::Value: Serialize,
+    {
+        let sent = self.remote.send(to, value, std_ms(ms), self.now);
+        sent.unwrap_or_else(|error| panic!("{error}")).untyped()
     }
 
     /// Sends it and waits for the answer.
-    fn ask<T: Serialize + Schema>(&mut self, name: &str, value: &T, ms: u64) -> Answer {
-        let receipt = self.send(name, value, ms);
+    fn ask<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Answer<Reply>
+    where
+        D::Value: Serialize,
+    {
+        let receipt = self.send(to, value, ms);
         for _ in 0..20_000 {
             if let Some(answer) = self.answers.remove(&receipt) {
                 return answer;
@@ -187,7 +215,7 @@ impl Desk {
     }
 }
 
-fn result<R: serde::de::DeserializeOwned + Schema>(answer: &Answer) -> R {
+fn result<R: serde::de::DeserializeOwned + Schema>(answer: &Answer<Reply>) -> R {
     match answer {
         Answer::Done(reply) => reply.read().expect("another type"),
         other => panic!("{other}"),
@@ -230,7 +258,7 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
     let log = Rc::new(RefCell::new(vec![]));
     let actuator = Actuator(log.clone());
     let mut desk = Desk::new(async |link| {
-        let valve = link.rx("valve", leak(Valves::new()));
+        let valve = link.rx(DESK.valve, leak(Valves::new()));
         Rider::new(valve, Pass, actuator).run().await;
     });
     let inputs: Vec<_> = desk
@@ -241,10 +269,10 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
     assert_eq!(inputs, [("valve".to_owned(), Kind::Command)]);
 
     let sent_at = Instant::now();
-    let answer = desk.ask("valve", &Valve::Open { percent: 40 }, 100);
+    let answer = desk.ask(DESK.valve, &Valve::Open { percent: 40 }, 100);
     assert_eq!(result::<Result<u8, Jammed>>(&answer), Ok(40));
     assert!(Instant::now() - sent_at < ms(60), "it took too long");
-    let answer = desk.ask("valve", &Valve::Open { percent: 120 }, 100);
+    let answer = desk.ask(DESK.valve, &Valve::Open { percent: 120 }, 100);
     assert_eq!(
         result::<Result<u8, Jammed>>(&answer),
         Err(Jammed { at: 100 })
@@ -266,7 +294,7 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
 fn a_function_can_serve_commands() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        let add: &'static Commands<M, (u8, u8), u16> = link.rx("add", leak(Commands::new()));
+        let add: &'static Commands<M, (u8, u8), u16> = link.rx(DESK.add, leak(Commands::new()));
         add.serve(async |(a, b)| {
             Timer::after(ms(5)).await;
             u16::from(a) + u16::from(b)
@@ -275,7 +303,7 @@ fn a_function_can_serve_commands() {
     });
     for n in 0..100_u8 {
         assert_eq!(
-            result::<u16>(&desk.ask("add", &(n, 200_u8), 100)),
+            result::<u16>(&desk.ask(DESK.add, &(n, 200_u8), 100)),
             u16::from(n) + 200
         );
     }
@@ -287,7 +315,7 @@ fn commands_are_carried_out_in_order() {
     let log = Rc::new(RefCell::new(vec![]));
     let seen = log.clone();
     let mut desk = Desk::new(async move |link| {
-        let numbers: &'static Commands<M, u32> = link.rx("numbers", leak(Commands::new()));
+        let numbers: &'static Commands<M, u32> = link.rx(DESK.numbers, leak(Commands::new()));
         numbers
             .serve(async |n| {
                 Timer::after(ms(3)).await;
@@ -296,7 +324,7 @@ fn commands_are_carried_out_in_order() {
             .await;
     });
     let sent: Vec<_> = (0..50_u32)
-        .map(|n| desk.send("numbers", &n, 2_000))
+        .map(|n| desk.send(DESK.numbers, &n, 2_000))
         .collect();
     desk.run(1_000);
     assert_eq!(*log.borrow(), (0..50).collect::<Vec<_>>());
@@ -313,7 +341,7 @@ fn a_setting_is_checked_and_the_newest_counts() {
     let log = Rc::new(RefCell::new(vec![]));
     let seen = log.clone();
     let mut desk = Desk::new(async move |link| {
-        let mut gain = link.rx("gain", &GAIN);
+        let mut gain = link.rx(DESK.gain, &GAIN);
         loop {
             let gain = gain.next().await.value;
             seen.borrow_mut().push(gain);
@@ -321,17 +349,23 @@ fn a_setting_is_checked_and_the_newest_counts() {
     });
     assert_eq!(GAIN.get(), None);
     assert_eq!(desk.remote.inputs().next().unwrap().kind, Kind::Setting);
-    assert!(matches!(desk.ask("gain", &0.5_f32, 100), Answer::Done(_)));
+    assert!(matches!(
+        desk.ask(DESK.gain, &0.5_f32, 100),
+        Answer::Done(_)
+    ));
     for bad in [2.1, -0.1, f32::NAN, f32::INFINITY] {
-        let answer = desk.ask("gain", &bad, 100);
+        let answer = desk.ask(DESK.gain, &bad, 100);
         assert_eq!(answer, Answer::Refused(Refusal::NotAllowed));
     }
     assert_eq!(GAIN.get().unwrap().value, 0.5);
     // Every message counts, even with the same value.
-    assert!(matches!(desk.ask("gain", &0.5_f32, 100), Answer::Done(_)));
+    assert!(matches!(
+        desk.ask(DESK.gain, &0.5_f32, 100),
+        Answer::Done(_)
+    ));
     // Of several at once, only the last one is sent.
-    let old = desk.send("gain", &1.0_f32, 100);
-    let new = desk.send("gain", &1.5_f32, 100);
+    let old = desk.send(DESK.gain, &1.0_f32, 100);
+    let new = desk.send(DESK.gain, &1.5_f32, 100);
     desk.run(20);
     assert_eq!(desk.answers[&old], Answer::Refused(Refusal::Replaced));
     assert!(matches!(desk.answers[&new], Answer::Done(_)));
@@ -342,21 +376,27 @@ fn a_setting_is_checked_and_the_newest_counts() {
 fn mistakes_are_noticed_before_anything_is_sent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx("gain", leak(Setting::<M, f32>::new()));
-        link.rx("text", leak(Setting::<M, String>::new()));
+        link.rx(DESK.gain, leak(Setting::<M, f32>::new()));
+        link.rx(DESK.text, leak(Setting::<M, String>::new()));
     });
     let now = desk.now;
-    let mut send = |name, limit| desk.remote.send(name, &1.0_f32, limit, now);
+    let mut send = |name, limit| {
+        let name = Defined::<f32>::new(name);
+        desk.remote.send(name, &1.0, limit, now)
+    };
     assert_eq!(send("gian", std_ms(100)), Err(SendError::NoSuchInput));
     assert_eq!(send("gain", std_ms(0)), Err(SendError::BadLimit));
     assert_eq!(send("gain", std_ms(10_001)), Err(SendError::BadLimit));
     let error = desk
         .remote
-        .send("gain", &1.0_f64, std_ms(100), now)
+        .send(Defined::<f64>::new("gain"), &1.0, std_ms(100), now)
         .unwrap_err();
-    assert_eq!(error.to_string(), "the device expects f32, not f64");
+    assert_eq!(
+        error.to_string(),
+        "gain: f32 on the device, f64 in this program"
+    );
     // This one does not fit into the 128 bytes with which the device receives.
-    let answer = desk.ask("text", &"x".repeat(128), 100);
+    let answer = desk.ask(DESK.text, &"x".repeat(128), 100);
     assert_eq!(answer, Answer::Refused(Refusal::TooLarge));
     // Bytes that are not checked here are checked there.
     let raw = |bytes: &[u8]| bytes.to_vec();
@@ -376,7 +416,7 @@ fn a_command_nobody_takes_is_never_carried_out() {
     let taken = Rc::new(RefCell::new(0));
     let count = taken.clone();
     let mut desk = Desk::new(async move |link| {
-        let mut valve = link.rx("valve", leak(Valves::new()));
+        let mut valve = link.rx(DESK.valve, leak(Valves::new()));
         // The rider is busy with something else for a second.
         Timer::after(ms(1_000)).await;
         loop {
@@ -384,12 +424,12 @@ fn a_command_nobody_takes_is_never_carried_out() {
             *count.borrow_mut() += 1;
         }
     });
-    let answer = desk.ask("valve", &Valve::Close, 300);
+    let answer = desk.ask(DESK.valve, &Valve::Close, 300);
     assert_eq!(answer, Answer::Refused(Refusal::TooLate));
     desk.run(2_000);
     assert_eq!(*taken.borrow(), 0);
     // Taken and dropped without an answer.
-    assert_eq!(desk.ask("valve", &Valve::Close, 300), Answer::Dropped);
+    assert_eq!(desk.ask(DESK.valve, &Valve::Close, 300), Answer::Dropped);
     assert_eq!(*taken.borrow(), 1);
 }
 
@@ -397,7 +437,7 @@ fn a_command_nobody_takes_is_never_carried_out() {
 fn a_full_inbox_is_asked_again() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        let slow: &'static Commands<M, u8, u8, 1> = link.rx("slow", leak(Commands::new()));
+        let slow: &'static Commands<M, u8, u8, 1> = link.rx(DESK.slow, leak(Commands::new()));
         slow.serve(async |n| {
             Timer::after(ms(400)).await;
             n
@@ -408,12 +448,12 @@ fn a_full_inbox_is_asked_again() {
     let now = desk.now;
     desk.other
         .1
-        .send("slow", &1_u8, std_ms(1_000), now)
+        .send(DESK.slow, &1_u8, std_ms(1_000), now)
         .unwrap();
     desk.run(20);
     // The only place is taken until then, and remembered until the time limit.
-    let mine = desk.send("slow", &2_u8, 3_000);
-    let next = desk.ask("slow", &3_u8, 3_100);
+    let mine = desk.send(DESK.slow, &2_u8, 3_000);
+    let next = desk.ask(DESK.slow, &3_u8, 3_100);
     assert_eq!(result::<u8>(&desk.other.1.answer().unwrap().1), 1);
     assert_eq!(result::<u8>(&desk.answers[&mine]), 2);
     assert_eq!(result::<u8>(&next), 3);
@@ -423,10 +463,10 @@ fn a_full_inbox_is_asked_again() {
     let now = desk.now;
     desk.other
         .1
-        .send("slow", &4_u8, std_ms(1_000), now)
+        .send(DESK.slow, &4_u8, std_ms(1_000), now)
         .unwrap();
     desk.run(20);
-    let answer = desk.ask("slow", &5_u8, 200);
+    let answer = desk.ask(DESK.slow, &5_u8, 200);
     assert_eq!(answer, Answer::Refused(Refusal::TooLate));
 }
 
@@ -456,8 +496,8 @@ fn a_message_can_stop_the_device_but_not_start_it_again() {
     let log = Rc::new(RefCell::new(vec![]));
     let motor = Motor(log.clone());
     let mut desk = Desk::new(async move |link| {
-        let turn = link.rx("turn", leak(Commands::<M, u8>::new()));
-        let stop = link.rx("stop", leak(Commands::<M, ()>::new()));
+        let turn = link.rx(DESK.turn, leak(Commands::<M, u8>::new()));
+        let stop = link.rx(DESK.stop, leak(Commands::<M, ()>::new()));
         let decide = ride_fn(|order: Sample<Order<()>>| {
             order.value.answer(());
             Some(Fault::Remote)
@@ -470,16 +510,16 @@ fn a_message_can_stop_the_device_but_not_start_it_again() {
         )
         .await;
     });
-    let turn = desk.send("turn", &1_u8, 1_000);
+    let turn = desk.send(DESK.turn, &1_u8, 1_000);
     desk.run(50);
     assert_eq!(*log.borrow(), ["running"]);
-    assert!(matches!(desk.ask("stop", &(), 1_000), Answer::Done(_)));
+    assert!(matches!(desk.ask(DESK.stop, &(), 1_000), Answer::Done(_)));
     desk.run(10);
     assert_eq!(*log.borrow(), ["running", "off"]);
     // The interrupted command says so, although nobody cared to answer it.
     assert_eq!(desk.answers[&turn], Answer::Dropped);
     // From now on, nothing turns it on again.
-    let answer = desk.ask("turn", &1_u8, 300);
+    let answer = desk.ask(DESK.turn, &1_u8, 300);
     assert_eq!(answer, Answer::Refused(Refusal::TooLate));
     assert_eq!(*log.borrow(), ["running", "off"]);
 }
@@ -496,7 +536,7 @@ fn answers_wake_the_link() {
     let _clock = clock();
     // On a chip, every one of these is a task with its own waker.
     let link: &'static Link<M, 4_096> = leak(Link::new(1));
-    let valve: &'static Commands<M, u8, u8> = link.rx("valve", leak(Commands::new()));
+    let valve: &'static Commands<M, u8, u8> = link.rx(DESK.turned, leak(Commands::new()));
     let (to, from) = (Pipe::default(), Pipe::default());
     let mut buffer = [0; 128];
     let mut ear = to.clone();
@@ -524,7 +564,7 @@ fn answers_wake_the_link() {
         let _ = run_until_stalled(listen.as_mut());
     };
     exchange(&mut remote);
-    let receipt = remote.send("valve", &7_u8, std_ms(100), now).unwrap();
+    let receipt = remote.send(DESK.turned, &7_u8, std_ms(100), now).unwrap();
     assert!(
         next.as_mut()
             .poll(&mut Context::from_waker(&wakers[1]))
@@ -548,7 +588,7 @@ fn answers_wake_the_link() {
     assert!(run_woken(), "the link sleeps although there is an answer");
     exchange(&mut remote);
     let (answered, answer) = remote.answer().unwrap();
-    assert_eq!((answered, result::<u8>(&answer)), (receipt, 8));
+    assert_eq!((answered, result::<u8>(&answer)), (receipt.untyped(), 8));
 }
 
 #[test]
@@ -556,7 +596,7 @@ fn garbage_does_nothing() {
     let _clock = clock();
     let rng = &mut Rng::new(9);
     let mut desk = Desk::new(async |link| {
-        let valve = link.rx("valve", leak(Valves::new()));
+        let valve = link.rx(DESK.valve, leak(Valves::new()));
         valve.serve(async |_| Ok(1)).await;
     });
     for _ in 0..3_000 {
@@ -565,7 +605,7 @@ fn garbage_does_nothing() {
         desk.to.0.borrow_mut().extend(noise);
         desk.step();
     }
-    let answer = desk.ask("valve", &Valve::Close, 1_000);
+    let answer = desk.ask(DESK.valve, &Valve::Close, 1_000);
     assert_eq!(result::<Result<u8, Jammed>>(&answer), Ok(1));
 }
 
@@ -650,9 +690,9 @@ fn stormy_device(
 ) -> Device {
     let (done, last) = (done.clone(), last.clone());
     device(to, from, async move |link| {
-        let count: &'static Commands<M, u32, u32, 3> = link.rx("count", leak(Commands::new()));
+        let count: &'static Commands<M, u32, u32, 3> = link.rx(DESK.count, leak(Commands::new()));
         let level = link.rx(
-            "level",
+            DESK.level,
             leak(Setting::<M, u32>::checked(|n| !n.is_multiple_of(7))),
         );
         let rng = RefCell::new(Rng::new(seed));
@@ -716,15 +756,15 @@ fn storm(seed: u64, restarts: bool) -> [u32; 4] {
             if now < 32_000 && (rng.bits() >> 7).is_multiple_of(200 * crowd) {
                 id += 1;
                 let limit = std_ms(20 + (rng.bits() >> 7) % 800);
-                if let Ok(receipt) = remote.send("count", &id, limit, base + time) {
-                    sent[i].insert(receipt, id);
+                if let Ok(receipt) = remote.send(DESK.count, &id, limit, base + time) {
+                    sent[i].insert(receipt.untyped(), id);
                 }
             }
             if i == 0 && now < 32_000 && (rng.bits() >> 7).is_multiple_of(200) {
                 id += 1;
-                if let Ok(receipt) = remote.send("level", &id, std_ms(500), base + time) {
-                    levels.insert(receipt, id);
-                    newest = Some(receipt);
+                if let Ok(receipt) = remote.send(DESK.level, &id, std_ms(500), base + time) {
+                    levels.insert(receipt.untyped(), id);
+                    newest = Some(receipt.untyped());
                 }
             }
             to.0.borrow_mut()
@@ -803,10 +843,44 @@ fn at_most_once_in_any_weather() {
 }
 
 #[test]
+fn every_answer_goes_to_its_receipt() {
+    let _clock = clock();
+    let mut desk = Desk::new(async |link| {
+        let turned = link.rx(DESK.turned, leak(Commands::<M, _, _>::new()));
+        link.rx(DESK.level, leak(Setting::<M, u32>::new()));
+        turned.serve(async |n| n * 2).await;
+    });
+    desk.leave = true;
+    let (limit, now) = (std_ms(1_000), desk.now);
+    let sent: Vec<_> = (1..=5)
+        .map(|n| desk.remote.send(DESK.turned, &n, limit, now).unwrap())
+        .collect();
+    let level = desk.remote.send(DESK.level, &7, limit, now).unwrap();
+    assert_eq!(desk.remote.answer_to(sent[0]), None);
+    desk.run(100);
+    // In any order, and each only once.
+    for i in [3, 0, 4, 1, 2] {
+        let expected = Some(Answer::Done((i as u8 + 1) * 2));
+        assert_eq!(desk.remote.answer_to(sent[i]), expected);
+        assert_eq!(desk.remote.answer_to(sent[i]), None);
+    }
+    assert_eq!(desk.remote.answer_to(level), Some(Answer::Done(())));
+
+    // A program that never asks does not run out of memory.
+    let now = desk.now;
+    let send = |n| desk.remote.send(DESK.level, &n, limit, now).unwrap();
+    let sent: Vec<_> = (0..1_501).map(send).collect();
+    desk.run(1);
+    assert_eq!(desk.remote.answer_to(sent[499]), None);
+    let replaced = Some(Answer::Refused(Refusal::Replaced));
+    assert_eq!(desk.remote.answer_to(sent[500]), replaced);
+}
+
+#[test]
 fn a_viewer_that_never_sends_stays_silent() {
     let _clock = clock();
     let mut desk = Desk::new(async |link| {
-        link.rx("gain", leak(Setting::<M, f32>::new()));
+        link.rx(DESK.gain, leak(Setting::<M, f32>::new()));
     });
     for _ in 0..3_000 {
         desk.step();

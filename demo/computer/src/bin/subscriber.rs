@@ -1,0 +1,54 @@
+//! Listens to the fan controller, and asks it something from time to time.
+//!
+//! `cargo run --bin subscriber` in the `demo` folder, while the controller runs there.
+
+use std::time::{Duration, Instant};
+
+use fan_computer::Device;
+use fan_messages::FAN;
+use surf::link::Answer;
+
+fn main() -> anyhow::Result<()> {
+    let mut device = Device::connect("127.0.0.1:9870", &FAN, |_| {})?;
+    println!("connected");
+
+    let mut next = Instant::now();
+    let mut asked = None;
+    let mut shown = 0.0;
+    let (mut running, mut broken) = (None, None);
+    loop {
+        device.poll(|event| {
+            // Each of these knows its type, and ignores everything else.
+            if let Some(smooth) = FAN.smooth.read(event)
+                && smooth.at - shown >= 1.0
+            {
+                shown = smooth.at;
+                let (value, sigma) = (smooth.value.value, smooth.value.sigma);
+                println!("{:7.2} s  {value:.1} C, give or take {sigma:.1}", smooth.at);
+            }
+            if let Some(fan) = FAN.on.read(event)
+                && running.replace(fan.value) != Some(fan.value)
+            {
+                let state = if fan.value { "runs" } else { "rests" };
+                println!("{:7.2} s  the fan {state}", fan.at);
+            }
+            if let Some(fault) = FAN.fault.read(event)
+                && broken.replace(fault.value) != Some(fault.value)
+            {
+                println!("{:7.2} s  FAULT: {:?}", fault.at, fault.value);
+            }
+        })?;
+
+        if next <= Instant::now() {
+            next += Duration::from_secs(5);
+            asked = Some(device.send(FAN.peak, &())?);
+        }
+        if let Some(answer) = asked.and_then(|asked| device.remote.answer_to(asked)) {
+            match answer {
+                Answer::Done(Some(peak)) => println!("           highest so far: {peak:.1} C"),
+                Answer::Done(None) => println!("           nothing measured since"),
+                other => println!("           no peak: {other}"),
+            }
+        }
+    }
+}

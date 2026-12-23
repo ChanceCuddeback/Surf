@@ -11,7 +11,10 @@ use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Control;
-use crate::{Sample, Source};
+use crate::{
+    Sample, Source,
+    def::{self, Definition},
+};
 
 /// The longest time limit that a message can have, with some room for clocks that differ.
 const LONGEST: Duration = Duration::from_secs(11);
@@ -163,6 +166,26 @@ pub trait Inbox: Sync {
     /// Whether an answer is due. Wakes `waker` when there is a new one.
     #[doc(hidden)]
     fn due(&self, waker: Option<&Waker>) -> bool;
+}
+
+/// Which definition belongs to an inbox.
+#[diagnostic::on_unimplemented(message = "this cannot take messages")]
+pub trait Defined: Inbox {
+    /// The kind of definition, with the same types.
+    type Definition: From<&'static str> + Definition;
+}
+
+impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Defined for Setting<M, T> {
+    type Definition = def::Setting<T>;
+}
+
+impl<M, T, R, const CAP: usize> Defined for Commands<M, T, R, CAP>
+where
+    M: RawMutex + Sync,
+    T: DeserializeOwned + Schema + Send,
+    R: Serialize + Schema + Send,
+{
+    type Definition = def::Command<T, R>;
 }
 
 #[doc(hidden)]

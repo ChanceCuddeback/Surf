@@ -1,0 +1,19 @@
+[package]
+name = "fan-computer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Programs that talk to the fan controller"
+
+[dependencies]
+anyhow = "1"
+crabsurf = { path = "../..", features = ["std", "stream", "heatshrink"] }
+critical-section = { version = "1", features = ["std"] }
+fan-messages = { path = "../messages" }
+ratatui = "0.30"
+
+[dev-dependencies]
+embassy-sync = "0.8"
+# The generic queue works without the executor.
+embassy-time = { version = "0.5", features = ["std", "generic-queue-64"] }
+embedded-io-async = { version = "0.7", features = ["std"] }

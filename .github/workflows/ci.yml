@@ -24,7 +24,7 @@ jobs:
       - run: cargo doc --no-deps --features std,flash,heatshrink
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo fmt --check && cargo clippy
+      - run: cargo fmt --all --check && cargo clippy --all-targets && cargo test
         working-directory: demo
 
   viewer:

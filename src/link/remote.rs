@@ -4,20 +4,33 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
     hash::{BuildHasher, Hasher, RandomState},
+    marker::PhantomData,
     string::{String, ToString},
     time::{Duration, Instant},
     vec,
     vec::Vec,
 };
 
-use postcard_schema::{Schema, schema::owned::OwnedNamedType};
+use postcard_schema::{
+    Schema,
+    schema::{
+        DataModelType as Ty, DataModelVariant as Variant, NamedType, NamedValue,
+        owned::{
+            OwnedDataModelType as OwnedTy, OwnedDataModelVariant as OwnedVariant, OwnedNamedType,
+            OwnedNamedValue,
+        },
+    },
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     CHECK, CONTROL, Event, FORMAT, HEAD, Input, Kind, Outcome, RECORD_HEAD, Request, Value,
     inbox::Envelope,
 };
-use crate::black_box::CHECKSUM;
+use crate::{
+    black_box::CHECKSUM,
+    def::{self, Messages},
+};
 
 /// The longest time limit for a message.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -30,6 +43,8 @@ const GRACE: Duration = Duration::from_secs(1);
 const SILENCE: Duration = Duration::from_secs(3);
 /// How many looks at the device's clock to remember.
 const LOOKS: usize = 10;
+/// How many answers wait to be picked up. A program that is not interested leaves them.
+const ANSWERS: usize = 1_000;
 
 /// Sends messages to a device.
 ///
@@ -43,10 +58,10 @@ const LOOKS: usize = 10;
 ///     let now = Instant::now();
 ///     receiver.feed(&buffer[..size], |event| remote.hear(&event, now));
 ///     if start {
-///         valve = remote.send("valve", &Valve::Open, Duration::from_millis(500), now)?;
+///         valve = Some(remote.send(PUMP.valve, &Valve::Open, Duration::from_millis(500), now)?);
 ///     }
 ///     port.write_all(&remote.due(now))?;
-///     while let Some((receipt, answer)) = remote.answer() {
+///     if let Some(answer) = valve.and_then(|valve| remote.answer_to(valve)) {
 ///         println!("{answer}");
 ///     }
 /// }
@@ -69,8 +84,11 @@ pub struct Remote {
     /// When to ask to join next.
     join: Option<Instant>,
     inputs: BTreeMap<String, Input>,
+    channels: BTreeMap<String, OwnedNamedType>,
+    /// Nothing is missing in the two above.
+    described: bool,
     lines: BTreeMap<u8, Line>,
-    answers: VecDeque<(Receipt, Answer)>,
+    answers: VecDeque<(u64, Answer<Reply>)>,
     receipts: u64,
 }
 
@@ -89,7 +107,7 @@ struct Line {
 }
 
 struct Letter {
-    receipt: Receipt,
+    receipt: u64,
     data: Vec<u8>,
     /// It must not be started after this.
     limit: Instant,
@@ -104,7 +122,7 @@ struct Letter {
 
 impl Letter {
     /// What to say if nothing more will come.
-    const fn give_up(&self, why: Refusal) -> Answer {
+    const fn give_up(&self, why: Refusal) -> Answer<Reply> {
         if self.copies == 0 {
             Answer::Refused(why)
         } else {
@@ -122,15 +140,72 @@ impl Letter {
     }
 }
 
-/// Stands for a message that was sent. The answer has the same one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Receipt(u64);
+/// Stands for a message that was sent. `R` is the type of its answer.
+pub struct Receipt<R = Reply> {
+    number: u64,
+    answer: PhantomData<fn() -> R>,
+}
+
+impl<R> Receipt<R> {
+    const fn new(number: u64) -> Self {
+        Self {
+            number,
+            answer: PhantomData,
+        }
+    }
+
+    /// For [`Remote::answer`], which does not know the types.
+    pub const fn untyped(self) -> Receipt {
+        Receipt::new(self.number)
+    }
+}
+
+impl<R> Clone for Receipt<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for Receipt<R> {}
+
+impl<R> PartialEq for Receipt<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl<R> Eq for Receipt<R> {}
+
+impl<R> PartialOrd for Receipt<R> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Later ones are larger.
+impl<R> Ord for Receipt<R> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.number.cmp(&other.number)
+    }
+}
+
+impl<R> core::hash::Hash for Receipt<R> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.number.hash(state);
+    }
+}
+
+impl<R> fmt::Debug for Receipt<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Receipt").field(&self.number).finish()
+    }
+}
 
 /// What became of a message. See [`Remote`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum Answer {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answer<R> {
     /// Carried out, with this result.
-    Done(Reply),
+    Done(R),
     /// Certainly not carried out.
     Refused(Refusal),
     /// Started, but there was no answer.
@@ -156,7 +231,7 @@ pub enum Refusal {
     Restarted,
 }
 
-/// The result of a command.
+/// The result of a command whose type this program does not know.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     bytes: Vec<u8>,
@@ -176,7 +251,7 @@ impl Reply {
     }
 }
 
-impl fmt::Display for Answer {
+impl<R> fmt::Display for Answer<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Done(_) => "done",
@@ -200,13 +275,8 @@ pub enum SendError {
     /// The device has not described an input with this name. That can take a second after
     /// connecting.
     NoSuchInput,
-    /// The device expects another type.
-    WrongType {
-        /// What it expects.
-        expected: String,
-        /// What you gave.
-        given: String,
-    },
+    /// The device and this program have different definitions of this message.
+    Different(Difference),
     /// The time limit has to be more than zero and at most 10 seconds.
     BadLimit,
     /// The value cannot be written in the `postcard` format.
@@ -217,9 +287,7 @@ impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchInput => f.write_str("the device has no input with this name"),
-            Self::WrongType { expected, given } => {
-                write!(f, "the device expects {expected}, not {given}")
-            }
+            Self::Different(difference) => difference.fmt(f),
             Self::BadLimit => f.write_str("the time limit has to be between 0 and 10 seconds"),
             Self::NotSerializable => f.write_str("the value cannot be written"),
         }
@@ -227,6 +295,153 @@ impl fmt::Display for SendError {
 }
 
 impl std::error::Error for SendError {}
+
+/// What the device and this program do not agree on. See [`Remote::check`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// The name of the message.
+    pub name: String,
+    /// What is different.
+    pub what: Mismatch,
+}
+
+/// A difference between two definitions of a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mismatch {
+    /// The device has no such message in this direction.
+    Missing,
+    /// One is a setting and the other one a command.
+    Kind {
+        /// What the device says.
+        device: Kind,
+    },
+    /// The values have another type.
+    Type {
+        /// What the device says.
+        device: String,
+        /// What this program says.
+        program: String,
+    },
+    /// The answers have another type.
+    Answer {
+        /// What the device says.
+        device: String,
+        /// What this program says.
+        program: String,
+    },
+}
+
+impl fmt::Display for Difference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = &self.name;
+        match &self.what {
+            Mismatch::Missing => write!(f, "{name}: the device does not have it"),
+            Mismatch::Kind { device } => {
+                let (device, program) = match device {
+                    Kind::Setting => ("setting", "command"),
+                    Kind::Command => ("command", "setting"),
+                };
+                write!(
+                    f,
+                    "{name}: a {device} on the device, a {program} in this program"
+                )
+            }
+            Mismatch::Type { device, program } => {
+                write!(
+                    f,
+                    "{name}: {device} on the device, {program} in this program"
+                )
+            }
+            Mismatch::Answer { device, program } => {
+                write!(
+                    f,
+                    "{name}: answered with {device} by the device, with {program} in this program"
+                )
+            }
+        }
+    }
+}
+
+/// Whether two descriptions of a type are the same. This runs for every reading, so it does
+/// not make copies.
+fn same(a: &NamedType, b: &OwnedNamedType) -> bool {
+    fn all(a: &[&NamedType], b: &[OwnedNamedType]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+    }
+    fn fields(a: &[&NamedValue], b: &[OwnedNamedValue]) -> bool {
+        let same = |(a, b): (&&NamedValue, &OwnedNamedValue)| a.name == b.name && same(a.ty, &b.ty);
+        a.len() == b.len() && a.iter().zip(b).all(same)
+    }
+
+    a.name == b.name
+        && match (a.ty, &b.ty) {
+            (Ty::Option(a), OwnedTy::Option(b)) => same(a, b),
+            (Ty::NewtypeStruct(a), OwnedTy::NewtypeStruct(b)) => same(a, b),
+            (Ty::Seq(a), OwnedTy::Seq(b)) => same(a, b),
+            (Ty::Tuple(a), OwnedTy::Tuple(b)) => all(a, b),
+            (Ty::TupleStruct(a), OwnedTy::TupleStruct(b)) => all(a, b),
+            (Ty::Struct(a), OwnedTy::Struct(b)) => fields(a, b),
+            (Ty::Map { key, val }, OwnedTy::Map { key: k, val: v }) => same(key, k) && same(val, v),
+            (Ty::Enum(a), OwnedTy::Enum(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| {
+                        a.name == b.name
+                            && match (a.ty, &b.ty) {
+                                (Variant::UnitVariant, OwnedVariant::UnitVariant) => true,
+                                (Variant::NewtypeVariant(a), OwnedVariant::NewtypeVariant(b)) => {
+                                    same(a, b)
+                                }
+                                (Variant::TupleVariant(a), OwnedVariant::TupleVariant(b)) => {
+                                    all(a, b)
+                                }
+                                (Variant::StructVariant(a), OwnedVariant::StructVariant(b)) => {
+                                    fields(a, b)
+                                }
+                                _ => false,
+                            }
+                    })
+            }
+            // The rest has nothing inside.
+            (a, b) => OwnedTy::from(a) == *b,
+        }
+}
+
+/// A value from a [`Stream`](def::Stream).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading<T> {
+    /// When it was taken, in seconds since the device started.
+    pub at: f64,
+    /// How far off that may be, in seconds.
+    pub timing: f64,
+    /// The value itself.
+    pub value: T,
+}
+
+impl<T: DeserializeOwned + Schema> def::Stream<T> {
+    /// The value, if this event is one of this stream.
+    ///
+    /// `None` for everything else, also if the device sends another type under this name.
+    /// [`Remote::check`] finds that.
+    pub fn read(&self, event: &Event<'_>) -> Option<Reading<T>> {
+        let Event::Sample {
+            channel,
+            at,
+            timing,
+            value,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let mine = channel.name == self.name() && same(T::SCHEMA, &channel.schema);
+        let value = mine.then(|| postcard::from_bytes(value).ok())??;
+        Some(Reading {
+            at: *at,
+            timing: *timing,
+            value,
+        })
+    }
+}
 
 impl Default for Remote {
     fn default() -> Self {
@@ -245,6 +460,8 @@ impl Remote {
             welcome: None,
             join: None,
             inputs: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            described: false,
             lines: BTreeMap::new(),
             answers: VecDeque::new(),
             receipts: 0,
@@ -256,28 +473,79 @@ impl Remote {
         self.inputs.values()
     }
 
-    /// Sends `value` to the input called `name`.
+    /// Compares definitions with what the device has. An empty list means that they fit.
+    /// `None` if the device has not described everything yet, which takes up to a second after
+    /// connecting.
+    ///
+    /// What only the device has does not matter.
+    pub fn check(&self, messages: &impl Messages) -> Option<Vec<Difference>> {
+        let mut differences = vec![];
+        messages.each(&mut |definition| differences.extend(self.difference(&definition)));
+        self.described.then_some(differences)
+    }
+
+    fn difference(&self, definition: &def::Description) -> Option<Difference> {
+        let compare = |a: &NamedType, b: &OwnedNamedType| {
+            let texts = || (b.to_string(), OwnedNamedType::from(a).to_string());
+            (!same(a, b)).then(texts)
+        };
+        let types = |b| {
+            let (device, program) = compare(definition.schema, b)?;
+            Some(Mismatch::Type { device, program })
+        };
+        let answers = |b| {
+            let (device, program) = compare(definition.answer, b)?;
+            Some(Mismatch::Answer { device, program })
+        };
+        let kind = match definition.kind {
+            def::Kind::Stream => None,
+            def::Kind::Setting => Some(Kind::Setting),
+            def::Kind::Command => Some(Kind::Command),
+        };
+        let what = if let Some(kind) = kind {
+            match self.inputs.get(definition.name) {
+                None => Some(Mismatch::Missing),
+                Some(input) if input.kind != kind => Some(Mismatch::Kind { device: input.kind }),
+                Some(input) => types(&input.schema).or_else(|| answers(&input.answer)),
+            }
+        } else {
+            match self.channels.get(definition.name) {
+                None => Some(Mismatch::Missing),
+                Some(schema) => types(schema),
+            }
+        };
+        what.map(|what| Difference {
+            name: definition.name.into(),
+            what,
+        })
+    }
+
+    /// Sends `value` to a [`Setting`](def::Setting) or [`Command`](def::Command) of
+    /// [`messages!`](crate::messages).
     ///
     /// The device must not start with it after `limit`, which can be up to 10 seconds. A
     /// setting replaces older ones that have not been sent. Commands wait for the ones before
     /// them, and their time runs meanwhile.
-    pub fn send<T: Serialize + Schema>(
+    pub fn send<D: def::Input>(
         &mut self,
-        name: &str,
-        value: &T,
+        to: D,
+        value: &D::Value,
         limit: Duration,
         now: Instant,
-    ) -> Result<Receipt, SendError> {
-        let input = self.inputs.get(name).ok_or(SendError::NoSuchInput)?;
-        let given = T::SCHEMA.into();
-        if input.schema != given {
-            return Err(SendError::WrongType {
-                expected: input.schema.to_string(),
-                given: given.to_string(),
+    ) -> Result<Receipt<D::Answer>, SendError>
+    where
+        D::Value: Serialize,
+    {
+        let definition = to.describe();
+        if let Some(difference) = self.difference(&definition) {
+            return Err(match difference.what {
+                Mismatch::Missing => SendError::NoSuchInput,
+                _ => SendError::Different(difference),
             });
         }
         let bytes = postcard::to_allocvec(value).map_err(|_| SendError::NotSerializable)?;
-        self.send_bytes(name, bytes, limit, now)
+        let receipt = self.send_bytes(definition.name, bytes, limit, now)?;
+        Ok(Receipt::new(receipt.number))
     }
 
     /// Like [`send`](Self::send) for a value that is already in the `postcard` format. It is
@@ -294,7 +562,7 @@ impl Remote {
             return Err(SendError::BadLimit);
         }
         self.receipts += 1;
-        let receipt = Receipt(self.receipts);
+        let receipt = self.receipts;
         let line = self.lines.entry(input.number).or_default();
         line.answer = Some(input.answer.clone());
         if input.kind == Kind::Setting {
@@ -312,12 +580,31 @@ impl Remote {
             working: None,
             next: None,
         });
-        Ok(receipt)
+        Ok(Receipt::new(receipt))
     }
 
-    /// The next answer that has come in.
-    pub fn answer(&mut self) -> Option<(Receipt, Answer)> {
-        self.answers.pop_front()
+    /// The answer to this message, if it has come in. It is given only once.
+    ///
+    /// Up to 1000 answers are kept until someone asks for them.
+    pub fn answer_to<R: DeserializeOwned>(&mut self, receipt: Receipt<R>) -> Option<Answer<R>> {
+        let mine = |(number, _): &(u64, _)| *number == receipt.number;
+        let (_, answer) = self.answers.remove(self.answers.iter().position(mine)?)?;
+        Some(match answer {
+            // `send` has compared the types, so this cannot fail.
+            Answer::Done(reply) => {
+                postcard::from_bytes(&reply.bytes).map_or(Answer::Dropped, Answer::Done)
+            }
+            Answer::Refused(why) => Answer::Refused(why),
+            Answer::Dropped => Answer::Dropped,
+            Answer::Unknown => Answer::Unknown,
+        })
+    }
+
+    /// The next answer that has come in, to any message. This is for programs that do not know
+    /// the types, and others use [`answer_to`](Self::answer_to).
+    pub fn answer(&mut self) -> Option<(Receipt, Answer<Reply>)> {
+        let (receipt, answer) = self.answers.pop_front()?;
+        Some((Receipt::new(receipt), answer))
     }
 
     /// Whether some messages have no answer yet.
@@ -345,6 +632,8 @@ impl Remote {
                     self.answers.push_back((letter.receipt, answer));
                 }
                 self.inputs.clear();
+                self.channels.clear();
+                self.described = false;
                 self.lines.clear();
                 self.looks.clear();
                 // The numbers start again, and it may not have restarted after all.
@@ -358,6 +647,11 @@ impl Remote {
                 }
                 self.looks.push_back((now, ticks));
             }
+            Event::Opened(channel) => {
+                let schema = channel.schema.clone();
+                self.channels.insert(channel.name.clone(), schema);
+            }
+            Event::Described => self.described = true,
             Event::Accepts(input) => {
                 self.inputs.insert(input.name.clone(), input.clone());
             }
@@ -434,6 +728,8 @@ impl Remote {
     /// Returns what has to be written to the connection now. Call it about every 20 ms, and
     /// after [`send`](Self::send).
     pub fn due(&mut self, now: Instant) -> Vec<u8> {
+        let old = self.answers.len().saturating_sub(ANSWERS);
+        self.answers.drain(..old);
         let clock = self.clock(now);
         let mut out = vec![];
         let (welcome, client) = (self.welcome, self.client);
