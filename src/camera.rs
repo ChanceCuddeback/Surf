@@ -4,14 +4,13 @@
 //! chip. So it travels in strips of a few lines, and the viewer puts them together.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embassy_time::{Duration, Instant};
 //! # use surf::{Sample, camera::{Pixels, Shot, Strip}, link::Link};
 //! # struct Camera;
 //! # impl Camera { async fn capture(&mut self, _: &mut [u8]) -> Instant { Instant::now() } }
 //! # async fn film(mut camera: Camera, mut buffer: [u8; 320 * 240]) {
-//! // `Link<M, BYTES, FRAME>`: larger frames mean more lines per strip, which compress better.
-//! static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
+//! // `Link<BYTES, FRAME>`: larger frames mean more lines per strip, which compress better.
+//! static LINK: Link<16_384, 3_072> = Link::new(1);
 //!
 //! let shot = Shot::new(320, 240, Pixels::Gray).with_line_time(Duration::from_micros(60));
 //! let tx = LINK.tx::<Strip>("camera").with(shot.codec());
@@ -41,7 +40,6 @@
 //! one is often 10 to 50 ms younger than the first. State the [time per
 //! line](Shot::with_line_time), and every strip gets the time of its first line.
 
-use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_time::Duration;
 use postcard_schema::{
     Schema,
@@ -253,20 +251,15 @@ impl Shot {
     ///
     /// `image` has the time of the first line. Each strip waits up to `patience` for room. If
     /// that is not enough, the rest of the image is left out, and it returns `false`.
-    pub async fn send<
-        C: Codec,
-        M: RawMutex,
-        const BYTES: usize,
-        const FRAME: usize,
-        const CHANNELS: usize,
-    >(
+    pub async fn send<C: Codec>(
         &self,
         number: u32,
         image: &Sample<&[u8]>,
-        to: &LinkTx<'_, Strip<'_>, C, M, BYTES, FRAME, CHANNELS>,
+        to: &LinkTx<'_, Strip<'_>, C>,
         patience: Duration,
     ) -> bool {
-        const { assert!(FRAME >= 128, "strips need larger frames") };
+        // There is always some room, because `Link::tx` made sure that even the description of
+        // a strip fits, and that is longer.
         for strip in self.strips(number, image, to.most() - HEAD) {
             if !to.offer(&strip, patience).await {
                 return false;

@@ -306,12 +306,11 @@ fn quantizing_errs_by_half_a_step_at_most() {
 
 #[test]
 fn half_filled_batches_survive_in_a_recording() {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
     use surf::black_box::{BlackBox, Recording};
 
     let samples = motion(&mut Rng::new(5), 1_000);
     let make = || Batcher::<[i16; 3], 16>::new(ms(1_000));
-    let black_box = BlackBox::<NoopRawMutex, 4_096>::new(0);
+    let black_box = BlackBox::<4_096>::new(0);
     // Checkpoints fall into the middle of batches.
     let mut device = black_box.record(0, 21, make());
     let batches: Vec<_> = samples.iter().filter_map(|s| device.ride(*s)).collect();
@@ -328,7 +327,6 @@ fn half_filled_batches_survive_in_a_recording() {
 
 #[test]
 fn a_fast_sensor_fits_through_a_small_link() {
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
     use std::pin::pin;
     use surf::{
         link::{Event, Link, Receiver},
@@ -351,7 +349,7 @@ fn a_fast_sensor_fits_through_a_small_link() {
     }
 
     let samples = motion(&mut Rng::new(6), 1_024);
-    let link = Link::<NoopRawMutex, 16_384>::new(0);
+    let link = Link::<16_384>::new(0);
     let tx = link
         .tx::<Batch<[i16; 3], 32>>("motion")
         .with(Batch::<[i16; 3], 32>::CODEC);

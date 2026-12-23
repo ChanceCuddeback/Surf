@@ -3,7 +3,6 @@
 
 use std::{collections::VecDeque, fmt::Debug};
 
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use surf::{
@@ -19,9 +18,7 @@ const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-fn image<const BYTES: usize, const RECORD: usize>(
-    black_box: &BlackBox<M, BYTES, RECORD>,
-) -> Vec<u8> {
+fn image<const BYTES: usize, const RECORD: usize>(black_box: &BlackBox<BYTES, RECORD>) -> Vec<u8> {
     let mut image = black_box.image().expect("frozen");
     let mut bytes = vec![0; image.size()];
     assert_eq!(image.read(&mut bytes), bytes.len());
@@ -37,7 +34,7 @@ where
     L: Ride<In> + Memory,
     L::Out: Debug,
 {
-    let black_box = BlackBox::<M, 4_096, 1_024>::new(1);
+    let black_box = BlackBox::<4_096, 1_024>::new(1);
     let mut device = black_box.record(3, 20, make());
     let outputs: Vec<_> = input.iter().map(|item| device.ride(item.clone())).collect();
     black_box.freeze();
@@ -143,7 +140,7 @@ fn filters_and_health_replay_exactly() {
 fn without_its_memory_a_filter_would_not_repeat_itself() {
     // The reason for checkpoints. The same inputs, but starting from nothing.
     let input = signal(1_000);
-    let black_box = BlackBox::<M, 2_048>::new(0);
+    let black_box = BlackBox::<2_048>::new(0);
     let mut device = black_box.record(0, 10, LowPass::new(ms(5_000)));
     let outputs: Vec<_> = input.iter().filter_map(|s| device.ride(*s)).collect();
     black_box.freeze();
@@ -157,7 +154,7 @@ fn without_its_memory_a_filter_would_not_repeat_itself() {
 
 #[test]
 fn a_different_program_is_noticed() {
-    let black_box = BlackBox::<M, 2_048>::new(42);
+    let black_box = BlackBox::<2_048>::new(42);
     let mut device = black_box.record(0, 10, LowPass::new(ms(100)));
     for s in signal(200) {
         device.ride(s);
@@ -207,7 +204,7 @@ impl Memory for Total {
 
 #[test]
 fn a_record_that_does_not_fit_is_counted_and_the_replay_recovers() {
-    let black_box = BlackBox::<M, 4_096, 64>::new(0);
+    let black_box = BlackBox::<4_096, 64>::new(0);
     let mut device = black_box.record(0, 1_000, Total::default());
     let sizes = [3, 5, 100, 7, 2];
     let outputs: Vec<_> = sizes
@@ -234,7 +231,7 @@ fn it_always_holds_the_latest_records_that_fit() {
     // Compared with a simple model, for many sizes of record.
     for seed in 0..200 {
         let mut rng = Rng::new(seed);
-        let black_box = BlackBox::<M, 300, 100>::new(0);
+        let black_box = BlackBox::<300, 100>::new(0);
         let mut model: VecDeque<(u8, Vec<u8>)> = VecDeque::new();
         let mut evicted = false;
         for i in 0..rng.bits() % 200 {
@@ -269,7 +266,7 @@ fn it_always_holds_the_latest_records_that_fit() {
 }
 
 fn small_recording() -> Vec<u8> {
-    let black_box = BlackBox::<M, 512>::new(0x0102_0304);
+    let black_box = BlackBox::<512>::new(0x0102_0304);
     black_box.note(1, &0xAB_u8);
     black_box.note(2, &Sample::new(Instant::from_ticks(300), 1.5_f32));
     black_box.freeze();
@@ -324,7 +321,7 @@ fn any_damage_is_noticed() {
 
 #[test]
 fn it_can_be_read_in_pieces_and_restarted() {
-    let black_box = BlackBox::<M, 200, 64>::new(0);
+    let black_box = BlackBox::<200, 64>::new(0);
     assert!(black_box.image().is_none(), "still running");
     for i in 0..100_u32 {
         black_box.note(0, &i);
@@ -354,7 +351,7 @@ fn it_can_be_read_in_pieces_and_restarted() {
 
 #[test]
 fn a_sample_takes_about_as_much_as_the_docs_say() {
-    let black_box = BlackBox::<M, 65_536>::new(0);
+    let black_box = BlackBox::<65_536>::new(0);
     // An hour after the start, 1 000 samples.
     let start = Instant::from_secs(3_600);
     for i in 0..1_000_u32 {
@@ -371,7 +368,7 @@ fn own_types_and_outputs_can_be_noted() {
     enum Fault {
         TooHot { degrees: f32 },
     }
-    let black_box = BlackBox::<M, 512>::new(0);
+    let black_box = BlackBox::<512>::new(0);
     black_box.note(9, &Fault::TooHot { degrees: 99.5 });
     {
         use std::pin::pin;
@@ -518,7 +515,7 @@ mod flash {
     }
 
     /// A recording that can be told apart by its version.
-    fn recorded(version: u32) -> BlackBox<M, 1_650, 64> {
+    fn recorded(version: u32) -> BlackBox<1_650, 64> {
         let black_box = BlackBox::new(version);
         for i in 0..400_u32 {
             black_box.note(0, &(version, i));

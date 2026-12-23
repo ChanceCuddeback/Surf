@@ -2,7 +2,6 @@
 
 use std::pin::pin;
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::Instant;
 use fan_computer::{Action, Plot};
 use fan_messages::{FAN, Fault};
@@ -21,7 +20,7 @@ use surf::{
 /// Lets a plot hear a controller that has run for a minute. The temperature rises from 20 to 32
 /// degrees.
 fn hear(plot: &mut Plot, fault: bool) {
-    let link = Link::<Raw, 65_536>::new(1);
+    let link = Link::<65_536>::new(1);
     let (temperature, smooth) = (link.tx(FAN.temperature), link.tx(FAN.smooth));
     let (on, limit) = (link.tx(FAN.on), link.tx(FAN.limit));
     for i in 0..=600_u16 {

@@ -313,7 +313,7 @@ fn worst(points: &[[f32; 3]]) -> f32 {
 fn drive(ms: u64) -> Vec<Drawn> {
     use surf::{Ride, link::Link, replay::run_until_stalled};
 
-    let link = Link::<embassy_sync::blocking_mutex::raw::NoopRawMutex, 65_536>::new(1);
+    let link = Link::<65_536>::new(1);
     let (poses, mount) = (link.tx("robot"), link.tx("robot/mount"));
     let scans = link.tx("robot/mount/lidar").with(Scan::<100>::CODEC);
     let mut scanner = Scanner::<100>::new(0.001);

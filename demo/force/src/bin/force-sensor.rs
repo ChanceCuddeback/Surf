@@ -3,25 +3,20 @@
 //! It reads a load cell, turns the raw counts into newtons and streams them. The load cell is
 //! simulated. On a chip, only `LoadCell` and `Port` would change.
 
-#[path = "../../../src/port.rs"]
-mod port;
-
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 use embassy_time::Duration;
 use force::FORCE;
+use port::Port;
 use surf::{
-    Rider, Sample, launch,
+    Rider, launch,
     link::Link,
-    ride_fn,
+    ops::map,
     stress::Rng,
     time::{Sampler, Sensor},
     watch::Checks,
 };
 
-use crate::port::Port;
-
-static LINK: Link<Raw, 8_192> = Link::new(1);
+static LINK: Link<8_192> = Link::new(1);
 
 /// From a calibration: what the load cell shows without a load, and for every newton.
 const ZERO: i32 = 84_000;
@@ -64,7 +59,7 @@ async fn main(spawner: Spawner) {
     };
     launch!(spawner, measure[cell: LoadCell] = Rider::new(
         Sampler::every(Duration::from_micros(12_500), cell),
-        ride_fn(|raw: Sample<i32>| Some(raw.map(|counts| (counts - ZERO) as f32 / PER_NEWTON))),
+        map(|counts| (counts - ZERO) as f32 / PER_NEWTON),
         LINK.tx(FORCE.newtons),
     )
     .watched("force", LINK.tx(FORCE.warnings), CHECKS));

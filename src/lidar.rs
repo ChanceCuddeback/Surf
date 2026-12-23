@@ -5,18 +5,17 @@
 //! keeps its time, so that this can be [corrected](Scan::positions).
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embassy_time::Instant;
 //! # use surf::{
 //! #     Rider, Sample, launch, lidar::{Beam, Pose, Scan, Scanner}, link::Link, nalgebra::Isometry2,
-//! #     wave::Broadcast,
+//! #     wave::{Broadcast, Overflow},
 //! # };
-//! # static BEAMS: Broadcast<CriticalSectionRawMutex, Sample<Beam>, 64, 1> = Broadcast::new();
-//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(1);
+//! # static BEAMS: Broadcast<Sample<Beam>, 64, 1> = Broadcast::new(Overflow::DropOldest);
+//! # static LINK: Link<8_192> = Link::new(1);
 //! # fn start(spawner: embassy_executor::Spawner, now: Instant, isometry: Isometry2<f32>) {
 //! // The driver delivers beams. Collect them and send every sector as soon as it is full.
 //! launch!(spawner, scan = Rider::new(
-//!     BEAMS.rx().unwrap(),
+//!     BEAMS.rx(),
 //!     Scanner::<100>::new(0.001), // ranges in mm
 //!     LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
 //! ));

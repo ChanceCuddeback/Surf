@@ -5,19 +5,18 @@
 //! doing and puts its output into a safe state.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embassy_time::Duration;
 //! # use surf::{
 //! #     Pass, Rider, Sink, halt::{Halt, SafeState}, launch, wave::{Broadcast, Overflow},
 //! # };
-//! # static DEMAND: Broadcast<CriticalSectionRawMutex, f32, 4, 1> = Broadcast::new();
+//! # static DEMAND: Broadcast<f32, 4, 1> = Broadcast::new(Overflow::DropOldest);
 //! # struct Pin;
 //! # impl Pin { fn set_low(&mut self) {} }
 //! # struct Heater { pin: Pin }
 //! # impl Sink<f32> for Heater { async fn put(&mut self, _: f32) {} }
 //! # #[derive(Clone)]
 //! # enum Fault { NoDemand, TooHot }
-//! static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
+//! static HALT: Halt<Fault, 1> = Halt::new();
 //!
 //! impl SafeState for Heater {
 //!     async fn make_safe(&mut self) {
@@ -26,7 +25,7 @@
 //! }
 //!
 //! # fn start(spawner: embassy_executor::Spawner, heater: Heater) {
-//! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+//! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
 //!     .guarded_by(&HALT)
 //!     .within(Duration::from_millis(500), Fault::NoDemand));
 //!
@@ -76,7 +75,10 @@ use embassy_futures::{
     select::{Either, select},
 };
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::WakerRegistration,
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -154,14 +156,14 @@ impl<F, const RIDERS: usize> State<F, RIDERS> {
 /// `RIDERS` is the exact number of riders it guards. If one of them never starts, the system
 /// can never be confirmed as safe, which is the right answer.
 ///
-/// `M` should be `CriticalSectionRawMutex` if an interrupt or another executor can trip it.
-pub struct Halt<M: RawMutex, F, const RIDERS: usize> {
+/// The default `M` lets interrupts and other executors trip it.
+pub struct Halt<F, const RIDERS: usize, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<State<F, RIDERS>>>,
 }
 
-opaque!([M: RawMutex, F, const RIDERS: usize] Halt<M, F, RIDERS> as "Halt");
+opaque!([F, const RIDERS: usize, M: RawMutex] Halt<F, RIDERS, M> as "Halt");
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Halt<F, RIDERS, M> {
     /// A latch that is not set.
     #[must_use]
     pub const fn new() -> Self {
@@ -338,34 +340,34 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
     }
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Default for Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Default for Halt<F, RIDERS, M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// Every item trips the latch, so a rider's decision can end here.
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<F> for &Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Sink<F> for &Halt<F, RIDERS, M> {
     async fn put(&mut self, cause: F) {
         self.trip(cause);
     }
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<Sample<F>> for &Halt<M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Sink<Sample<F>> for &Halt<F, RIDERS, M> {
     async fn put(&mut self, cause: Sample<F>) {
         self.trip(cause.value);
     }
 }
 
 /// A rider that stops when a [`Halt`] is tripped. Made by [`Rider::guarded_by`].
-pub struct Guarded<'a, I, R, O, M: RawMutex, F, const RIDERS: usize> {
+pub struct Guarded<'a, I, R, O, F, const RIDERS: usize, M: RawMutex = CriticalSectionRawMutex> {
     rider: Rider<I, R, O>,
-    halt: &'a Halt<M, F, RIDERS>,
+    halt: &'a Halt<F, RIDERS, M>,
     seat: usize,
     limit: Option<(Duration, F)>,
 }
 
-opaque!([I, R, O, M: RawMutex, F, const RIDERS: usize] Guarded<'_, I, R, O, M, F, RIDERS> as "Guarded", seat);
+opaque!([I, R, O, F, const RIDERS: usize, M: RawMutex] Guarded<'_, I, R, O, F, RIDERS, M> as "Guarded", seat);
 
 /// Why a guarded rider has to stop.
 enum Stop {
@@ -384,10 +386,10 @@ where
     /// # Panics
     ///
     /// If `halt` already guards as many riders as it was made for.
-    pub fn guarded_by<M: RawMutex, F: Clone, const RIDERS: usize>(
+    pub fn guarded_by<F: Clone, const RIDERS: usize, M: RawMutex>(
         self,
-        halt: &Halt<M, F, RIDERS>,
-    ) -> Guarded<'_, I, R, O, M, F, RIDERS> {
+        halt: &Halt<F, RIDERS, M>,
+    ) -> Guarded<'_, I, R, O, F, RIDERS, M> {
         Guarded {
             seat: halt.sit(),
             rider: self,
@@ -397,7 +399,7 @@ where
     }
 }
 
-impl<I, R, O, M, F, const RIDERS: usize> Guarded<'_, I, R, O, M, F, RIDERS>
+impl<I, R, O, F, const RIDERS: usize, M> Guarded<'_, I, R, O, F, RIDERS, M>
 where
     I: Source,
     R: Ride<I::Item>,
@@ -478,13 +480,13 @@ where
 }
 
 /// What ends a guarded rider's work early.
-struct Watch<'a, M: RawMutex, F, const RIDERS: usize> {
-    halt: &'a Halt<M, F, RIDERS>,
+struct Watch<'a, F, const RIDERS: usize, M: RawMutex> {
+    halt: &'a Halt<F, RIDERS, M>,
     seat: usize,
     deadline: Option<Instant>,
 }
 
-impl<M: RawMutex, F: Clone, const RIDERS: usize> Watch<'_, M, F, RIDERS> {
+impl<F: Clone, const RIDERS: usize, M: RawMutex> Watch<'_, F, RIDERS, M> {
     /// Runs `work`, unless there is a reason to stop. The reasons are checked first, so work
     /// that is ready at the same moment does not get through.
     async fn during<T>(&self, work: impl Future<Output = T>) -> Result<T, Stop> {

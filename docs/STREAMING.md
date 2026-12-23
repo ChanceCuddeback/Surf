@@ -80,9 +80,11 @@ A single small sample has nothing to compare with, so collect some first:
   The last digits of a float are noise, and noise cannot be compressed.
 
 ```rust
-let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
-let packer = Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0);
-launch!(spawner, pack = Rider::new(ACCELERATION.rx().unwrap(), packer, tx));
+launch!(spawner, pack = Rider::new(
+    ACCELERATION.rx(),
+    Batcher::<_, 32>::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
+    LINK.tx("acceleration").with(Batch::<[i16; 3], 32>::CODEC),
+));
 ```
 
 The viewer unpacks all of this by itself and shows real units at the right times.
@@ -101,7 +103,7 @@ Also good for values that repeat. It hardly shrinks noisy readings.
 
 ```rust
 launch!(spawner, scan = Rider::new(
-    BEAMS.rx().unwrap(),
+    BEAMS.rx(),
     Scanner::<100>::new(0.001),                          // ranges in mm
     LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
 ));
@@ -129,7 +131,7 @@ compression, or 8 with brightness, so a packet of 384 points needs a `FRAME` of 
 `surf::camera` sends images in strips of a few lines, and the viewer puts them together.
 
 ```rust
-static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
+static LINK: Link<16_384, 3_072> = Link::new(1);
 
 let shot = Shot::new(320, 240, Pixels::Gray).with_line_time(Duration::from_micros(60));
 let tx = LINK.tx::<Strip>("camera").with(shot.codec());
@@ -183,9 +185,9 @@ A computer can change settings and give commands. On the device they arrive as a
 rider reacts to a message the way it reacts to a sensor.
 
 ```rust
-static GAIN: Setting<CriticalSectionRawMutex, f32> =
+static GAIN: Setting<f32> =
     Setting::checked(|gain| (0.0..=2.0).contains(gain));
-static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins)

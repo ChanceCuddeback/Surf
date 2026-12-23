@@ -3,7 +3,6 @@
 
 use std::{convert::Infallible, pin::pin, time::Instant as Host};
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_time::{Duration, Instant};
 use embedded_io_async::{ErrorType, Write};
 use postcard_schema::Schema;
@@ -64,7 +63,7 @@ impl Write for Wire<'_> {
     }
 }
 
-type Pumps = Link<M, 4_096>;
+type Pumps = Link<4_096>;
 
 /// What a device sends right after connecting.
 fn sent(link: &Pumps) -> Vec<u8> {
@@ -89,9 +88,9 @@ fn pump() -> Pumps {
     link.tx(PUMP.temperature);
     link.tx(PUMP.shape);
     link.tx(PUMP.gain_now);
-    link.rx(PUMP.gain, leak(Setting::<M, _>::new()));
-    link.rx(PUMP.turns, leak(Commands::<M, _, _>::new()));
-    link.rx(PUMP.stop, leak(Commands::<M, _>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new()));
+    link.rx(PUMP.turns, leak(Commands::<_, _>::new()));
+    link.rx(PUMP.stop, leak(Commands::<_>::new()));
     link
 }
 
@@ -167,7 +166,7 @@ fn the_same_version_fits() {
     // What only the device has does not matter.
     let link = pump();
     link.tx::<u8>("more");
-    link.rx("more", leak(Setting::<M, u8>::new()));
+    link.rx("more", leak(Setting::<u8>::new()));
     assert_eq!(hear(&sent(&link)).check(&PUMP), Some(vec![]));
     // But without all descriptions, nobody can say.
     assert_eq!(Remote::new().check(&PUMP), None);
@@ -187,9 +186,9 @@ fn another_version_is_explained() {
     link.tx::<f64>("temperature");
     link.tx::<Shape>("shape");
     link.tx(PUMP.gain_now);
-    link.rx("gain", leak(Commands::<M, f32>::new()));
-    link.rx("turns", leak(Commands::<M, u16, bool>::new()));
-    link.rx("stop", leak(Commands::<M, u8>::new()));
+    link.rx("gain", leak(Commands::<f32>::new()));
+    link.rx("turns", leak(Commands::<u16, bool>::new()));
+    link.rx("stop", leak(Commands::<u8>::new()));
     let mut remote = hear(&sent(&link));
 
     let differences = remote.check(&PUMP).unwrap();
@@ -326,6 +325,6 @@ fn a_channel_cannot_be_opened_twice() {
 #[should_panic = "two inputs have the same name"]
 fn an_input_cannot_be_opened_twice() {
     let link = Pumps::new(1);
-    link.rx(PUMP.gain, leak(Setting::<M, _>::new()));
-    link.rx("gain", leak(Setting::<M, u8>::new()));
+    link.rx(PUMP.gain, leak(Setting::<_>::new()));
+    link.rx("gain", leak(Setting::<u8>::new()));
 }

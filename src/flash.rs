@@ -1,12 +1,11 @@
 //! Keep recordings in flash, so that they survive a reset.
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embedded_io_async::Write;
 //! # use embedded_storage_async::nor_flash::MultiwriteNorFlash;
 //! # use surf::{black_box::BlackBox, flash::{FlashError, Shelf}, halt::Halt};
-//! # static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
-//! # static HALT: Halt<CriticalSectionRawMutex, (), 1> = Halt::new();
+//! # static BLACK_BOX: BlackBox<16_384> = BlackBox::new(7);
+//! # static HALT: Halt<(), 1> = Halt::new();
 //! # async fn save<F: MultiwriteNorFlash>(flash: F, mut uart: impl Write) -> Result<(), FlashError<F::Error>> {
 //! let mut shelf: Shelf<_> = Shelf::new(flash, 0x10_0000..0x11_0000);
 //!
@@ -168,9 +167,9 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     ///
     /// [`FlashError::TooLarge`] if the recording does not fit, and [`FlashError::Storage`] if the
     /// flash fails.
-    pub async fn save<M: RawMutex, const BYTES: usize, const RECORD: usize>(
+    pub async fn save<const BYTES: usize, const RECORD: usize, M: RawMutex>(
         &mut self,
-        mut image: Image<'_, M, BYTES, RECORD>,
+        mut image: Image<'_, BYTES, RECORD, M>,
     ) -> Result<u32, FlashError<S::Error>> {
         if image.size() > self.capacity() {
             return Err(FlashError::TooLarge);

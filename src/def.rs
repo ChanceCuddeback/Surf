@@ -22,14 +22,13 @@
 //! | [`Command<T, R>`](Command) | to the device, answered with `R` | [`Link::rx`](crate::link::Link::rx) with [`link::Commands`](crate::link::Commands) |
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use std::time::{Duration, Instant};
 //! # use surf::link::{Commands, Event, Link, Remote, SendError};
 //! # surf::messages! {
 //! #     pub PUMP: Pump { temperature: Stream<f32>, turns: Command<u16, bool> }
 //! # }
-//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
-//! # static TURNS: Commands<CriticalSectionRawMutex, u16, bool> = Commands::new();
+//! # static LINK: Link<8_192> = Link::new(7);
+//! # static TURNS: Commands<u16, bool> = Commands::new();
 //! # #[cfg(feature = "std")]
 //! # fn both(event: Event<'_>, remote: &mut Remote, limit: Duration, now: Instant) -> Result<(), SendError> {
 //! let temperature = LINK.tx(PUMP.temperature);                      // firmware
@@ -64,10 +63,9 @@
 //! A storage of the wrong type on the device:
 //!
 //! ```compile_fail,E0277
-//! use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 //! surf::messages! { pub PUMP: Pump { gain: Setting<f32> } }
-//! static GAIN: surf::link::Setting<Raw, u8> = surf::link::Setting::new();
-//! fn f(link: &surf::link::Link<Raw, 1024>) {
+//! static GAIN: surf::link::Setting<u8> = surf::link::Setting::new();
+//! fn f(link: &surf::link::Link<1024>) {
 //!     link.rx(PUMP.gain, &GAIN);
 //! }
 //! ```
@@ -81,11 +79,10 @@
 //! With everything right, this compiles:
 //!
 //! ```
-//! use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
 //! surf::messages! { pub PUMP: Pump { gain: Setting<f32>, gain_now: Stream<f32> = "gain" } }
-//! static GAIN: surf::link::Setting<Raw, f32> = surf::link::Setting::new();
+//! static GAIN: surf::link::Setting<f32> = surf::link::Setting::new();
 //! fn f(
-//!     link: &surf::link::Link<Raw, 1024>,
+//!     link: &surf::link::Link<1024>,
 //!     remote: &mut surf::link::Remote,
 //!     limit: std::time::Duration,
 //!     now: std::time::Instant,

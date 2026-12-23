@@ -217,10 +217,9 @@ dependencies = [
  "critical-section",
  "embassy-executor",
  "embassy-futures",
- "embassy-sync",
  "embassy-time",
- "embedded-io-async",
  "fan-messages",
+ "port",
 ]
 
 [[package]]
@@ -589,7 +588,6 @@ dependencies = [
  "anyhow",
  "crabsurf",
  "critical-section",
- "embassy-sync",
  "embassy-time",
  "embedded-io-async",
  "fan-messages",
@@ -664,9 +662,8 @@ dependencies = [
  "crabsurf",
  "critical-section",
  "embassy-executor",
- "embassy-sync",
  "embassy-time",
- "embedded-io-async",
+ "port",
 ]
 
 [[package]]
@@ -1366,6 +1363,15 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "port"
+version = "0.0.0"
+dependencies = [
+ "critical-section",
+ "embassy-sync",
+ "embedded-io-async",
+]
 
 [[package]]
 name = "portable-atomic"

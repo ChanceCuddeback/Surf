@@ -12,13 +12,12 @@ use std::{
 };
 
 use embassy_futures::{join::join, select::select};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Duration, Instant, MockDriver, Timer};
 use embedded_io_async::{ErrorType, Write};
 use surf::{
     Sample,
     camera::{Pixels, Shot, Strip},
-    codec::{Codec, Plain},
+    codec::Codec,
     link::{Event, Link, LinkTx, Receiver, Value},
     postcard,
     postcard_schema::Schema,
@@ -140,7 +139,7 @@ fn narrow_strips_never_split_a_pixel() {
     }
 }
 
-type Camera<const BYTES: usize, const FRAME: usize> = Link<NoopRawMutex, BYTES, FRAME>;
+type Camera<const BYTES: usize, const FRAME: usize> = Link<BYTES, FRAME>;
 
 /// A connection that takes `per_ms` bytes every millisecond.
 struct Slow<'a> {
@@ -331,11 +330,7 @@ fn room_wakes_those_who_wait_for_it() {
 }
 
 /// Sends one if there is room, and returns whether there was.
-fn fits(
-    link: &Camera<2_048, 512>,
-    tx: &LinkTx<'_, [u8; 32], Plain, NoopRawMutex, 2_048, 512, 16>,
-    sample: &Sample<[u8; 32]>,
-) -> bool {
+fn fits(link: &Camera<2_048, 512>, tx: &LinkTx<'_, [u8; 32]>, sample: &Sample<[u8; 32]>) -> bool {
     let lost = link.lost();
     let sent = replay::run_until_stalled(pin!(tx.offer(sample, ms(1_000)))).is_ready();
     assert_eq!(link.lost(), lost);
@@ -396,4 +391,10 @@ fn it_reaches_the_documented_sizes() {
             );
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "too complex to be described in one frame")]
+fn frames_that_are_too_small_for_strips_are_refused_at_the_start() {
+    let _ = Link::<512, 128>::new(1).tx::<Strip>("camera");
 }

@@ -8,6 +8,8 @@
 //! ```
 
 pub use crate::{
-    Pass, Ride, RideExt, Rider, Sample, Sink, Source, launch, ride_fn,
+    Pass, Ride, RideExt, Rider, Sample, Sink, Source, launch,
+    ops::map,
+    ride_fn,
     wave::{Broadcast, Latest, Overflow, Queue},
 };

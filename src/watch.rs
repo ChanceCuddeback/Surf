@@ -4,20 +4,19 @@
 //! [`Rider::watched`](crate::Rider::watched) attaches it to a rider of any kind:
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use embassy_time::Duration;
 //! # use surf::{
 //! #     Pass, Rider, Sample, launch, time::{Sampler, Sensor}, watch::{Checks, Warning},
 //! #     wave::{Broadcast, Overflow, Queue},
 //! # };
-//! # static RAW: Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1> = Broadcast::new();
+//! # static RAW: Broadcast<Sample<f32>, 16, 1> = Broadcast::new(Overflow::DropOldest);
 //! # struct Adc;
 //! # impl Sensor for Adc {
 //! #     type Value = f32;
 //! #     async fn read(&mut self) -> f32 { 0.0 }
 //! # }
 //! # fn start(spawner: embassy_executor::Spawner, pressure: Sampler<Adc>) {
-//! static WARNINGS: Queue<CriticalSectionRawMutex, Sample<Warning>, 16> = Queue::new();
+//! static WARNINGS: Queue<Sample<Warning>, 16> = Queue::new(Overflow::DropOldest);
 //!
 //! const PRESSURE: Checks<f32, 64> = Checks::new()
 //!     .range(0.0, 10.0)        // possible values
@@ -27,8 +26,8 @@
 //!     .shift(1.0)              // the median moved by this many noise levels
 //!     .scale(2.5);             // the noise grew or shrank by this factor
 //!
-//! launch!(spawner, acquire[pressure: Sampler<Adc>] = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
-//!     .watched("pressure", WARNINGS.tx(Overflow::DropOldest), PRESSURE));
+//! launch!(spawner, acquire[pressure: Sampler<Adc>] = Rider::new(pressure, Pass, RAW.tx())
+//!     .watched("pressure", WARNINGS.tx(), PRESSURE));
 //! # }
 //! ```
 //!
@@ -41,12 +40,11 @@
 //! device:
 //!
 //! ```no_run
-//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 //! # use surf::{
-//! #     Rider, Sample, halt::Halt, launch, ride_fn, watch::{Check, Warning}, wave::Queue,
+//! #     Rider, Sample, halt::Halt, launch, ride_fn, watch::{Check, Warning}, wave::{Overflow, Queue},
 //! # };
-//! # static WARNINGS: Queue<CriticalSectionRawMutex, Sample<Warning>, 16> = Queue::new();
-//! # static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
+//! # static WARNINGS: Queue<Sample<Warning>, 16> = Queue::new(Overflow::DropOldest);
+//! # static HALT: Halt<Fault, 1> = Halt::new();
 //! # #[derive(Clone)]
 //! # enum Fault { Pressure }
 //! # fn start(spawner: embassy_executor::Spawner) {

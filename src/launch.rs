@@ -5,15 +5,14 @@
 /// rider's type.
 ///
 /// ```no_run
-/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 /// # use embassy_time::Duration;
 /// # use surf::{
 /// #     Pass, Rider, Sample, launch, ops::RollingMean, time::{Sampler, Sensor},
 /// #     wave::{Broadcast, Overflow},
 /// # };
-/// # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1>;
-/// # static RAW: Wave = Wave::new();
-/// # static AVG: Wave = Wave::new();
+/// # type Wave = Broadcast<Sample<f32>, 16, 1>;
+/// # static RAW: Wave = Wave::new(Overflow::DropOldest);
+/// # static AVG: Wave = Wave::new(Overflow::DropOldest);
 /// # struct MyAdc;
 /// # impl Sensor for MyAdc {
 /// #     type Value = f32;
@@ -21,9 +20,9 @@
 /// # }
 /// # fn start(spawner: embassy_executor::Spawner) {
 /// launch!(spawner, filter = Rider::new(
-///     RAW.rx().unwrap(),
+///     RAW.rx(),
 ///     RollingMean::<f32, 8>::new(),
-///     AVG.tx(Overflow::DropOldest).unwrap(),
+///     AVG.tx(),
 /// ));
 /// # }
 /// ```
@@ -32,15 +31,14 @@
 /// variables. List the locals to move in, such as peripherals, with their types:
 ///
 /// ```no_run
-/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 /// # use embassy_time::Duration;
 /// # use surf::{
 /// #     Pass, Rider, Sample, launch, ops::RollingMean, time::{Sampler, Sensor},
 /// #     wave::{Broadcast, Overflow},
 /// # };
-/// # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1>;
-/// # static RAW: Wave = Wave::new();
-/// # static AVG: Wave = Wave::new();
+/// # type Wave = Broadcast<Sample<f32>, 16, 1>;
+/// # static RAW: Wave = Wave::new(Overflow::DropOldest);
+/// # static AVG: Wave = Wave::new(Overflow::DropOldest);
 /// # struct MyAdc;
 /// # impl Sensor for MyAdc {
 /// #     type Value = f32;
@@ -50,7 +48,7 @@
 /// launch!(spawner, acquire[adc: MyAdc] = Rider::new(
 ///     Sampler::every(Duration::from_millis(10), adc),
 ///     Pass,
-///     RAW.tx(Overflow::DropOldest).unwrap(),
+///     RAW.tx(),
 /// ));
 /// # }
 /// ```

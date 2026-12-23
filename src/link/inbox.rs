@@ -3,7 +3,10 @@
 use core::{cell::RefCell, future::poll_fn, task::Poll, task::Waker};
 
 use embassy_sync::{
-    blocking_mutex::{Mutex, raw::RawMutex},
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, RawMutex},
+    },
     waitqueue::WakerRegistration,
 };
 use embassy_time::{Duration, Instant};
@@ -174,11 +177,11 @@ pub trait Defined: Inbox {
     type Definition: From<&'static str> + Definition;
 }
 
-impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Defined for Setting<M, T> {
+impl<T: DeserializeOwned + Schema + Send, M: RawMutex + Sync> Defined for Setting<T, M> {
     type Definition = def::Setting<T>;
 }
 
-impl<M, T, R, const CAP: usize> Defined for Commands<M, T, R, CAP>
+impl<T, R, const CAP: usize, M> Defined for Commands<T, R, CAP, M>
 where
     M: RawMutex + Sync,
     T: DeserializeOwned + Schema + Send,
@@ -210,12 +213,11 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// silent.
 ///
 /// ```no_run
-/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 /// # use surf::{Pass, Rider, Sample, launch, link::{Link, Setting}, wave::Latest};
-/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
-/// # static CONTROLLER_GAIN: Latest<CriticalSectionRawMutex, Sample<f32>, 1> = Latest::new();
+/// # static LINK: Link<8_192> = Link::new(7);
+/// # static CONTROLLER_GAIN: Latest<Sample<f32>, 1> = Latest::new();
 /// # fn start(spawner: embassy_executor::Spawner) {
-/// static GAIN: Setting<CriticalSectionRawMutex, f32> =
+/// static GAIN: Setting<f32> =
 ///     Setting::checked(|gain| (0.0..=2.0).contains(gain));
 ///
 /// launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER_GAIN.tx()));
@@ -223,12 +225,12 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// ```
 ///
 /// After a restart of the device it is empty again, so have a default.
-pub struct Setting<M: RawMutex, T> {
+pub struct Setting<T, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<SettingState<T>>>,
     check: fn(&T) -> bool,
 }
 
-opaque!([M: RawMutex, T] Setting<M, T> as "Setting");
+opaque!([T, M: RawMutex] Setting<T, M> as "Setting");
 
 struct SettingState<T> {
     current: Option<Sample<T>>,
@@ -238,7 +240,7 @@ struct SettingState<T> {
     rider: WakerRegistration,
 }
 
-impl<M: RawMutex, T> Setting<M, T> {
+impl<T, M: RawMutex> Setting<T, M> {
     /// Accepts every value of the right type.
     pub const fn new() -> Self {
         const fn any<T>(_: &T) -> bool {
@@ -275,13 +277,13 @@ impl<M: RawMutex, T> Setting<M, T> {
     }
 }
 
-impl<M: RawMutex, T> Default for Setting<M, T> {
+impl<T, M: RawMutex> Default for Setting<T, M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<M: RawMutex, T: Clone> Source for &Setting<M, T> {
+impl<T: Clone, M: RawMutex> Source for &Setting<T, M> {
     type Item = Sample<T>;
 
     async fn next(&mut self) -> Sample<T> {
@@ -301,7 +303,7 @@ impl<M: RawMutex, T: Clone> Source for &Setting<M, T> {
     }
 }
 
-impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<M, T> {
+impl<T: DeserializeOwned + Schema + Send, M: RawMutex + Sync> Inbox for Setting<T, M> {
     fn describe(&self) -> Description {
         Description {
             kind: Kind::Setting,
@@ -354,9 +356,8 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 /// It is a [`Source`] of [`Order`]s for one rider:
 ///
 /// ```no_run
-/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 /// # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema};
-/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+/// # static LINK: Link<8_192> = Link::new(7);
 /// # #[derive(serde::Deserialize, Schema)]
 /// # enum Valve { Open, Closed }
 /// # #[derive(serde::Serialize, Schema)]
@@ -365,7 +366,7 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 /// # struct Pins;
 /// # impl Sink<Turn> for Pins { async fn put(&mut self, _: Turn) {} }
 /// # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
-/// static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+/// static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 ///
 /// launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
 /// # }
@@ -381,11 +382,11 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 ///
 /// "At most", because a command can get lost, or the device can lose power halfway. The computer
 /// is then told that the result is unknown.
-pub struct Commands<M: RawMutex, T, R = (), const CAP: usize = 4> {
+pub struct Commands<T, R = (), const CAP: usize = 4, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<CommandsState<T, R, CAP>>>,
 }
 
-opaque!([M: RawMutex, T, R, const CAP: usize] Commands<M, T, R, CAP> as "Commands");
+opaque!([T, R, const CAP: usize, M: RawMutex] Commands<T, R, CAP, M> as "Commands");
 
 struct CommandsState<T, R, const CAP: usize> {
     slots: [Option<Slot<T, R>>; CAP],
@@ -440,7 +441,7 @@ impl<T, R, const CAP: usize> CommandsState<T, R, CAP> {
     }
 }
 
-impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
+impl<T, R, const CAP: usize, M: RawMutex> Commands<T, R, CAP, M> {
     /// No commands yet.
     #[must_use]
     pub const fn new() -> Self {
@@ -463,13 +464,12 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
     /// Calls `f` for every command and sends back what it returns. Never ends.
     ///
     /// ```no_run
-    /// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
     /// # use surf::link::Commands;
     /// # struct Valve;
     /// # impl Valve { fn level(&self) -> bool { true } }
     /// # struct Pin;
     /// # impl Pin { fn set_level(&mut self, _: bool) {} }
-    /// # static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), ()>> = Commands::new();
+    /// # static VALVE: Commands<Valve, Result<(), ()>> = Commands::new();
     /// # async fn turn(mut pin: Pin) -> ! {
     /// VALVE.serve(async |valve| {
     ///     pin.set_level(valve.level());
@@ -494,7 +494,7 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
     }
 }
 
-impl<M: RawMutex, T, R, const CAP: usize> Default for Commands<M, T, R, CAP> {
+impl<T, R, const CAP: usize, M: RawMutex> Default for Commands<T, R, CAP, M> {
     fn default() -> Self {
         Self::new()
     }
@@ -505,7 +505,7 @@ trait Desk<R>: Sync {
     fn finish(&self, client: u32, number: u32, answer: Option<R>);
 }
 
-impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Desk<R> for Commands<M, T, R, CAP> {
+impl<T: Send, R: Send, const CAP: usize, M: RawMutex + Sync> Desk<R> for Commands<T, R, CAP, M> {
     fn finish(&self, client: u32, number: u32, answer: Option<R>) {
         self.with(|state| {
             if let Some(slot) = state.find(client, number) {
@@ -588,8 +588,8 @@ impl<T: core::fmt::Debug, R> core::fmt::Debug for Order<T, R> {
 }
 
 /// The timestamp is the time of arrival.
-impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Source
-    for &'static Commands<M, T, R, CAP>
+impl<T: Send, R: Send, const CAP: usize, M: RawMutex + Sync> Source
+    for &'static Commands<T, R, CAP, M>
 {
     type Item = Sample<Order<T, R>>;
 
@@ -629,7 +629,7 @@ impl<M: RawMutex + Sync, T: Send, R: Send, const CAP: usize> Source
     }
 }
 
-impl<M, T, R, const CAP: usize> Inbox for Commands<M, T, R, CAP>
+impl<T, R, const CAP: usize, M> Inbox for Commands<T, R, CAP, M>
 where
     M: RawMutex + Sync,
     T: DeserializeOwned + Schema + Send,
@@ -737,8 +737,6 @@ where
 mod tests {
     use std::boxed::Box;
 
-    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
-
     use super::*;
     use crate::replay::run_until_stalled;
 
@@ -752,11 +750,11 @@ mod tests {
         }
     }
 
-    fn inbox<const CAP: usize>() -> &'static Commands<M, u8, u8, CAP> {
+    fn inbox<const CAP: usize>() -> &'static Commands<u8, u8, CAP> {
         Box::leak(Box::new(Commands::new()))
     }
 
-    fn next<const CAP: usize>(inbox: &'static Commands<M, u8, u8, CAP>) -> Option<Order<u8, u8>> {
+    fn next<const CAP: usize>(inbox: &'static Commands<u8, u8, CAP>) -> Option<Order<u8, u8>> {
         let mut source = inbox;
         match run_until_stalled(core::pin::pin!(source.next())) {
             Poll::Ready(order) => Some(order.value),
@@ -838,7 +836,7 @@ mod tests {
     #[test]
     fn a_setting_knows_its_writers() {
         let now = Instant::now();
-        let setting = Setting::<M, u8>::new();
+        let setting = Setting::<u8>::new();
         let done = Some(Outcome::Done);
         let since = envelope(1, 1, 5);
         assert_eq!(setting.take(&since, &[1], now), done);

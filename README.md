@@ -45,14 +45,24 @@ each `Sample`, stamped at acquisition.
 Embassy tasks cannot be generic, so `launch!` writes the concrete task for you:
 
 ```rust,ignore
-static RAW: Broadcast<CriticalSectionRawMutex, Sample<f32>, 8, 2> = Broadcast::new();
+// Room for 8 samples and 2 receivers. If one of them is too slow, it misses the oldest.
+static RAW: Broadcast<Sample<f32>, 8, 2> = Broadcast::new(Overflow::DropOldest);
 
 launch!(spawner, acquire[adc: MyAdc] = Rider::new(
     Sampler::every(Duration::from_millis(10), adc),
     Pass,
-    RAW.tx(Overflow::DropOldest).unwrap(),
+    RAW.tx(),
+));
+launch!(spawner, filter = Rider::new(
+    RAW.rx(),
+    map(|volts| volts * 25.0).then(RollingMean::<f32, 8>::new()),
+    SMOOTH.tx(),
 ));
 ```
+
+A wave decides what happens when it is full: wait, or drop the newest or the oldest item. If you
+launch more receivers than it has room for, it panics at the start and says which number to
+raise.
 
 See [`demo/`](https://github.com/ChanceCuddeback/Surf/tree/main/demo) for a full
 fan controller that runs on your computer.
@@ -64,8 +74,8 @@ them into rows that all describe the same instant:
 
 ```rust,ignore
 let align = Align::every(Duration::from_millis(10), (
-    Averaged::new(GYRO.rx().unwrap(), Duration::from_millis(3)),   // 1 kHz vector
-    Point::new(ATTITUDE.rx().unwrap(), Duration::from_millis(60)), // 20 Hz quaternion
+    Averaged::new(GYRO.rx(), Duration::from_millis(3)),   // 1 kHz vector
+    Point::new(ATTITUDE.rx(), Duration::from_millis(60)), // 20 Hz quaternion
 ));
 launch!(spawner, control = Rider::new(align, MyController::new(), MOTORS.tx()));
 ```
@@ -92,9 +102,9 @@ fast or slow, and drifts. `Synced` translates it to local time:
 ```rust,ignore
 let spec = ClockSpec::new(40_000, 24, 10_000);       // 25 us ticks, 24 bits, 1%
 launch!(spawner, sync = Rider::new(
-    IMU.rx().unwrap(),                               // `Stamped` values
+    IMU.rx(),                                        // `Stamped` values
     Synced::new(spec, ms(0)..=ms(8), ms(2)),         // delay range, largest error
-    IMU_LOCAL.tx(Overflow::DropOldest).unwrap(),     // ordinary `Sample`s
+    IMU_LOCAL.tx(),                                  // ordinary `Sample`s
 ));
 ```
 
@@ -119,9 +129,9 @@ let sensors = (
 let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 100.0);
 
 launch!(spawner, fuse = Rider::new(
-    InOrder::new(BARO.rx().unwrap(), CLIMB.rx().unwrap()),
+    InOrder::new(BARO.rx(), CLIMB.rx()),
     Kalman::new(motion, sensors, start).with_gate(4.0),  // ignore glitches
-    STATE.tx(Overflow::DropOldest).unwrap(),             // read by several riders
+    STATE.tx(),                                          // read by several riders
 ));
 ```
 
@@ -142,9 +152,9 @@ that in, and operators pass it on. An `Uncertain` value also knows its own stand
 deviation, so a decision can wait until it is sure:
 
 ```rust,ignore
-let height = ride_fn(|s: Sample<Fused<f32, 2>>| Some(s.map(|f| f.estimate.element(0))));
+let height = map(|fused: Fused<f32, 2>| fused.estimate.element(0));
 launch!(spawner, decide = Rider::new(
-    STATE.rx().unwrap(),
+    STATE.rx(),
     height.then(Threshold::new(1.0, 2.0).when_sure(2.33)),  // 99%
     LANDING_GEAR.tx(),
 ));
@@ -164,8 +174,8 @@ const PRESSURE: Checks<f32, 64> = Checks::new()
     .shift(1.0)            // the median moved by this many noise levels
     .scale(2.5);           // the noise grew or shrank by this factor
 
-launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx(Overflow::DropOldest).unwrap())
-    .watched("pressure", WARNINGS.tx(Overflow::DropOldest), PRESSURE));
+launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx())
+    .watched("pressure", WARNINGS.tx(), PRESSURE));
 ```
 
 You get one warning when a check begins to fail and one when it is over. They are samples in a
@@ -178,9 +188,9 @@ or low, scatters more than it should, or goes suspiciously quiet:
 
 ```rust,ignore
 launch!(spawner, watch = Rider::new(
-    STATE.rx().unwrap(),
+    STATE.rx(),
     Health::<f32, 2>::new(100, 4.0),  // 2 sensors, judged on every 100 readings of each
-    ALARMS.tx(Overflow::DropOldest),
+    ALARMS.tx(),
 ));
 ```
 
@@ -216,7 +226,7 @@ A `Halt` is a latch that any code can trip, including an interrupt. Guarded ride
 whatever they are doing, even a write that is stuck, and make their output safe:
 
 ```rust,ignore
-static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new(); // guards 1 rider
+static HALT: Halt<Fault, 1> = Halt::new(); // guards 1 rider
 
 impl SafeState for Heater {
     async fn make_safe(&mut self) {
@@ -224,7 +234,7 @@ impl SafeState for Heater {
     }
 }
 
-launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
     .guarded_by(&HALT)
     .within(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
 
@@ -245,12 +255,12 @@ freeze it, save it to flash, and replay it on your computer through the same log
 
 ```rust,ignore
 // On the device
-static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
+static BLACK_BOX: BlackBox<16_384> = BlackBox::new(7);
 
 launch!(spawner, filter = Rider::new(
-    RAW.rx().unwrap(),
+    RAW.rx(),
     BLACK_BOX.record(0, 100, my_filter()), // a checkpoint every 100 items
-    SMOOTH.tx(Overflow::DropOldest).unwrap(),
+    SMOOTH.tx(),
 ));
 
 HALT.tripped().await;
@@ -275,12 +285,12 @@ cannot be recorded, because they might have memory that nobody can see.
 Send what a rider emits to your computer, next to its real output:
 
 ```rust,ignore
-static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+static LINK: Link<8_192> = Link::new(7);
 
 launch!(spawner, filter = Rider::new(
-    RAW.rx().unwrap(),
+    RAW.rx(),
     my_filter(),
-    (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
+    (SMOOTH.tx(), LINK.tx("smooth")),
 ));
 LINK.run(&mut usb).await; // or a serial port, or a network socket
 ```
@@ -300,9 +310,9 @@ It works in both directions. A computer can change settings and give commands, a
 function reacts to them:
 
 ```rust,ignore
-static GAIN: Setting<CriticalSectionRawMutex, f32> =
+static GAIN: Setting<f32> =
     Setting::checked(|gain| (0.0..=2.0).contains(gain));
-static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
+static VALVE: Commands<Valve, Result<(), Jammed>> = Commands::new();
 
 launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER));
 LINK.rx("valve", &VALVE).serve(async |valve| pins.turn(valve).await).await;
@@ -365,7 +375,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
-  `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
+  `Decimate`, `map`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
 - **Safe shutdown** through `Halt`, with time limits and supervision.
 - **Live streaming** to a viewer, over any connection.

@@ -12,7 +12,6 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use embassy_sync::blocking_mutex::raw::NoopRawMutex as M;
 use embassy_time::{Duration, Instant, MockDriver};
 use embedded_io_async::{ErrorKind, ErrorType, Write};
 use postcard_schema::Schema;
@@ -77,7 +76,7 @@ impl Write for Wire<'_> {
 
 /// Runs a link for a while over a perfect connection and returns the bytes.
 fn transmit<const B: usize, const F: usize, const C: usize>(
-    link: &Link<M, B, F, C>,
+    link: &Link<B, F, C>,
     time: Duration,
 ) -> Vec<u8> {
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(usize::MAX));
@@ -157,7 +156,7 @@ fn fields(name: &str, fields: &[(&str, Value)]) -> Value {
 /// Sends one value through everything and returns what the other side makes of it.
 fn through<T: Serialize + Schema>(value: T) -> Value {
     let _turn = clock();
-    let link = Link::<M, 4_096, 2_048>::new(3);
+    let link = Link::<4_096, 2_048>::new(3);
     let at = Instant::from_millis(1_500);
     link.tx("it")
         .send(&Sample::new(at, value).give_or_take(ms(2)));
@@ -333,7 +332,7 @@ fn frames_of_every_fullness_arrive() {
     let _turn = clock();
     for fill in [0_u8, 1, 0xFF] {
         for size in 0..260 {
-            let link = Link::<M, 8_192, 300>::new(0);
+            let link = Link::<8_192, 300>::new(0);
             let tx = link.tx::<heapless_bytes::Bytes>("bytes");
             for _ in 0..3 {
                 tx.send(&Sample::new(
@@ -371,7 +370,7 @@ mod heapless_bytes {
 #[test]
 fn it_never_waits_and_admits_what_it_dropped() {
     let _turn = clock();
-    let link = Link::<M, 1_024>::new(0);
+    let link = Link::<1_024>::new(0);
     let tx = link.tx("n");
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(200));
     let wire = Wire {
@@ -414,7 +413,7 @@ fn it_never_waits_and_admits_what_it_dropped() {
 #[test]
 fn a_broken_connection_returns_and_can_be_resumed() {
     let _turn = clock();
-    let link = Link::<M, 4_096>::new(0);
+    let link = Link::<4_096>::new(0);
     let tx = link.tx("n");
     let bytes = RefCell::new(vec![]);
     let advance = |step| MockDriver::get().advance(step);
@@ -457,7 +456,7 @@ fn a_broken_connection_returns_and_can_be_resumed() {
 #[test]
 fn joining_late_works_within_a_second() {
     let _turn = clock();
-    let link = Link::<M, 4_096>::new(0);
+    let link = Link::<4_096>::new(0);
     let tx = link.tx("n");
     let bytes = RefCell::new(vec![]);
     let room = Cell::new(usize::MAX);
@@ -495,7 +494,7 @@ fn joining_late_works_within_a_second() {
 #[test]
 fn damage_is_noticed_and_never_shown_as_data() {
     let _turn = clock();
-    let link = Link::<M, 65_536, 128>::new(0);
+    let link = Link::<65_536, 128>::new(0);
     let tx = link.tx("n");
     for i in 0..500 {
         tx.send(&sample(i));
@@ -541,7 +540,7 @@ fn a_boot_loop_is_noticed_although_the_uptime_is_always_the_same() {
     let mut receiver = Receiver::new();
     for version in 0..5 {
         MockDriver::get().reset();
-        let link = Link::<M, 4_096>::new(version);
+        let link = Link::<4_096>::new(version);
         link.tx("n").send(&sample(7));
         let seen = receive(&mut receiver, &transmit(&link, ms(20)));
         assert_eq!(seen[0], Seen::Started(version));
@@ -553,7 +552,7 @@ fn a_boot_loop_is_noticed_although_the_uptime_is_always_the_same() {
 fn missing_frames_and_restarts_are_reported() {
     let _turn = clock();
     let first = {
-        let link = Link::<M, 4_096, 64>::new(1);
+        let link = Link::<4_096, 64>::new(1);
         let tx = link.tx("old");
         for i in 0..100 {
             tx.send(&sample(i));
@@ -568,7 +567,7 @@ fn missing_frames_and_restarts_are_reported() {
 
     // The clock starts from zero again after a reset, and the firmware is another one.
     MockDriver::get().reset();
-    let link = Link::<M, 4_096>::new(2);
+    let link = Link::<4_096>::new(2);
     link.tx("new").send(&sample(7));
     let bytes = transmit(&link, ms(20));
     let mut witness = Receiver::new();
@@ -623,7 +622,7 @@ impl Codec for RunLength {
 }
 
 fn compressed(codec: Option<impl Codec>, value: &[u8]) -> Vec<u8> {
-    let link = Link::<M, 4_096, 2_048>::new(0);
+    let link = Link::<4_096, 2_048>::new(0);
     let sample = Sample::new(
         Instant::from_ticks(5),
         heapless_bytes::Bytes(value.to_vec()),
@@ -705,7 +704,7 @@ fn sending_wakes_the_connection() {
         }
     }
     let _turn = clock();
-    let link = Link::<M, 512>::new(0);
+    let link = Link::<512>::new(0);
     let tx = link.tx("n");
     let (bytes, room) = (RefCell::new(vec![]), Cell::new(usize::MAX));
     let mut run = pin!(link.run(Wire {
@@ -793,7 +792,7 @@ fn heatshrink_works_over_a_link() {
 #[test]
 fn a_sample_that_is_too_large_is_counted() {
     let _turn = clock();
-    let link = Link::<M, 512, 64>::new(0);
+    let link = Link::<512, 64>::new(0);
     let tx = link.tx("bytes");
     tx.send(&Sample::new(
         Instant::from_ticks(1),
@@ -805,14 +804,14 @@ fn a_sample_that_is_too_large_is_counted() {
 #[test]
 #[should_panic(expected = "too complex to be described")]
 fn a_type_that_is_too_large_to_describe_is_refused() {
-    let link = Link::<M, 512, 64>::new(0);
+    let link = Link::<512, 64>::new(0);
     link.tx::<[Uncertain<f32>; 8]>("many");
 }
 
 #[test]
 #[should_panic(expected = "more channels")]
 fn too_many_channels_are_refused() {
-    let link = Link::<M, 512, 64, 1>::new(0);
+    let link = Link::<512, 64, 1>::new(0);
     link.tx::<f32>("a");
     link.tx::<f32>("b");
 }
@@ -824,7 +823,7 @@ fn the_format_stays_the_same() {
     // `FORMAT`.
     let _turn = clock();
     MockDriver::get().reset();
-    let link = Link::<M, 512>::new(5);
+    let link = Link::<512>::new(5);
     link.tx("t")
         .send(&Sample::new(Instant::from_ticks(300), true).give_or_take(ms(1)));
     let bytes = transmit(&link, ms(10));
