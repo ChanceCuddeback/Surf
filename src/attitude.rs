@@ -34,7 +34,8 @@
 //! - A gyroscope that does not hit its limit. The filter cannot tell, and will be off by what
 //!   was cut away.
 //! - A sensor whose axes are right. An accelerometer that is off by 0.1 m/s² tilts everything by
-//!   0.6°, and the filter cannot see that. Correct such errors before.
+//!   0.6°, and the filter cannot see that. Correct such errors before, see
+//!   [calibration](crate::imu#calibration).
 //!
 //! # How it works
 //!
@@ -51,8 +52,8 @@ use nalgebra::{
 use num_traits::float::FloatCore;
 
 use crate::{
-    Ride, Sample,
-    imu::{GRAVITY, Imu},
+    Either, Ride, Sample,
+    imu::{Calibration, GRAVITY, Imu},
     kalman::{Estimate, Offset, Prediction, Real, Verdict, real, symmetric},
     sample::seconds,
 };
@@ -440,6 +441,23 @@ impl<T: Real> Ride<Sample<Imu<T>>> for AttitudeFilter<T> {
             covariance: known.covariance,
             verdict,
         }))
+    }
+}
+
+/// For an input that is merged with the calibrations that [`Compensate`](crate::imu::Compensate)
+/// gets. A new one changes what the gyroscope reads when it is still, so what the filter has learned
+/// about that is wrong from then on. It starts over with the next reading, and the yaw with 0.
+impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for AttitudeFilter<T> {
+    type Out = Sample<Attitude<T>>;
+
+    fn ride(&mut self, input: Either<Sample<Imu<T>>, Sample<Calibration<T>>>) -> Option<Self::Out> {
+        match input {
+            Either::First(reading) => self.ride(reading),
+            Either::Second(_) => {
+                self.known = None;
+                None
+            }
+        }
     }
 }
 

@@ -1,9 +1,12 @@
 //! An artificial horizon on the Waveshare ESP32-S3-LCD-1.28.
 //!
 //! ```text
-//! motion sensor -> RAW -> attitude filter -> ATTITUDE -> screen
-//!                   |
-//!                   +---> log, once per second
+//! sensor -> RAW -> compensate -> COMPENSATED -> attitude filter -> ATTITUDE -> screen
+//!            |         ^                               ^                         ^
+//!            |         +---------- CALIBRATION --------+                         |
+//!            v                      ^       |                                    |
+//! button -> calibrator -> PROGRESS -+       +-> flash                            |
+//!                            +---------------------------------------------------+
 //! ```
 //!
 //! See the README for how to install the tools, and for what to do if the horizon moves the wrong
@@ -13,30 +16,38 @@
 #![no_std]
 #![no_main]
 
+mod button;
 mod mounting;
 mod screen;
 mod sensor;
+mod store;
 
+use button::Button;
 use embassy_executor::Spawner;
 use embassy_time::Duration;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use esp_backtrace as _;
+use esp_bootloader_esp_idf::partitions::FlashStorage;
 use esp_hal::{
     clock::CpuClock,
-    gpio::{Level, Output, OutputConfig},
+    flash,
+    gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{self as i2c, I2c, SoftwareTimeout},
     spi::master::{self as spi, Spi},
     time::{Duration as HalDuration, Rate},
     timer::timg::TimerGroup,
 };
 use gc9a01::AsyncSpiInterface;
-use horizon::Frame;
+use horizon::{Director, Frame};
+use mounting::MOUNTING;
 use screen::Screen;
 use sensor::{MotionSensor, Report, only_good};
 use static_cell::ConstStaticCell;
+use store::Store;
 use surf::{
+    Merge,
     attitude::{Attitude, AttitudeFilter, Noise},
-    imu::Imu,
+    imu::{Calibration, Calibrator, Compensate, Imu, Progress, Start},
     ops::Decimate,
     prelude::*,
     time::{Sampler, Timeout},
@@ -49,10 +60,23 @@ const PERIOD: Duration = Duration::from_millis(5);
 
 /// What the sensor measured, in its own axes and without any correction. Drawing a picture takes a
 /// few milliseconds, so leave room for some readings meanwhile.
-static RAW: Broadcast<Sample<Imu<f32>>, 16, 2> = Broadcast::new(Overflow::DropOldest);
+static RAW: Broadcast<Sample<Imu<f32>>, 16, 3> = Broadcast::new(Overflow::DropOldest);
+
+/// The same without the sensor's errors, and in the board's axes: right, far edge, and up out of the
+/// screen. Listen to this one if you want to use the measurements.
+static COMPENSATED: Broadcast<Sample<Imu<f32>>, 16, 1> = Broadcast::new(Overflow::DropOldest);
 
 /// How the board is held. The screen is slower than the filter and only wants the newest.
 static ATTITUDE: Latest<Sample<Attitude<f32>>, 1> = Latest::new();
+
+/// Somebody pressed the button.
+static START: Broadcast<Sample<Start>, 2, 1> = Broadcast::new(Overflow::DropOldest);
+
+/// How the calibration is going.
+static PROGRESS: Broadcast<Sample<Progress<f32>>, 4, 2> = Broadcast::new(Overflow::DropOldest);
+
+/// A new calibration that worked.
+static CALIBRATION: Latest<Sample<Calibration<f32>>, 3> = Latest::new();
 
 /// The picture is too large for the stack.
 static FRAME: ConstStaticCell<Frame> = ConstStaticCell::new(Frame::new());
@@ -96,22 +120,64 @@ async fn main(spawner: Spawner) {
     launch!(
         spawner,
         show[screen: Screen] = Rider::new(
-            Timeout::new(ATTITUDE.rx(), Duration::from_millis(500)),
-            Pass,
+            Timeout::new(
+                Merge::new(ATTITUDE.rx(), PROGRESS.rx()),
+                Duration::from_millis(500),
+            ),
+            Director::new(MOUNTING),
             screen,
         )
     );
     launch!(
         spawner,
         estimate = Rider::new(
-            RAW.rx(),
-            map(mounting::from_sensor).then(AttitudeFilter::new(Noise::default())),
+            // A new calibration makes it start over.
+            Merge::new(COMPENSATED.rx(), CALIBRATION.rx()),
+            AttitudeFilter::new(Noise::default()),
             ATTITUDE.tx(),
         )
     );
     launch!(
         spawner,
         report = Rider::new(RAW.rx(), Decimate::new(200), Report::new(&RAW))
+    );
+
+    let config = flash::Config::default();
+    let flash = FlashStorage::new(chip.FLASH, config).expect("the chip has flash");
+    let mut store = Store::new(flash);
+    let saved = store.load();
+    log::info!("calibration found: {}", saved.is_some());
+    let saved = saved.unwrap_or_else(Calibration::none);
+    launch!(
+        spawner,
+        compensate[saved: Calibration<f32>] = Rider::new(
+            Merge::new(RAW.rx(), CALIBRATION.rx()),
+            Compensate::new(saved).then(map(|reading| MOUNTING.turn(reading))),
+            COMPENSATED.tx(),
+        )
+    );
+
+    let pull_up = InputConfig::default().with_pull(Pull::Up);
+    let button = Button::new(Input::new(chip.GPIO0, pull_up));
+    launch!(
+        spawner,
+        press[button: Button] = Rider::new(button, Pass, START.tx())
+    );
+    launch!(
+        spawner,
+        calibrate = Rider::new(
+            Merge::new(RAW.rx(), START.rx()),
+            Calibrator::new(),
+            PROGRESS.tx(),
+        )
+    );
+    launch!(
+        spawner,
+        finish = Rider::new(PROGRESS.rx(), ride_fn(result), CALIBRATION.tx())
+    );
+    launch!(
+        spawner,
+        keep[store: Store] = Rider::new(CALIBRATION.rx(), Pass, store)
     );
 
     // A read that takes much longer than the usual 0.6 ms has failed.
@@ -132,4 +198,12 @@ async fn main(spawner: Spawner) {
             RAW.tx(),
         )
     );
+}
+
+/// Lets only calibrations through that worked.
+fn result(progress: Sample<Progress<f32>>) -> Option<Sample<Calibration<f32>>> {
+    let Progress::Done(found) = progress.value else {
+        return None;
+    };
+    Some(progress.map(|_| found.calibration))
 }

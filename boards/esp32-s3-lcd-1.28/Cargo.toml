@@ -15,13 +15,14 @@ publish = false
 touch = []
 
 [dependencies]
-crabsurf = { path = "../.." }
+# With `black-box`, a calibration can be turned into bytes.
+crabsurf = { path = "../..", features = ["black-box"] }
 display-interface = "0.5"
 embassy-executor = "0.10"
 embassy-time = "0.5"
 embedded-hal-bus = { version = "0.3", features = ["async"] }
 esp-backtrace = { version = "0.21", features = ["esp32s3", "log-04", "panic-handler"] }
-esp-bootloader-esp-idf = { version = "0.7", features = ["esp32s3"] }
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32s3", "unstable-hal"] }
 esp-hal = { version = "1.3", features = ["esp32s3", "unstable"] }
 esp-log = { version = "0.1", features = ["esp32s3", "log-04"] }
 esp-rtos = { version = "0.5", features = ["embassy", "esp32s3"] }
@@ -41,6 +42,8 @@ unused_qualifications = "warn"
 pedantic = { level = "warn", priority = -1 }
 # Constants and pixels, which fit.
 cast_possible_truncation = "allow"
+# An input or output that never has to wait is fine.
+unused_async_trait_impl = "allow"
 
 # The drivers are far too slow without optimization.
 [profile.dev]

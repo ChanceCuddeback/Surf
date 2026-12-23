@@ -8,8 +8,8 @@ use gc9a01::{
     AsyncSpiInterface, AsyncWriteOnlyDataCommand as _, Gc9a01Async,
     display::DisplayResolution240x240, rotation::DisplayRotation,
 };
-use horizon::{Frame, SIZE, View, draw_no_signal};
-use surf::{Sample, Sink, attitude::Attitude, time::Heard};
+use horizon::{Frame, Picture, SIZE};
+use surf::Sink;
 
 /// Which edge is the top. If you change it, change the mounting of the sensor as well.
 const ROTATION: DisplayRotation = DisplayRotation::Rotate0;
@@ -22,7 +22,7 @@ type Device = ExclusiveDevice<SpiDma<'static, Async>, Output<'static>, Delay>;
 /// How to talk to the screen.
 pub type Interface = AsyncSpiInterface<Device, Output<'static>>;
 
-/// Shows the attitude, or a red cross if there is none.
+/// Shows one picture after the other.
 pub struct Screen {
     interface: Interface,
     backlight: Output<'static>,
@@ -60,12 +60,9 @@ impl Screen {
     }
 }
 
-impl Sink<Heard<Sample<Attitude<f32>>>> for Screen {
-    async fn put(&mut self, heard: Heard<Sample<Attitude<f32>>>) {
-        match heard {
-            Heard::Item(attitude) => View::new(attitude.value.up()).draw(self.frame),
-            Heard::Silent => draw_no_signal(self.frame),
-        }
+impl Sink<Picture> for Screen {
+    async fn put(&mut self, picture: Picture) {
+        picture.draw(self.frame);
         match self.send().await {
             Ok(()) => self.backlight.set_high(),
             // The next picture is a new chance.

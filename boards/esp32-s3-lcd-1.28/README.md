@@ -4,9 +4,11 @@ The board has a motion sensor and a round screen. This program shows how the boa
 the instrument in an airplane.
 
 ```text
-motion sensor -> RAW -> attitude filter -> ATTITUDE -> screen
-                  |
-                  +---> log, once per second
+sensor -> RAW -> compensate -> COMPENSATED -> attitude filter -> ATTITUDE -> screen
+           |         ^
+           |         +---- CALIBRATION, also kept in flash
+           v                    ^
+button -> calibrator -----------+
 ```
 
 > **Status:** it compiles, and CI checks that. It has never run on a real board. The filter and the
@@ -19,7 +21,8 @@ cd demo
 cargo run --bin horizon
 ```
 
-This moves a simulated board and writes what the screen would show to `demo/horizon.png`.
+This moves a simulated board and writes what the screen would show to `demo/horizon.png` and
+`demo/calibration.png`.
 
 ## Run it
 
@@ -68,6 +71,33 @@ The compiler refuses a table that no real sensor can have, such as one with a wr
 If the writing stands on its side or upside down, set `ROTATION` in `src/screen.rs` first. It decides
 which edge is the top.
 
+## Calibrate it
+
+Cheap sensors can show a tilt of several degrees on a level table. To correct that:
+
+1. Let the board run for a few minutes, so that it is warm.
+2. Press **BOOT**. The screen shows what is missing.
+3. Hold each side up once, in any order: the screen, the back and the four edges. An arrow stands
+   for the edge that has to point at the ceiling. The angle may be up to 30 degrees off, but hold
+   the board still for more than a second, so rest it on something. For the back, turn the board
+   over, wait two seconds, and look again.
+4. `CALIBRATED` shows the largest offsets that were found. From then on the horizon uses them, also
+   after the power was off.
+
+It gives up after a minute without a new side, and then the calibration from before stays. Press BOOT
+again to start over.
+
+In simulations, a typical cheap sensor is less than 1.4° off after this, and less than 0.8° with 12
+positions. For that, change `Calibrator::new()` in `src/main.rs` to
+`Calibrator::new().with_poses(12)`, and also hold the board at angles in between. That also reveals a
+bad measurement, which six positions cannot do.
+
+The calibration is in the first 4 kB of the flash partition `nvs`. To forget it, run
+`espflash erase-region 0x9000 0x1000`. That is where `espflash` puts this partition.
+
+If the arrows light up at the wrong edge, the mounting is not right yet. The calibration is good all
+the same, since it does not depend on that.
+
 ## What you see
 
 - Lying flat is level. Raise the top edge and there is more sky.
@@ -81,8 +111,8 @@ which edge is the top.
 - **Show where north is.** That needs a compass, which the board does not have.
 - **Tell a steady push from tilt.** In a car that speeds up, the horizon is off until it stops doing
   that. Shaking does little.
-- **Correct the accelerometer.** An error of 0.1 m/s² tilts the horizon by 0.6°. The gyroscope's
-  offset is found by itself. A calibration mode is on the [roadmap](../../ROADMAP.md).
+- **Know how the sensor is tilted in its case.** After a calibration, level means level for the
+  sensor. If it is soldered on at a slight angle, that remains.
 
 ## Things to try
 

@@ -184,23 +184,27 @@ offsets and scales that are off by a few percent, and no filter can see all of t
 1. `AttitudeFilter`: which way is up, from both together, with the gyroscope's offset. **Done.**
 2. An example on a real board, with a screen. **Written**, but it has not run on the board yet. See
    `boards/esp32-s3-lcd-1.28`.
-3. A calibration mode. A command from a computer or a button starts it. Lying still gives the
-   gyroscope's offset. Six positions, each side up once, give the accelerometer's offset, scale
-   and skewed axes. The result is a small set of coefficients that can be kept in flash.
-4. A rider that applies them. It sits between the raw wave and a new, compensated one, which the
-   filter then listens to:
+3. A calibration mode: `Calibrator`. A button starts it, or anything else that sends a `Start`.
+   Six positions, each side up once, give the offsets of both sensors and the accelerometer's
+   scales. With 12 or more it also finds axes that are not at right angles. `to_bytes` turns the
+   result into something that can be kept in flash. **Done.**
+4. A rider that applies it: `Compensate`. It sits between the raw wave and a new, compensated one,
+   which the filter then listens to. **Done.**
 
    ```text
-   sensor -> RAW -> compensate -> COMPENSATED -> AttitudeFilter -> ATTITUDE
-               \-> calibrate -> coefficients --^
+   sensor -> RAW -> Compensate -> COMPENSATED -> AttitudeFilter -> ATTITUDE
+               \-> Calibrator -> coefficients -^
    ```
 
    Both waves carry the same type, `imu::Imu`, so the filter does not notice, and without a
    calibration it works as it does now.
 
-**Done when** a simulated sensor with known errors gets the right coefficients within the
-uncertainty that the calibration states, and a bad one, such as with a moving hand or a position
-that is missing, is refused.
+**Shown so far.** Simulated sensors with known errors get the right coefficients within the
+uncertainty that the calibration states. A device that turns is refused, and so is a push, but the
+latter only if there are more than the six positions that are necessary.
+
+**Still to do.** Try it on the board. The gyroscope's scale: between two positions, the direction of
+gravity tells how far it really turned. Changes with temperature.
 
 ## Later
 

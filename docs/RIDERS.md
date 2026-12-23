@@ -220,6 +220,8 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 |---|---|---|
 | `kalman::Kalman` | readings → `Sample<Fused>` | Combines sensors with a model of the motion, and says how sure it is. |
 | `attitude::AttitudeFilter` | `Sample<Imu>` → `Sample<Attitude>` | Which way is up, from a gyroscope and an accelerometer. Finds the gyroscope's offset by itself. |
+| `imu::Compensate` | readings and calibrations → `Sample<Imu>` | Takes the known errors of a motion sensor out of its readings. |
+| `imu::Calibrator` | raw readings and `Start` → `Sample<Progress>` | Finds these errors while somebody holds the device with each side up once. Says what is still missing, and refuses a result that does not fit. |
 | `health::Health` | `Sample<Fused>` → `Sample<Report>` | Notices sensors that read too high or low, scatter too much, or are frozen. |
 | `clock::Synced` | `Stamped<T>` → `Sample<T>` | Translates timestamps of another clock into ours, with a limit for the error. |
 
