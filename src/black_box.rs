@@ -3,27 +3,49 @@
 //! When a device does something odd in the field, a [`BlackBox`] holds what its riders saw
 //! just before. Load the recording on your computer and run the same logic on it.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embedded_storage_async::nor_flash::MultiwriteNorFlash;
+//! # use surf::{
+//! #     Rider, Sample, black_box::BlackBox, halt::Halt, launch, ops::LowPass,
+//! #     wave::{Broadcast, Overflow},
+//! # };
+//! # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 2>;
+//! # static RAW: Wave = Wave::new();
+//! # static SMOOTH: Wave = Wave::new();
+//! # static HALT: Halt<CriticalSectionRawMutex, (), 1> = Halt::new();
+//! # const fn my_filter() -> LowPass<f32> { todo!() }
 //! // On the device: 16 KB of RAM. The number is your firmware's version.
 //! static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
 //!
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
 //!     RAW.rx().unwrap(),
 //!     BLACK_BOX.record(0, 100, my_filter()), // channel 0, a checkpoint every 100 items
 //!     SMOOTH.tx(Overflow::DropOldest).unwrap(),
 //! ));
 //!
+//! # }
+//! # #[cfg(feature = "flash")]
+//! # async fn save<S: MultiwriteNorFlash>(mut shelf: surf::flash::Shelf<S>) -> Result<(), surf::flash::FlashError<S::Error>> {
 //! // When something happens:
 //! HALT.tripped().await;
 //! BLACK_BOX.freeze();
 //! shelf.save(BLACK_BOX.image().unwrap()).await?; // see `flash`
+//! # Ok(())
+//! # }
 //! ```
 //!
-//! ```ignore
+//! ```no_run
+//! # use surf::{Sample, black_box::Recording, ops::LowPass};
+//! # #[cfg(feature = "std")]
+//! # fn look(bytes: Vec<u8>, my_filter: fn() -> LowPass<f32>) -> Result<(), Box<dyn std::error::Error>> {
 //! // On your computer:
 //! let recording = Recording::parse(&bytes)?;
 //! let replayed = recording.replay::<Sample<f32>, _>(0, my_filter())?;
 //! println!("{:?}", replayed.outputs);
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Why checkpoints

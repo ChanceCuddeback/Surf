@@ -50,7 +50,14 @@ const ANSWERS: usize = 1_000;
 ///
 /// It does no input or output by itself, so it works with any kind of connection:
 ///
-/// ```ignore
+/// ```no_run
+/// # use std::{io::{Read, Write}, time::{Duration, Instant}};
+/// # use surf::link::{Receiver, Remote};
+/// # #[derive(serde::Serialize, serde::Deserialize, surf::postcard_schema::Schema)]
+/// # pub enum Valve { Open, Closed }
+/// # surf::messages! { pub PUMP: Pump { valve: Command<Valve, bool> } }
+/// # fn talk(mut port: impl Read + Write, start: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// # let (mut valve, mut buffer) = (None, [0; 1_024]);
 /// let (mut receiver, mut remote) = (Receiver::new(), Remote::new());
 /// loop {
 ///     // With a timeout of about 20 ms.
@@ -65,6 +72,7 @@ const ANSWERS: usize = 1_000;
 ///         println!("{answer}");
 ///     }
 /// }
+/// # }
 /// ```
 ///
 /// # What an answer means

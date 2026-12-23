@@ -127,13 +127,7 @@ fn look(event: &Event<'_>) -> Option<Seen> {
         Event::Dropped(n) => Seen::Dropped(n),
         Event::Missing(n) => Seen::Missing(n),
         Event::Damaged => Seen::Damaged,
-        Event::Accepts(_)
-        | Event::Described
-        | Event::Clock { .. }
-        | Event::Welcome { .. }
-        | Event::Answer { .. } => {
-            return None;
-        }
+        _ => return None,
     })
 }
 

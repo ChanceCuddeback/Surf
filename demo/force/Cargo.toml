@@ -1,15 +1,20 @@
 [package]
 name = "force"
-version = "0.0.0"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "A small example: a force sensor and a program that listens to it"
 
 [dependencies]
-anyhow = "1"
-crabsurf = { path = "../..", features = ["std", "stream"] }
-critical-section = { version = "1", features = ["std"] }
-embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
-embassy-sync = "0.8"
-embassy-time = { version = "0.5", features = ["std"] }
-embedded-io-async = { version = "0.7", features = ["std"] }
+anyhow.workspace = true
+crabsurf = { workspace = true, features = ["std", "stream"] }
+critical-section.workspace = true
+embassy-executor.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
+embedded-io-async.workspace = true
+
+[lints]
+workspace = true

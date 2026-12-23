@@ -74,6 +74,7 @@ pub struct Input {
 
 /// Something that came in. See [`Receiver`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A device started talking, or restarted. What was known about channels is void.
     Started {

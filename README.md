@@ -405,6 +405,8 @@ cargo test --features std,flash,heatshrink
 cd demo && cargo run
 ```
 
+The conventions are in [AGENTS.md](AGENTS.md) and [docs/RUST_RULES.md](docs/RUST_RULES.md).
+
 New work goes to the `dev` branch through pull requests. `main` only gets what has proven
 itself on `dev`. Both need passing checks.
 

@@ -3,7 +3,13 @@
 //! An image rarely fits into one frame of a [`Link`](crate::link::Link), and often not even into the memory of a
 //! chip. So it travels in strips of a few lines, and the viewer puts them together.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::{Duration, Instant};
+//! # use surf::{Sample, camera::{Pixels, Shot, Strip}, link::Link};
+//! # struct Camera;
+//! # impl Camera { async fn capture(&mut self, _: &mut [u8]) -> Instant { Instant::now() } }
+//! # async fn film(mut camera: Camera, mut buffer: [u8; 320 * 240]) {
 //! // `Link<M, BYTES, FRAME>`: larger frames mean more lines per strip, which compress better.
 //! static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
 //!
@@ -12,9 +18,10 @@
 //! let mut number = 0_u32;
 //! loop {
 //!     let start = camera.capture(&mut buffer).await;
-//!     shot.send(number, &Sample::new(start, &buffer), &tx, Duration::from_millis(50)).await;
+//!     shot.send(number, &Sample::new(start, &buffer[..]), &tx, Duration::from_millis(50)).await;
 //!     number = number.wrapping_add(1);
 //! }
+//! # }
 //! ```
 //!
 //! # It does not push out other data
@@ -52,6 +59,7 @@ use crate::{
 /// What the bytes of an image mean. New kinds go at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Pixels {
     /// Brightness, 1 byte per pixel.
     Gray,

@@ -4,7 +4,19 @@
 //! [guarded](Rider::guarded_by) by it stops at once when that happens, drops whatever it was
 //! doing and puts its output into a safe state.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Pass, Rider, Sink, halt::{Halt, SafeState}, launch, wave::{Broadcast, Overflow},
+//! # };
+//! # static DEMAND: Broadcast<CriticalSectionRawMutex, f32, 4, 1> = Broadcast::new();
+//! # struct Pin;
+//! # impl Pin { fn set_low(&mut self) {} }
+//! # struct Heater { pin: Pin }
+//! # impl Sink<f32> for Heater { async fn put(&mut self, _: f32) {} }
+//! # #[derive(Clone)]
+//! # enum Fault { NoDemand, TooHot }
 //! static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
 //!
 //! impl SafeState for Heater {
@@ -13,12 +25,14 @@
 //!     }
 //! }
 //!
+//! # fn start(spawner: embassy_executor::Spawner, heater: Heater) {
 //! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
 //!     .guarded_by(&HALT)
 //!     .within(Duration::from_millis(500), Fault::NoDemand));
 //!
 //! // From any rider, function or interrupt:
 //! HALT.trip(Fault::TooHot);
+//! # }
 //! ```
 //!
 //! Riders that are not guarded keep running, so that logging survives a fault.

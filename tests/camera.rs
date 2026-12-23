@@ -88,8 +88,8 @@ fn picture(pixels: Pixels, width: u32, height: u32) -> Vec<u8> {
             };
             scene.chunks(2).flat_map(pack).collect()
         }
-        // Good enough for something that nobody looks into.
-        Pixels::Jpeg => {
+        // Good enough for a JPEG file, which nobody looks into.
+        _ => {
             let mut rng = Rng::new(6);
             (0..9_001).map(|_| rng.bits() as u8).collect()
         }

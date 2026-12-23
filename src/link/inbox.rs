@@ -209,11 +209,17 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// [`within`](crate::halt::Guarded::within), the rider then stops when the computer falls
 /// silent.
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+/// # use surf::{Pass, Rider, Sample, launch, link::{Link, Setting}, wave::Latest};
+/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+/// # static CONTROLLER_GAIN: Latest<CriticalSectionRawMutex, Sample<f32>, 1> = Latest::new();
+/// # fn start(spawner: embassy_executor::Spawner) {
 /// static GAIN: Setting<CriticalSectionRawMutex, f32> =
 ///     Setting::checked(|gain| (0.0..=2.0).contains(gain));
 ///
 /// launch!(spawner, tune = Rider::new(LINK.rx("gain", &GAIN), Pass, CONTROLLER_GAIN.tx()));
+/// # }
 /// ```
 ///
 /// After a restart of the device it is empty again, so have a default.
@@ -347,10 +353,22 @@ impl<M: RawMutex + Sync, T: DeserializeOwned + Schema + Send> Inbox for Setting<
 ///
 /// It is a [`Source`] of [`Order`]s for one rider:
 ///
-/// ```ignore
+/// ```no_run
+/// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+/// # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema};
+/// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+/// # #[derive(serde::Deserialize, Schema)]
+/// # enum Valve { Open, Closed }
+/// # #[derive(serde::Serialize, Schema)]
+/// # struct Jammed;
+/// # type Turn = Sample<Order<Valve, Result<(), Jammed>>>;
+/// # struct Pins;
+/// # impl Sink<Turn> for Pins { async fn put(&mut self, _: Turn) {} }
+/// # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
 /// static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), Jammed>> = Commands::new();
 ///
 /// launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
+/// # }
 /// ```
 ///
 /// If a function is all you need, there is [`serve`](Self::serve).
@@ -444,11 +462,20 @@ impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
 
     /// Calls `f` for every command and sends back what it returns. Never ends.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+    /// # use surf::link::Commands;
+    /// # struct Valve;
+    /// # impl Valve { fn level(&self) -> bool { true } }
+    /// # struct Pin;
+    /// # impl Pin { fn set_level(&mut self, _: bool) {} }
+    /// # static VALVE: Commands<CriticalSectionRawMutex, Valve, Result<(), ()>> = Commands::new();
+    /// # async fn turn(mut pin: Pin) -> ! {
     /// VALVE.serve(async |valve| {
     ///     pin.set_level(valve.level());
     ///     Ok(())
     /// }).await
+    /// # }
     /// ```
     ///
     /// For anything that has to be off after a fault, use a [guarded](crate::Rider::guarded_by)

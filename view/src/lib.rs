@@ -68,6 +68,7 @@ pub trait Canvas {
 }
 
 /// Decides how each kind of value is drawn.
+#[derive(Debug)]
 pub struct Painter<C> {
     canvas: C,
     /// The last text of each path, to show only changes.
@@ -134,11 +135,6 @@ impl<C: Canvas> Painter<C> {
                 let text = format!("the device takes {}", describe_input(input));
                 self.canvas.text("link", &text, false);
             }
-            // Those are for whoever sends messages.
-            Event::Described
-            | Event::Clock { .. }
-            | Event::Welcome { .. }
-            | Event::Answer { .. } => {}
             Event::Dropped(records) => {
                 let text = format!("the device dropped {records} records, the link is too slow");
                 self.canvas.text("link", &text, true);
@@ -154,12 +150,18 @@ impl<C: Canvas> Painter<C> {
                     self.canvas.text("link", "a frame was damaged", true);
                 }
             }
+            // The others are for whoever sends messages.
+            _ => {}
         }
     }
 
     /// Draws samples whose type is known to this program, such as those of a recording.
     ///
     /// Begin with the poses, because scans need to know where the scanner was.
+    ///
+    /// # Errors
+    ///
+    /// If a sample cannot be serialized.
     pub fn samples<T: Serialize + Schema>(
         &mut self,
         name: &str,
@@ -393,7 +395,7 @@ impl<C: Canvas> Painter<C> {
     }
 }
 
-fn number(value: &Value) -> Option<f64> {
+const fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => Some(*n),
         _ => None,

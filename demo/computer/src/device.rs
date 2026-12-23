@@ -14,6 +14,7 @@ use surf::{
 const INTRODUCTION: Duration = Duration::from_secs(5);
 
 /// A connection to the device. For a serial port, only the type of `port` would change.
+#[derive(Debug)]
 pub struct Device {
     port: TcpStream,
     receiver: Receiver,
@@ -25,6 +26,10 @@ pub struct Device {
 impl Device {
     /// Connects, and makes sure that the device has the same definitions as this program.
     /// `each` gets what the device sends meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// If there is no device, if it says nothing, or if its definitions are different.
     pub fn connect(
         address: &str,
         messages: &impl Messages,
@@ -61,6 +66,10 @@ impl Device {
     }
 
     /// Hands what has arrived to `each` and sends what is due. Waits up to 10 ms.
+    ///
+    /// # Errors
+    ///
+    /// If the connection is gone.
     pub fn poll(&mut self, mut each: impl FnMut(&Event<'_>)) -> anyhow::Result<()> {
         let size = match self.port.read(&mut self.buffer) {
             Ok(0) => bail!("the device hung up"),
@@ -78,6 +87,10 @@ impl Device {
     }
 
     /// Sends a message that the device has to start with within a second.
+    ///
+    /// # Errors
+    ///
+    /// If the device does not take it.
     pub fn send<D: Input>(
         &mut self,
         to: D,

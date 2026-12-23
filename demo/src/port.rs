@@ -17,15 +17,15 @@ use embedded_io_async::{ErrorType, Read, Write};
 static INCOMING: Channel<CriticalSectionRawMutex, Vec<u8>, 64> = Channel::new();
 
 /// The end of the port that sends.
-pub struct Port(Option<SyncSender<Vec<u8>>>);
+pub(crate) struct Port(Option<SyncSender<Vec<u8>>>);
 
 /// The end of the port that receives.
-pub struct Ear {
+pub(crate) struct Ear {
     rest: Vec<u8>,
 }
 
 impl Port {
-    pub fn open(address: &str) -> (Self, Ear) {
+    pub(crate) fn open(address: &str) -> (Self, Ear) {
         let ear = Ear { rest: vec![] };
         let listener = match TcpListener::bind(address) {
             Ok(listener) => listener,

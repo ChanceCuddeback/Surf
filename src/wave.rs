@@ -71,6 +71,7 @@ impl<M: RawMutex> Losses<M> {
 ///
 /// A receiver sees only what is sent after it was created. An item sent while
 /// there are no receivers goes nowhere and is not counted as lost.
+#[doc(alias = "pubsub")]
 pub struct Broadcast<
     M: RawMutex,
     T: Clone,
@@ -209,6 +210,7 @@ impl<M: RawMutex, T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usi
 ///
 /// Sending never waits. Overwriting an unread value is the point of this wave,
 /// so it is not counted as a loss.
+#[doc(alias = "watch")]
 pub struct Latest<M: RawMutex, T: Clone, const SUBS: usize> {
     watch: Watch<M, T, SUBS>,
 }
@@ -276,6 +278,8 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Source for LatestRx<'_, M, T, SUB
 /// `WAITERS` is how many receivers can sleep at the same time while the wave is empty, and
 /// how many senders while it is full. With more, it still works, but they keep waking each
 /// other and the processor never rests.
+#[doc(alias = "channel")]
+#[doc(alias = "mpmc")]
 pub struct Queue<M: RawMutex, T, const CAP: usize, const WAITERS: usize = 4> {
     inner: Mutex<M, RefCell<Inner<T, CAP, WAITERS>>>,
     losses: Losses<M>,

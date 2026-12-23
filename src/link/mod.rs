@@ -1,20 +1,40 @@
 //! Stream samples to a computer while the device runs.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embedded_io_async::Write;
+//! # use surf::{
+//! #     Rider, Sample, launch, link::Link, ops::LowPass, wave::{Broadcast, Overflow},
+//! # };
+//! # type Wave = Broadcast<CriticalSectionRawMutex, Sample<f32>, 16, 1>;
+//! # static RAW: Wave = Wave::new();
+//! # static SMOOTH: Wave = Wave::new();
+//! # const fn my_filter() -> LowPass<f32> { todo!() }
+//! # struct Usb;
+//! # impl Usb { async fn wait_connection(&mut self) {} }
+//! # impl embedded_io_async::ErrorType for Usb { type Error = core::convert::Infallible; }
+//! # impl Write for Usb {
+//! #     async fn write(&mut self, bytes: &[u8]) -> Result<usize, Self::Error> { Ok(bytes.len()) }
+//! #     async fn flush(&mut self) -> Result<(), Self::Error> { Ok(()) }
+//! # }
 //! static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7); // firmware version 7
 //!
 //! // Send what a rider emits, next to its real output:
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! launch!(spawner, filter = Rider::new(
 //!     RAW.rx().unwrap(),
 //!     my_filter(),
 //!     (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
 //! ));
 //!
+//! # }
+//! # async fn stream(mut usb: Usb) {
 //! // Any `embedded_io_async::Write` will do: USB, a serial port, a network socket.
 //! loop {
 //!     usb.wait_connection().await;
 //!     LINK.run(&mut usb).await; // returns when the connection breaks
 //! }
+//! # }
 //! ```
 //!
 //! Then open it with the viewer in `view/`. Every channel describes its own name and type, so
@@ -34,11 +54,24 @@
 //! rider. The computer sends them with `Remote`, which needs the
 //! `std` feature, or with the viewer.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_futures::select::select;
+//! # use embedded_io_async::{Read, Write};
+//! # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema, serde::Deserialize};
+//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+//! # #[derive(serde::Deserialize, Schema)]
+//! # enum Valve { Open, Closed }
+//! # struct Pins;
+//! # impl Sink<Sample<Order<Valve>>> for Pins { async fn put(&mut self, _: Sample<Order<Valve>>) {} }
 //! static VALVE: Commands<CriticalSectionRawMutex, Valve> = Commands::new();
 //!
+//! # fn start(spawner: embassy_executor::Spawner, pins: Pins) {
 //! launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
+//! # }
+//! # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
 //! select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+//! # }
 //! ```
 //!
 //! They are not encrypted, and anyone who can connect can send them.
@@ -168,6 +201,14 @@ enum Request {
     Join { client: u32 },
 }
 
+// Programs read from the port in one thread and draw in another.
+#[cfg(feature = "std")]
+const _: () = {
+    const fn can_move_to_another_thread<T: Send>() {}
+    can_move_to_another_thread::<Receiver>();
+    can_move_to_another_thread::<Remote>();
+};
+
 /// How many computers can send messages at the same time.
 const CLIENTS: usize = 4;
 
@@ -227,6 +268,7 @@ struct State<const BYTES: usize, const CHANNELS: usize> {
 
 impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
     fn note(&mut self, note: Note) {
+        // If there is no room, the computer gets no reply and asks again.
         let _ = self.notes.push_back(note);
         self.sender.wake();
     }
@@ -399,8 +441,15 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     /// Let it run next to [`run`](Self::run), which sends the answers. `buffer` has to be as
     /// large as the largest message, plus 48 bytes.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+    /// # use embassy_futures::select::select;
+    /// # use embedded_io_async::{Read, Write};
+    /// # use surf::link::Link;
+    /// # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+    /// # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
     /// select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -475,6 +524,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                     state.clients.swap_remove(oldest.unwrap_or(0));
                 }
                 let since = heard.as_ticks();
+                // Cannot fail: there is room now.
                 let _ = state.clients.push(Client {
                     id: client,
                     since,

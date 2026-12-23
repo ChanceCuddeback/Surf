@@ -2,7 +2,7 @@
 name = "crabsurf"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.93"
 description = "Ride your data waves: event-driven, no_std time series pipelines on top of Embassy"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ChanceCuddeback/Surf"
@@ -52,6 +52,8 @@ serde = { version = "1", default-features = false, features = ["derive"], option
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
+embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 cobs = "0.3"
 postcard-schema = { version = "0.2.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

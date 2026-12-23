@@ -174,6 +174,7 @@ impl Fix {
 /// What a [`Fix`] did to a [`ClockSync`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Outcome {
     /// It was the first one.
     Started,

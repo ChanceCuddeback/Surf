@@ -1,13 +1,21 @@
 //! Put many readings into one, so that they can be compressed.
 //!
-//! ```ignore
+//! ```no_run
+//! # use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+//! # use embassy_time::Duration;
+//! # use surf::{
+//! #     Rider, Sample, launch, link::Link, pack::{Batch, Batcher}, wave::{Broadcast, Overflow},
+//! # };
+//! # static ACCELERATION: Broadcast<CriticalSectionRawMutex, Sample<[i16; 3]>, 64, 1> = Broadcast::new();
+//! # static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(1);
+//! # fn start(spawner: embassy_executor::Spawner) {
 //! // A motion sensor with 1000 readings per second, sent as 31 batches of 32.
-//! let tx = LINK.tx::<Batch<[i16; 3], 32>>("acceleration").with(Batch::<[i16; 3], 32>::CODEC);
 //! launch!(spawner, pack = Rider::new(
 //!     ACCELERATION.rx().unwrap(),
-//!     Batcher::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
-//!     tx,
+//!     Batcher::<_, 32>::new(Duration::from_millis(100)).with_scale(9.81 / 2048.0),
+//!     LINK.tx("acceleration").with(Batch::<[i16; 3], 32>::CODEC),
 //! ));
+//! # }
 //! ```
 //!
 //! - [`Batch`]: samples over time, with the exact timestamp of each. Filled by [`Batcher`].

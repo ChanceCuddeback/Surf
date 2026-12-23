@@ -1,0 +1,4 @@
+# `cargo update` skips versions that are younger than a week, because harmful ones are usually
+# found within days. Older versions of Cargo ignore this.
+[registry]
+global-min-publish-age = "7 days"

@@ -40,6 +40,7 @@ mod opaque;
 pub mod ops;
 #[cfg(feature = "stream")]
 pub mod pack;
+pub mod prelude;
 pub mod replay;
 mod rider;
 #[cfg(feature = "black-box")]

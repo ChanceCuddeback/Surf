@@ -10,7 +10,7 @@ use crate::number;
 const MOST: usize = 1 << 28;
 
 /// A whole image.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Image {
     /// One byte per pixel, line by line.
     Gray {
@@ -31,7 +31,7 @@ pub enum Image {
 }
 
 /// An image that is ready to be drawn.
-pub struct Picture {
+pub(crate) struct Picture {
     pub path: String,
     /// The time of the first strip.
     pub time: f64,
@@ -50,6 +50,7 @@ struct Strip<'a> {
 }
 
 /// An image that is still arriving.
+#[derive(Debug)]
 struct Exposure {
     image: f64,
     time: f64,
@@ -64,8 +65,8 @@ struct Exposure {
     joined: bool,
 }
 
-#[derive(Default)]
-pub struct Film {
+#[derive(Debug, Default)]
+pub(crate) struct Film {
     /// The image that each channel is sending, or `None` after it is complete.
     exposures: HashMap<String, Option<Exposure>>,
 }
@@ -170,6 +171,8 @@ impl Exposure {
             Pixels::Yuyv => Some(color(yuyv(&self.data))),
             // Half a file is of no use.
             Pixels::Jpeg => complete.then_some(Image::Jpeg(self.data)),
+            // From a newer library.
+            _ => None,
         };
         Some(Picture {
             path: path.into(),
@@ -207,7 +210,7 @@ fn yuyv(data: &[u8]) -> Vec<u8> {
 
 impl Film {
     /// The images that are not complete and never will be, because the stream ends.
-    pub fn end(&mut self) -> Vec<Picture> {
+    pub(crate) fn end(&mut self) -> Vec<Picture> {
         let left = self.exposures.drain();
         let finish = |(path, left): (String, Option<Exposure>)| left?.finish(&path);
         left.filter_map(finish).collect()
@@ -215,7 +218,7 @@ impl Film {
 
     /// Takes a `Strip`, and returns the images that end with it: one that is complete, or one
     /// that is not and will never be. `None` if it is something else.
-    pub fn exposed(&mut self, path: &str, time: f64, value: &Value) -> Option<Vec<Picture>> {
+    pub(crate) fn exposed(&mut self, path: &str, time: f64, value: &Value) -> Option<Vec<Picture>> {
         let strip = strip(value)?;
         let mut done = Vec::new();
         let [width, height] = strip.size.map(|n| n as usize);
