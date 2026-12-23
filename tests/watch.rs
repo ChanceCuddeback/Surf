@@ -403,7 +403,7 @@ fn coarse_sensors_need_a_noise_floor() {
         .collect();
     let checks = Checks::new().window::<64>().shift(3.0).scale(3.0);
     let jumpy = judge(Monitor::<i16, 64>::new("x", checks), readings.clone());
-    assert!(!jumpy.is_empty());
+    assert_ne!(jumpy, []);
     let checks = checks.noise_floor(0.5);
     assert_eq!(
         judge(Monitor::<i16, 64>::new("x", checks), readings.clone()),
