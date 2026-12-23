@@ -5,8 +5,17 @@
 //!
 //! The device's axes are x to the right, y away from you and z out of the screen, when it lies on
 //! a table in front of you. Lying flat is level.
+//!
+//! [`Director`] decides what to show: the horizon, a guide while the sensor is calibrated, or a red
+//! cross if there is nothing to show.
 
 #![no_std]
+
+mod guide;
+mod mounting;
+
+pub use guide::{Director, Guide, News, Outcome, Picture};
+pub use mounting::Mounting;
 
 use core::{convert::Infallible, fmt::Write as _};
 
@@ -229,9 +238,11 @@ impl View {
     fn draw_numbers(&self, frame: &mut Frame) -> Result<(), Infallible> {
         let mut text = heapless::String::<24>::new();
         // It is always short enough.
-        let _ = write!(text, "P{:+4.0}°  ", self.pitch);
+        // Adding 0 turns "-0" into "+0".
+        let whole = |degrees| ComplexField::round(degrees) + 0.0;
+        let _ = write!(text, "P{:+4.0}°  ", whole(self.pitch));
         let _ = match self.roll {
-            Some(roll) => write!(text, "R{roll:+4.0}°"),
+            Some(roll) => write!(text, "R{:+4.0}°", whole(roll)),
             None => write!(text, "R ---°"),
         };
         let place = Point::new(MIDDLE as i32, 204);
