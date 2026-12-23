@@ -146,3 +146,50 @@ impl<T: Clone, A: Sink<T>, B: Sink<T>> Sink<T> for (A, B) {
         self.1.put(item).await;
     }
 }
+
+#[cfg(feature = "black-box")]
+mod memory {
+    use super::{Pass, RideFn, Then};
+    use crate::black_box::Memory;
+
+    impl Memory for Pass {
+        type State = ();
+
+        fn state(&self) {}
+
+        fn restore(&mut self, (): ()) {}
+    }
+
+    impl<F> Memory for RideFn<F> {
+        type State = ();
+
+        fn state(&self) {
+            const { super::assert_no_captures::<F>() }
+        }
+
+        fn restore(&mut self, (): ()) {}
+    }
+
+    impl<A: Memory, B: Memory> Memory for Then<A, B> {
+        type State = (A::State, B::State);
+
+        fn state(&self) -> Self::State {
+            (self.first.state(), self.second.state())
+        }
+
+        fn restore(&mut self, (first, second): Self::State) {
+            self.first.restore(first);
+            self.second.restore(second);
+        }
+    }
+}
+
+/// A closure that captures something may remember things, and nobody can look inside.
+#[cfg(feature = "black-box")]
+pub(crate) const fn assert_no_captures<F>() {
+    assert!(
+        size_of::<F>() == 0,
+        "a closure that captures variables cannot be recorded, because it may have memory. \
+         Write a type with `Ride` and `Memory` instead"
+    );
+}

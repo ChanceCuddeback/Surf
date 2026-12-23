@@ -11,6 +11,7 @@ use crate::{Fraction, Interpolate, Linear};
 /// independent. It never claims that averaging removed an error it knows nothing about.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Uncertain<T> {
     /// The most likely value.
     pub value: T,

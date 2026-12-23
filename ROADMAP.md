@@ -19,7 +19,7 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and steps 1 to 4 below. Everything builds for four chip families in CI. Nothing has run on
+Kalman filter, and all five steps below. Everything builds for four chip families in CI. Nothing has run on
 real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
@@ -113,7 +113,7 @@ The design is in [docs/SAFE_SHUTDOWN.md](docs/SAFE_SHUTDOWN.md).
 - Riders that are idle, stuck in a write or not started yet are all covered.
 - The system knows whether everything really is off, and escalates if not.
 
-## Step 5: black box
+## Step 5: black box (done)
 
 **Problem.** When a device does something odd in the field, the data that explains it is
 gone.
@@ -133,11 +133,16 @@ gone.
 - A power cut while saving never damages an earlier recording.
 - Recording has a known, fixed cost in RAM and time per sample.
 
-**Build on, not from scratch.** `sequential-storage` for flash. Compare `gortsz` and
-`tsz-compress` before writing any compression.
+**What it is built on.** `sequential-storage` manages the flash and `postcard` defines how
+values are written.
 
-**Open question.** Chips and hosts can round floats differently, for example through fused
-multiply-add. Replays may match closely and not exactly. Raw inputs are exact either way.
+**Good to know.** Raw inputs alone are not enough for an exact replay, because filters remember
+what came before. So the recorder also saves the logic's memory from time to time. This
+has a second use: chips and computers can round differently, and comparing the memories
+shows whether they did.
+
+**Still to do.** Measure how long it takes to record one item on a real chip. Compression:
+timestamps take almost half the space, so `gortsz` or `tsz-compress` may be worth a look.
 
 ## Later
 

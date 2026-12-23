@@ -10,6 +10,7 @@ use crate::{Fraction, Interpolate};
 /// at 16 bytes. Longer errors saturate, at over an hour with a 1 MHz clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimeError(u32);
 
 impl TimeError {
@@ -42,8 +43,10 @@ impl From<Duration> for TimeError {
 /// which is what makes them replayable on a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Sample<T> {
     /// When the value was acquired.
+    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
     pub at: Instant,
     /// How far off `at` may be.
     pub timing: TimeError,

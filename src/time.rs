@@ -80,6 +80,7 @@ impl Source for Ticks {
 /// What a [`Watchdog`] saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub enum Watched<T> {
     /// An item arrived in time.
     Item(T),

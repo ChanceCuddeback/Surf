@@ -9,7 +9,11 @@
 extern crate std;
 
 pub mod align;
+#[cfg(feature = "black-box")]
+pub mod black_box;
 pub mod clock;
+#[cfg(feature = "flash")]
+pub mod flash;
 pub mod halt;
 #[cfg(feature = "nalgebra")]
 pub mod health;
@@ -29,9 +33,8 @@ mod uncertain;
 mod wake;
 pub mod wave;
 
-pub use embassy_futures::select::Either;
 pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
-pub use merge::{InOrder, Merge};
+pub use merge::{Either, InOrder, Merge};
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};

@@ -172,3 +172,63 @@ impl<T: Copy> Ride<Sample<T>> for WithSigma<T> {
         Some(input.map(|value| Uncertain { value, sigma }))
     }
 }
+
+#[cfg(feature = "black-box")]
+mod memory {
+    use serde::{Serialize, de::DeserializeOwned};
+
+    use super::{Decimate, Latency, LowPass, Rate, Sample, WithSigma};
+    use crate::black_box::Memory;
+
+    impl<T: Copy + Serialize + DeserializeOwned> Memory for LowPass<T> {
+        type State = Option<Sample<T>>;
+
+        fn state(&self) -> Self::State {
+            self.last
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.last = state;
+        }
+    }
+
+    impl<T: Copy + Serialize + DeserializeOwned> Memory for Rate<T> {
+        type State = Option<Sample<T>>;
+
+        fn state(&self) -> Self::State {
+            self.last
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.last = state;
+        }
+    }
+
+    impl Memory for Decimate {
+        type State = u32;
+
+        fn state(&self) -> u32 {
+            self.seen
+        }
+
+        fn restore(&mut self, state: u32) {
+            self.seen = state;
+        }
+    }
+
+    impl Memory for Latency {
+        type State = ();
+
+        fn state(&self) {}
+
+        fn restore(&mut self, (): ()) {}
+    }
+
+    impl<T> Memory for WithSigma<T> {
+        type State = ();
+
+        fn state(&self) {}
+
+        fn restore(&mut self, (): ()) {}
+    }
+}

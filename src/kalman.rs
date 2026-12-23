@@ -88,6 +88,14 @@ pub(crate) fn real<T: Real>(value: f64) -> T {
 
 /// What is known about a state of `N` numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "black-box",
+    serde(bound(
+        serialize = "T: nalgebra::Scalar + serde::Serialize",
+        deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
+    ))
+)]
 pub struct Estimate<T, const N: usize> {
     /// The most likely state.
     pub mean: SVector<T, N>,
@@ -263,6 +271,7 @@ impl<T: Real, const N: usize> Motion<T, N> for LinearMotion<T, N> {
 /// How well a reading fitted the prediction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Verdict<T> {
     /// Which sensor it came from, counting from 0 in the order the models are written.
     pub sensor: usize,
@@ -283,6 +292,14 @@ pub struct Verdict<T> {
 
 /// The filter's output after a reading.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "black-box",
+    serde(bound(
+        serialize = "T: nalgebra::Scalar + serde::Serialize",
+        deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
+    ))
+)]
 pub struct Fused<T, const N: usize> {
     /// The state at the time of the reading.
     pub estimate: Estimate<T, N>,
@@ -299,6 +316,14 @@ pub trait Shared<T, const N: usize>: Copy + core::fmt::Debug + Default {
 
 /// The [`Shared`] error of a single sensor: its timing offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "black-box",
+    serde(bound(
+        serialize = "T: nalgebra::Scalar + serde::Serialize",
+        deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
+    ))
+)]
 pub struct Offset<T, const N: usize>(
     /// Covariance between the state and the offset, as a share of the stated error.
     SVector<T, N>,
@@ -693,5 +718,26 @@ where
         self.at = Some(input.at);
         // The estimate already accounts for the timing error.
         Some(Sample::new(input.at, correction.fused))
+    }
+}
+
+#[cfg(feature = "black-box")]
+impl<T, const N: usize, P, S> crate::black_box::Memory for Kalman<T, N, P, S>
+where
+    T: Real + serde::Serialize + serde::de::DeserializeOwned,
+    S: SensorModel<T, N>,
+    S::Shared: serde::Serialize + serde::de::DeserializeOwned,
+{
+    /// The estimate, the errors it shares with the sensors, and its time in ticks.
+    type State = (Estimate<T, N>, S::Shared, Option<u64>);
+
+    fn state(&self) -> Self::State {
+        (self.estimate, self.shared, self.at.map(|at| at.as_ticks()))
+    }
+
+    fn restore(&mut self, (estimate, shared, at): Self::State) {
+        self.estimate = estimate;
+        self.shared = shared;
+        self.at = at.map(Instant::from_ticks);
     }
 }

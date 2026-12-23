@@ -1,7 +1,18 @@
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{self, select};
 use embassy_time::{Duration, Instant, with_deadline};
 
 use crate::{Sample, Source};
+
+/// An item from one of two sources. See [`Merge`] and [`InOrder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+pub enum Either<A, B> {
+    /// From the first one.
+    First(A),
+    /// From the second one.
+    Second(B),
+}
 
 /// One source made from two, so a rider can react to several inputs.
 ///
@@ -37,11 +48,14 @@ impl<A: Source, B: Source> Source for Merge<A, B> {
         // `select` polls its first argument first, so whoever won last goes second.
         let item = if self.b_first {
             match select(self.b.next(), self.a.next()).await {
-                Either::First(b) => Either::Second(b),
-                Either::Second(a) => Either::First(a),
+                select::Either::First(b) => Either::Second(b),
+                select::Either::Second(a) => Either::First(a),
             }
         } else {
-            select(self.a.next(), self.b.next()).await
+            match select(self.a.next(), self.b.next()).await {
+                select::Either::First(a) => Either::First(a),
+                select::Either::Second(b) => Either::Second(b),
+            }
         };
         self.b_first = matches!(item, Either::First(_));
         item
@@ -113,8 +127,8 @@ where
             let a_first = match (&self.next_a, &self.next_b) {
                 (None, None) => {
                     match select(self.a.next(), self.b.next()).await {
-                        Either::First(a) => self.next_a = Some(a),
-                        Either::Second(b) => self.next_b = Some(b),
+                        select::Either::First(a) => self.next_a = Some(a),
+                        select::Either::Second(b) => self.next_b = Some(b),
                     }
                     continue;
                 }

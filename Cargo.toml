@@ -18,25 +18,36 @@ default = ["nalgebra"]
 # Interpolation and averaging for `nalgebra` vectors, matrices and rotations.
 nalgebra = ["dep:nalgebra"]
 # Host-side helpers for running pipelines in tests (`surf::replay::run_until_stalled`).
-std = []
+std = ["postcard?/alloc"]
+# Record raw inputs into RAM and replay them exactly.
+black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std"]
+# Save recordings to flash.
+flash = ["black-box", "dep:embedded-storage-async", "dep:sequential-storage"]
 # `defmt::Format` for the public data types.
 defmt = ["dep:defmt", "embassy-time/defmt"]
 
 [dependencies]
+crc = { version = "3", optional = true }
 defmt = { version = "1", optional = true }
 embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
+embedded-storage-async = { version = "0.4", optional = true }
 heapless = "0.9"
 nalgebra = { version = "0.35", default-features = false, features = ["libm"], optional = true }
 num-traits = { version = "0.2", default-features = false }
+postcard = { version = "1", default-features = false, optional = true }
+sequential-storage = { version = "8", default-features = false, optional = true }
+serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 
 [dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 critical-section = { version = "1", features = ["std"] }
+embedded-storage-async = "0.4"
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
 
 [package.metadata.docs.rs]
-features = ["std"]
+features = ["std", "flash"]
 
 # The filter tests simulate thousands of runs.
 [profile.test]
