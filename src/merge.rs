@@ -4,16 +4,7 @@ use embassy_time::{Duration, Instant, with_deadline};
 use crate::{Counter, Sample, Source, counter::Dropped};
 
 /// An item from one of two sources. See [`Merge`] and [`InOrder`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
-pub enum Either<A, B> {
-    /// From the first one.
-    First(A),
-    /// From the second one.
-    Second(B),
-}
+pub use skeg::Either;
 
 /// One source made from two, so a rider can react to several inputs.
 ///

@@ -148,6 +148,25 @@ launch!(spawner, fuse = Rider::new(
   noise figures are right.
 - Implement `Motion` or `SensorModel` yourself for nonlinear physics.
 
+## Controlling something
+
+`control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg),
+such as a PID, an LQR or an LQG:
+
+```rust,ignore
+let gains = Gains { proportional: 8.0, integral: 0.5, derivative: 0.0 };
+let to_60 = map(|measured: f32| Tracking { target: 60.0, measured });
+
+launch!(spawner, control = Rider::new(
+    TEMPERATURE.rx(),
+    to_60.then(Timed::new(Pid::new(gains, 0.0, 100.0))), // 0 to 100 % power
+    POWER.tx(),
+));
+```
+
+The division of labor: skeg does the math and has no clock. crabsurf has the timestamps, moves the
+data, records it, and switches things off. See `surf::control`.
+
 ## Deciding when it is safe to decide
 
 Each `Sample` states how far off its timestamp may be. Clock sync and slow reads fill

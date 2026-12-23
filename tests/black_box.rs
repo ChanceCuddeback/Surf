@@ -138,6 +138,58 @@ fn filters_and_health_replay_exactly() {
 
 #[cfg(feature = "nalgebra")]
 #[test]
+fn controllers_replay_exactly() {
+    use surf::{
+        control::Timed,
+        kalman::{Actuated, Estimate, LinearMotion, ScalarSensor},
+        nalgebra::{Matrix2, RowVector2, Vector2},
+        skeg::{
+            feedback::{Lqg, StateFeedback},
+            kalman::Kalman,
+            pid::{Gains, Pid, Tracking},
+            seek::{ExtremumSeeker, Wiggle},
+        },
+    };
+
+    let pid = || {
+        let gains = Gains {
+            proportional: 2.0_f32,
+            integral: 0.5,
+            derivative: 0.1,
+        };
+        Timed::new(Pid::new(gains, -20.0, 20.0).with_smoothing(0.02))
+    };
+    let tracking = |s: Sample<f32>| {
+        s.map(|measured| Tracking {
+            target: 1.0,
+            measured,
+        })
+    };
+    let input: Vec<_> = signal(3_000).into_iter().map(tracking).collect();
+    replays_exactly(pid, &input);
+
+    let lqg = || {
+        let motion = LinearMotion::constant_velocity(1.0_f32);
+        let filter = Kalman::new(
+            Actuated::new(motion, Vector2::new(0.0, 2.0)),
+            ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.1),
+            Estimate::new(Vector2::zeros(), Matrix2::identity()),
+        );
+        let feedback = StateFeedback::new(RowVector2::new(3.0, 2.0)).with_limit(5.0);
+        Timed::new(Lqg::new(filter, feedback))
+    };
+    replays_exactly(lqg, &signal(3_000));
+
+    let wiggle = Wiggle {
+        amplitude: 0.1_f32,
+        hertz: 5.0,
+    };
+    let seeker = || Timed::new(ExtremumSeeker::new(wiggle, 1.0, -5.0, 5.0));
+    replays_exactly(seeker, &signal(3_000));
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
 fn the_attitude_filter_replays_exactly() {
     use surf::{
         attitude::{AttitudeFilter, Noise},

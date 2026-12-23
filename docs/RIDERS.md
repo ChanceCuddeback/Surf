@@ -217,6 +217,9 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 
 ### Sensor fusion and clocks
 
+The math of `Kalman` and `Health` is in [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg).
+They are riders here.
+
 | Logic | Takes → gives | How it works |
 |---|---|---|
 | `kalman::Kalman` | readings → `Sample<Fused>` | Combines sensors with a model of the motion, and says how sure it is. |
@@ -225,6 +228,12 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 | `imu::Calibrator` | raw readings and `Start` → `Sample<Progress>` | Finds these errors while somebody holds the device with each side up once. Says what is still missing, and refuses a result that does not fit. |
 | `health::Health` | `Sample<Fused>` → `Sample<Report>` | Notices sensors that read too high or low, scatter too much, or are frozen. |
 | `clock::Synced` | `Stamped<T>` → `Sample<T>` | Translates timestamps of another clock into ours, with a limit for the error. |
+
+### Control
+
+| Logic | Takes → gives | How it works |
+|---|---|---|
+| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command | Runs any controller from `surf::skeg`, such as `Pid`, `StateFeedback` (LQR), `Lqg` or `ExtremumSeeker`, and tells it how much time has passed. No command for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
 
 ### Preparing data for a link
 
@@ -265,7 +274,7 @@ A slow output only holds up its own rider.
 | a link was too slow | the viewer and `Receiver` report it for each channel |
 | a reading was late, or useless in another way | a `Counter` that you hand over |
 
-`Kalman`, `AttitudeFilter`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
+`Kalman`, `AttitudeFilter`, `Timed`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
 late, and some others that they cannot use. Give them a counter, and any rider can see how many:
 
 ```rust

@@ -35,6 +35,8 @@ pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;
+#[cfg(feature = "nalgebra")]
+pub mod control;
 mod counter;
 #[cfg(feature = "stream")]
 pub mod def;
@@ -85,6 +87,7 @@ pub use postcard_schema;
 pub use embassy_time::TICK_HZ;
 pub use rider::{Pass, PutInto, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
+pub use skeg;
 pub use uncertain::Uncertain;
 pub use wake::Wake;
 #[cfg(feature = "black-box")]

@@ -208,6 +208,19 @@ latter only if there are more than the six positions that are necessary.
 **Still to do.** Try it on the board, and record real movements to test against. The gyroscope's scale: between two positions, the direction of
 gravity tells how far it really turned. Changes with temperature.
 
+## Step 10: control
+
+**Problem.** Between a good estimate and a motor, there was nothing. And control and estimation
+belong together, in a library that does not depend on Embassy.
+
+1. The math of `Kalman` and `Health` lives in
+   [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg) now, next to PID, LQR, LQG and
+   more. Nothing changes for riders, and the results are the same down to the last bit. **Done.**
+2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
+
+**Still to do.** Move the math of `AttitudeFilter` and `Calibrator`, once they have proven themselves on
+the board.
+
 ## More from the review
 
 An independent review in December 2026 found the problems that led to steps in between. These points
