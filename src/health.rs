@@ -8,7 +8,7 @@
 //! ```
 //! # use surf::{Ride, Sample, kalman::{Estimate, Fused, Verdict}};
 //! # use surf::nalgebra::{Matrix1, Vector1};
-//! use surf::health::{Health, Status};
+//! use surf::health::{Health, Condition};
 //!
 //! // Judge two sensors on every 50 readings of each.
 //! let mut health = Health::<f32, 2>::new(50, 4.0);
@@ -22,7 +22,7 @@
 //! # }
 //! // ... feed it the filter's output. Sensor 1 reads about one noise level too high.
 //! let report = last.unwrap().value;
-//! assert_eq!((report.sensor, report.status), (1, Status::High));
+//! assert_eq!((report.sensor, report.status), (1, Condition::High));
 //! ```
 //!
 //! # Reading the reports
@@ -32,10 +32,10 @@
 //!   usually stands out.
 //! - **It judges your model too.** If all sensors are reported at once, suspect the motion
 //!   model or the noise figures first.
-//! - **Tune the filter first.** Every sensor should be [`Status::Healthy`] on a recording
+//! - **Tune the filter first.** Every sensor should be [`Condition::Healthy`] on a recording
 //!   that you trust.
 //! - **It needs readings.** A sensor that sends nothing at all is not judged. Use a
-//!   [`Watchdog`](crate::time::Watchdog) for that.
+//!   [`Timeout`](crate::time::Timeout) for that.
 
 use nalgebra::ComplexField;
 use num_traits::float::FloatCore;
@@ -50,7 +50,7 @@ use crate::{
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
-pub enum Status {
+pub enum Condition {
     /// The readings are what the noise figure and the other sensors lead to expect.
     Healthy,
     /// Reads higher than expected most of the time, as when drifting.
@@ -72,7 +72,7 @@ pub struct Report {
     /// Which sensor, counted like [`Verdict::sensor`](crate::kalman::Verdict::sensor).
     pub sensor: usize,
     /// How it is doing now.
-    pub status: Status,
+    pub status: Condition,
 }
 
 /// What has been seen of one sensor in the current window.
@@ -83,7 +83,7 @@ struct Tally<T> {
     values: usize,
     surprise: T,
     lean: T,
-    status: Option<Status>,
+    status: Option<Condition>,
 }
 
 /// Logic that judges `S` sensors by the output of a filter. See the [module docs](self).
@@ -139,25 +139,25 @@ impl<T: Real, const S: usize> Health<T, S> {
         self
     }
 
-    fn judge(&self, tally: &Tally<T>) -> Status {
+    fn judge(&self, tally: &Tally<T>) -> Condition {
         let n = real::<T>(tally.readings as f64);
         let lean = tally.lean / n;
         let allowed = self.tolerance + self.sigmas / ComplexField::sqrt(n);
         if lean > allowed {
-            return Status::High;
+            return Condition::High;
         }
         if lean < -allowed {
-            return Status::Low;
+            return Condition::Low;
         }
         // The scatter around the average lean, which has one degree of freedom less.
         let scatter = tally.surprise - lean * lean * n;
         let values = tally.values - 1;
         if scatter > limit(self.sigmas, values) {
-            Status::Noisy
+            Condition::Noisy
         } else if scatter < limit(-self.sigmas, values) {
-            Status::Quiet
+            Condition::Quiet
         } else {
-            Status::Healthy
+            Condition::Healthy
         }
     }
 }
@@ -235,7 +235,7 @@ impl postcard_schema::Schema for Report {
                 },
                 &NamedValue {
                     name: "status",
-                    ty: Status::SCHEMA,
+                    ty: Condition::SCHEMA,
                 },
             ]),
         }

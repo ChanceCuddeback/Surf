@@ -2,7 +2,7 @@
 ///
 /// # Cancel safety
 ///
-/// [`Merge`](crate::Merge) and [`Watchdog`](crate::time::Watchdog) drop the
+/// [`Merge`](crate::Merge) and [`Timeout`](crate::time::Timeout) drop the
 /// `next` future when something else happens first. A source used with them must
 /// not lose an item when that happens. The wave receivers, [`Ticks`] and
 /// [`Replay`] all satisfy this.

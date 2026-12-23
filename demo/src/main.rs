@@ -53,7 +53,7 @@ static WARNINGS: Queue<Sample<Warning>, 16> = Queue::new(Overflow::DropOldest);
 const THERMOMETER: Checks<f32, 32> = Checks::new()
     .range(-40.0, 125.0)
     .jump(8.0)
-    .gap(Duration::from_millis(200))
+    .interval(Duration::from_millis(200))
     .window::<32>()
     .spread(0.1, 8.0);
 
@@ -201,7 +201,7 @@ async fn main(spawner: Spawner) {
         spawner,
         cool = Rider::new(SMOOTH.rx(), Thermostat { on: false }, Fan)
             .guarded_by(&HALT)
-            .within(Duration::from_millis(500), Fault::NoTemperature)
+            .trip_if_idle(Duration::from_millis(500), Fault::NoTemperature)
     );
     launch!(
         spawner,

@@ -8,7 +8,7 @@ use surf::{
     Ride, Sample,
     codec::{Codec, Rice},
     link::Value,
-    pack::{Batch, Batcher, Block, Quantize, Reading},
+    pack::{Batch, Batcher, Block, Packable, Quantize},
     postcard,
     postcard_schema::Schema,
     serde::{Serialize, de::DeserializeOwned},
@@ -174,7 +174,7 @@ fn list(numbers: &[f64]) -> Value {
 /// Through a batch and back, as bytes and as seen by a viewer.
 fn check_batch<T, const C: usize>(readings: [T; 3], numbers: [[f64; C]; 3])
 where
-    T: Reading + PartialEq + std::fmt::Debug,
+    T: Packable + PartialEq + std::fmt::Debug,
     Batch<T, 4>: Serialize + DeserializeOwned + Schema,
 {
     let mut batch = Batch::<T, 4>::new(0.5);

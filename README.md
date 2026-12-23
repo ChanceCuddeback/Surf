@@ -40,6 +40,9 @@ resolved at compile time.
 `Ride` is plain synchronous code that never touches a clock. Time arrives inside
 each `Sample`, stamped at acquisition.
 
+The [rider guide](https://github.com/ChanceCuddeback/Surf/blob/main/docs/RIDERS.md) lists every
+input, logic and output that comes with the library, and shows how to write your own.
+
 ## Launching on Embassy
 
 Embassy tasks cannot be generic, so `launch!` writes the concrete task for you:
@@ -236,7 +239,7 @@ impl SafeState for Heater {
 
 launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
     .guarded_by(&HALT)
-    .within(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
+    .trip_if_idle(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
 
 HALT.trip(Fault::TooHot);
 ```
@@ -386,13 +389,13 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Waves** with an explicit `Overflow` policy (`Block`, `DropNewest`,
   `DropOldest`) and a count of what was lost.
 - **Timing events:** `Sampler` for periodic reads, `Ticks` for periodic work, and
-  `Watchdog` to turn a silent sensor into an event.
+  `Timeout` to turn a silent sensor into an event.
 - **Several inputs** as they arrive through `Merge`, sorted by timestamp through
   `InOrder`, or on one timeline through `Align`.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
-- **Checks on every rider** through `watched`: range, jumps, gaps, spread, median shift and
+- **Checks on every rider** through `watched`: range, jumps, intervals, spread, median shift and
   more, each one only if you want it.
 - **Messages to the device** through `Setting` and `Commands`.
 - **Camera images** in strips through `camera`: gray, color or JPEG.

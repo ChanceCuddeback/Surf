@@ -301,7 +301,12 @@ fn commands_that_stop_coming_trip_it() {
     let valve = Valve::new(&log, "valve");
     let input = OnTime::new(commands(5));
     let rider = Rider::new(input, ride_fn(|s: Sample<u64>| Some(s.value)), valve);
-    let mut rider = pin!(rider.guarded_by(&halt).within(ms(25), Fault::Silent).run());
+    let mut rider = pin!(
+        rider
+            .guarded_by(&halt)
+            .trip_if_idle(ms(25), Fault::Silent)
+            .run()
+    );
     // The last command comes at 50 ms.
     assert!(pass(rider.as_mut(), ms(74)).is_pending());
     assert_eq!((halt.cause(), log.borrow().len()), (None, 5));
@@ -320,7 +325,7 @@ fn the_limit_starts_with_the_first_command_and_covers_a_stuck_write() {
     let mut valve = Valve::new(&log, "valve");
     valve.hangs = true;
     let rider = Rider::new(queue.rx(), Pass, valve).guarded_by(&halt);
-    let mut rider = pin!(rider.within(ms(25), Fault::Stuck).run());
+    let mut rider = pin!(rider.trip_if_idle(ms(25), Fault::Stuck).run());
     assert!(pass(rider.as_mut(), ms(1_000)).is_pending());
     assert_eq!(halt.cause(), None, "it was never switched on");
     let send = |n| assert!(run_until_stalled(pin!(queue.tx().put(n))).is_ready());
@@ -342,7 +347,7 @@ fn logic_that_takes_too_long_does_not_act_late() {
         Some(n)
     });
     let rider = Rider::new(Replay::new([1, 2, 3]), slow, Valve::new(&log, "valve"));
-    let rider = rider.guarded_by(&halt).within(ms(25), Fault::Silent);
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(25), Fault::Silent);
     assert!(run_until_stalled(pin!(rider.run())).is_pending());
     assert_eq!(log.borrow()[..2], ["valve 1", "valve safe"]);
 }
@@ -362,7 +367,7 @@ fn stress_finds_the_time_limit() {
         data.push(Sample::new(end, 99));
         let logic = ride_fn(|s: Sample<u64>| Some(s.value));
         let rider = Rider::new(OnTime::new(data), logic, Valve::new(&log, "valve"));
-        let rider = rider.guarded_by(&halt).within(ms(45), Fault::Silent);
+        let rider = rider.guarded_by(&halt).trip_if_idle(ms(45), Fault::Silent);
         assert!(pass(pin!(rider.run()), ms(410)).is_pending());
         halt.cause()
     };

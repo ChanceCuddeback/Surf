@@ -61,7 +61,7 @@ use crate::{
     Ride, Sample, TimeError,
     codec::Rice,
     narrow,
-    pack::{Bytes, Collect, Join, Number, Reading, bytes},
+    pack::{Bytes, Collect, Integer, Join, Packable, bytes},
 };
 
 /// Angles are kept in this many parts of a full turn. One part is 1 mm in 10 m distance.
@@ -380,7 +380,7 @@ mod sealed {
 }
 
 /// A point of a [`Cloud`]: `[x, y, z]`, or `[x, y, z, brightness]`.
-pub trait Spot: sealed::Sealed + Reading<Number = i16> + PartialEq + core::fmt::Debug {}
+pub trait Spot: sealed::Sealed + Packable<Number = i16> + PartialEq + core::fmt::Debug {}
 
 impl Spot for [i16; 3] {}
 impl Spot for [i16; 4] {}
@@ -568,7 +568,7 @@ impl<T: Spot, const N: usize> Serialize for Cloud<T, N> {
 }
 
 /// Reads packed numbers in rows of `T`, at most `N`.
-fn rows<'de, T: Reading, A: SeqAccess<'de>, const N: usize>(
+fn rows<'de, T: Packable, A: SeqAccess<'de>, const N: usize>(
     from: &mut A,
 ) -> Result<Vec<T, N>, A::Error> {
     let mut rows = Vec::new();

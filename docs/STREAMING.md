@@ -301,7 +301,7 @@ same clock tick as in the run before.
 - **Check settings** with `Setting::checked`. Coming from the computer does not make a
   value right.
 - **Notice silence.** For anything that moves or heats, send a setting regularly and use
-  `within` on the guarded rider. If the computer or the cable fails, the output becomes safe.
+  `trip_if_idle` on the guarded rider. If the computer or the cable fails, the output becomes safe.
 - **There are no passwords and no encryption.** Anyone who can connect can send. On a network,
   protect the connection itself, for example with TLS.
 

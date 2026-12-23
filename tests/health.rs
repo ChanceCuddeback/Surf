@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 use embassy_time::Instant;
 use surf::{
     Either, Ride, Sample,
-    health::{Health, Report, Status},
+    health::{Condition, Health, Report},
     kalman::{Estimate, Fused, Kalman, LinearMotion, ScalarSensor, Verdict},
     nalgebra::{Matrix1, RowVector1, Vector1},
 };
@@ -66,7 +66,7 @@ fn run(
     reports
 }
 
-fn after_fault(reports: &[(usize, Report)], sensor: usize) -> Option<(usize, Status)> {
+fn after_fault(reports: &[(usize, Report)], sensor: usize) -> Option<(usize, Condition)> {
     let mut all = reports
         .iter()
         .filter(|(i, r)| *i > 6_000 && r.sensor == sensor);
@@ -78,7 +78,7 @@ fn healthy_sensors_are_reported_once_and_as_healthy() {
     for seed in 1..=20 {
         let reports = run(seed, 12_000, None, |_, v, _| v);
         let reports: Vec<_> = reports.iter().map(|(_, r)| (r.sensor, r.status)).collect();
-        let healthy = |sensor| (sensor, Status::Healthy);
+        let healthy = |sensor| (sensor, Condition::Healthy);
         assert_eq!(reports, [healthy(0), healthy(1), healthy(2)], "seed {seed}");
     }
 }
@@ -90,22 +90,26 @@ fn faults_are_detected_and_told_apart() {
             // Creeps up by 0.02 degrees per second.
             let drift = run(seed, 30_000, gate, |i, v, _| v + (i - 6_000) as f64 * 2e-4);
             let (after, status) = after_fault(&drift, 1).expect("drift");
-            assert_eq!(status, Status::High, "seed {seed}");
+            assert_eq!(status, Condition::High, "seed {seed}");
             // By then it is off by at most 0.4 degrees, twice its noise.
             assert!(after < 2_000, "seed {seed}: {after}");
 
             let down = run(seed, 9_000, gate, |_, v, _| v - 0.4);
-            assert_eq!(after_fault(&down, 1).unwrap().1, Status::Low, "seed {seed}");
+            assert_eq!(
+                after_fault(&down, 1).unwrap().1,
+                Condition::Low,
+                "seed {seed}"
+            );
 
             let noisy = run(seed, 9_000, gate, |_, v, rng| v + 0.3 * rng.normal());
             let (after, status) = after_fault(&noisy, 1).expect("noise");
-            assert_eq!(status, Status::Noisy, "seed {seed}");
+            assert_eq!(status, Condition::Noisy, "seed {seed}");
             assert!(after < 700, "seed {seed}: {after}");
 
             let dead = run(seed, 9_000, gate, |_, _, _| f64::NAN);
             assert_eq!(
                 after_fault(&dead, 1).unwrap().1,
-                Status::Noisy,
+                Condition::Noisy,
                 "seed {seed}"
             );
         }
@@ -133,7 +137,7 @@ fn a_sensor_frozen_near_the_right_value_is_quiet() {
             .unwrap();
         reports.extend(health.ride(fused).map(|r| (i, r.value.status)));
     }
-    assert_eq!(reports, [(99, Status::Healthy), (599, Status::Quiet)]);
+    assert_eq!(reports, [(99, Condition::Healthy), (599, Condition::Quiet)]);
 }
 
 /// Feeds a health monitor directly and counts how many windows were not healthy.
@@ -157,7 +161,7 @@ fn alarms(window: usize, sigmas: f64, windows: usize, mut lean: impl FnMut(usize
                 Fused { estimate, verdict },
             ));
         }
-        count += usize::from(last.unwrap().value.status != Status::Healthy);
+        count += usize::from(last.unwrap().value.status != Condition::Healthy);
     }
     count
 }
@@ -216,8 +220,8 @@ fn a_known_offset_can_be_tolerated() {
         }
         last.unwrap().value.status
     };
-    assert_eq!(status(0.2, 0.0), Status::High);
-    assert_eq!(status(0.2, 0.3), Status::Healthy);
+    assert_eq!(status(0.2, 0.0), Condition::High);
+    assert_eq!(status(0.2, 0.3), Condition::Healthy);
     // A large one must not be mistaken for noise either.
-    assert_eq!(status(1.0, 1.5), Status::Healthy);
+    assert_eq!(status(1.0, 1.5), Condition::Healthy);
 }

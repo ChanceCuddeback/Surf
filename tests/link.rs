@@ -23,7 +23,7 @@ use surf::{
     ops::Crossing,
     replay::run_for,
     stress::Rng,
-    time::Watched,
+    time::Heard,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -249,7 +249,7 @@ fn the_types_of_this_crate_can_be_streamed() {
     assert_eq!(through(Angle(1.5_f64)), number(1.5));
     assert_eq!(through(Held(true)), Value::Bool(true));
     assert_eq!(through(Crossing::Falling), choice("Falling", Value::Empty));
-    assert_eq!(through(Watched::Item(3_u8)), choice("Item", number(3.0)));
+    assert_eq!(through(Heard::Item(3_u8)), choice("Item", number(3.0)));
     assert_eq!(
         through(Either::<u8, f32>::Second(0.5)),
         choice("Second", number(0.5))
@@ -260,7 +260,7 @@ fn the_types_of_this_crate_can_be_streamed() {
 #[test]
 fn estimates_and_reports_can_be_streamed() {
     use surf::{
-        health::{Report, Status},
+        health::{Condition, Report},
         kalman::{Estimate, Fused, Verdict},
         nalgebra::{Matrix2, Vector2},
     };
@@ -302,7 +302,7 @@ fn estimates_and_reports_can_be_streamed() {
     assert_eq!(through(Fused { estimate, verdict }), expected);
     let report = Report {
         sensor: 1,
-        status: Status::Noisy,
+        status: Condition::Noisy,
     };
     let expected = fields(
         "Report",

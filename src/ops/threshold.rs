@@ -85,7 +85,7 @@ impl<T: PartialOrd + Copy> Ride<Sample<T>> for Threshold<T> {
 /// A [`Threshold`] that waits until it is sure. See [`Threshold::when_sure`].
 ///
 /// While it is not sure it says nothing and the last event stands. If doing nothing is
-/// not safe, watch for silence with a [`Watchdog`](crate::time::Watchdog).
+/// not safe, watch for silence with a [`Timeout`](crate::time::Timeout).
 #[derive(Clone, Copy, Debug)]
 pub struct SureThreshold<T> {
     threshold: Threshold<T>,

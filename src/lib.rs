@@ -20,6 +20,11 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+/// Compiles the examples in the guide.
+#[cfg(all(doctest, feature = "std"))]
+#[doc = include_str!("../docs/RIDERS.md")]
+struct Guide;
+
 pub mod align;
 #[cfg(feature = "black-box")]
 pub mod black_box;

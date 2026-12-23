@@ -3,7 +3,7 @@
 use embassy_time::{Duration, Instant};
 use surf::{
     Either, Ride,
-    clock::{ClockSpec, ClockSync, Fix, Outcome, Stamped, Synced},
+    clock::{ClockSpec, ClockSync, Fix, FixOutcome, Stamped, Synced},
 };
 
 const fn us(n: u64) -> Duration {
@@ -149,9 +149,9 @@ fn the_bound_always_holds() {
             match message {
                 Message::Fix(fix) => {
                     let expected = if i == 0 {
-                        Outcome::Started
+                        FixOutcome::Started
                     } else {
-                        Outcome::Agreed
+                        FixOutcome::Agreed
                     };
                     assert_eq!(sync.observe(fix), expected, "seed {seed}, message {i}");
                 }
@@ -178,7 +178,7 @@ fn pulses(world: &mut World, sync: &mut ClockSync, seconds: u32) {
         world.pass(1e6);
         let late = world.rng.range(0.0, 2.0);
         let fix = Fix::one_way(world.ticks(), stamp(world.local + late), us(0)..=us(2));
-        assert_ne!(sync.observe(&fix), Outcome::Restarted);
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
     }
 }
 
@@ -211,7 +211,7 @@ fn perfect_clocks_are_limited_only_by_their_resolution() {
     for _ in 0..1_000 {
         world.pass_up_to(1_000.0);
         let fix = Fix::one_way(world.ticks(), stamp(world.local), us(0)..=us(0));
-        assert_ne!(sync.observe(&fix), Outcome::Restarted);
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
         let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
         assert!((time.at.as_micros() as f64 - world.local).abs() <= time.error.as_micros() as f64);
     }
@@ -310,7 +310,7 @@ fn a_clock_outside_its_spec_is_caught() {
             ))
         })
         .collect();
-    assert_eq!(outcomes[1..], [Outcome::Restarted; 4]);
+    assert_eq!(outcomes[1..], [FixOutcome::Restarted; 4]);
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn an_exchange_is_good_to_half_the_round_trip() {
     // Sent at 10 000, handled remotely from 500 to 800, answered at 10 500.
     let at = Instant::from_micros;
     let fix = Fix::exchange(at(10_000), 500, 800, at(10_500));
-    assert_eq!(sync.observe(&fix), Outcome::Started);
+    assert_eq!(sync.observe(&fix), FixOutcome::Started);
     // 300 of the 500 us were spent remotely. The other 200 are split evenly.
     let time = sync.local(800, at(10_500)).unwrap();
     assert!(time.at.as_micros().abs_diff(10_400) <= 1);
