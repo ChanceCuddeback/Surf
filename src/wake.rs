@@ -8,6 +8,7 @@ use crate::{Interpolate, Sample, TimeError};
 /// Storage is inline and fixed. Once full, each push evicts the oldest sample.
 /// Samples are expected in time order, as one acquisition rider produces them.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wake<T, const N: usize> {
     samples: Deque<Sample<T>, N>,
 }

@@ -89,6 +89,7 @@ impl<T: Linear, const N: usize> Linear for [T; N] {}
 /// track's `max_gap` from the fastest rotation you expect.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Angle<T>(pub T);
 
 /// Wraps an angle into `[-π, π]`.
@@ -115,6 +116,7 @@ impl<T: FloatCore + FloatConst> Interpolate for Angle<T> {
 /// one sample period earlier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Held<T>(pub T);
 
 impl<T: Clone> Interpolate for Held<T> {

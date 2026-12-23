@@ -48,6 +48,7 @@ use crate::{
 /// The state of a sensor, as far as its readings show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub enum Status {
     /// The readings are what the noise figure and the other sensors lead to expect.
     Healthy,
@@ -65,6 +66,7 @@ pub enum Status {
 /// A sensor's new status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Report {
     /// Which sensor, counted like [`Verdict::sensor`](crate::kalman::Verdict::sensor).
     pub sensor: usize,
@@ -74,6 +76,7 @@ pub struct Report {
 
 /// What has been seen of one sensor in the current window.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 struct Tally<T> {
     readings: usize,
     values: usize,
@@ -189,5 +192,28 @@ impl<T: Real, const N: usize, const S: usize> Ride<Sample<Fused<T, N>>> for Heal
             status: Some(status),
         };
         (done.status != Some(status)).then_some(input.map(|_| Report { sensor, status }))
+    }
+}
+
+/// What [`Health`] remembers, for a recording.
+#[cfg(feature = "black-box")]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HealthState<T, const S: usize>(heapless::Vec<Tally<T>, S>);
+
+#[cfg(feature = "black-box")]
+impl<T, const S: usize> crate::black_box::Memory for Health<T, S>
+where
+    T: Copy + serde::Serialize + serde::de::DeserializeOwned,
+{
+    type State = HealthState<T, S>;
+
+    fn state(&self) -> Self::State {
+        HealthState(self.tallies.iter().copied().collect())
+    }
+
+    fn restore(&mut self, state: Self::State) {
+        for (tally, saved) in self.tallies.iter_mut().zip(state.0) {
+            *tally = saved;
+        }
     }
 }

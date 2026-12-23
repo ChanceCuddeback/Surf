@@ -5,6 +5,7 @@ use crate::{Ride, Sample, Uncertain};
 /// Which way a signal crossed a [`Threshold`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub enum Crossing {
     /// The signal reached the high limit.
     Rising,
@@ -98,5 +99,35 @@ impl<T: FloatCore> Ride<Sample<Uncertain<T>>> for SureThreshold<T> {
         let margin = sigma * self.sigmas;
         self.threshold
             .cross(input, &(value - margin), &(value + margin))
+    }
+}
+
+#[cfg(feature = "black-box")]
+mod memory {
+    use super::{Crossing, SureThreshold, Threshold};
+    use crate::black_box::Memory;
+
+    impl<T> Memory for Threshold<T> {
+        type State = Option<Crossing>;
+
+        fn state(&self) -> Self::State {
+            self.state
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.state = state;
+        }
+    }
+
+    impl<T> Memory for SureThreshold<T> {
+        type State = Option<Crossing>;
+
+        fn state(&self) -> Self::State {
+            self.threshold.state
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.threshold.state = state;
+        }
     }
 }

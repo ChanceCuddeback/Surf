@@ -217,6 +217,38 @@ This is not a certified safety system. Read
 [docs/SAFE_SHUTDOWN.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/SAFE_SHUTDOWN.md)
 before you rely on it.
 
+## Replaying what went wrong
+
+A `BlackBox` keeps the latest raw inputs in a fixed buffer. When something odd happens,
+freeze it, save it to flash, and replay it on your computer through the same logic:
+
+```rust,ignore
+// On the device
+static BLACK_BOX: BlackBox<CriticalSectionRawMutex, 16_384> = BlackBox::new(7);
+
+launch!(spawner, filter = Rider::new(
+    RAW.rx().unwrap(),
+    BLACK_BOX.record(0, 100, my_filter()), // a checkpoint every 100 items
+    SMOOTH.tx(Overflow::DropOldest).unwrap(),
+));
+
+HALT.tripped().await;
+BLACK_BOX.freeze();
+shelf.save(BLACK_BOX.image().unwrap()).await?;
+
+// On your computer
+let recording = Recording::parse(&bytes)?;
+let replayed = recording.replay::<Sample<f32>, _>(0, my_filter())?;
+```
+
+- The replay gives the same outputs as the device, bit for bit. Checkpoints of the logic's
+  memory make that possible even though the buffer only holds the end.
+- If your computer rounds differently from the chip, `replayed.mismatches` tells you.
+- A power cut while saving never harms the recording before.
+
+It needs the `black-box` feature, and `flash` for storage. Closures that capture variables
+cannot be recorded, because they might have memory that nobody can see.
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -245,6 +277,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
 - **Safe shutdown** through `Halt`, with time limits and supervision.
+- **Black box:** record the last moments on the device and replay them exactly.
 - **Replay:** run a whole lineup against recorded data on your computer, and `stress` to
   find out how much trouble it can take.
 
@@ -276,7 +309,7 @@ crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
 ## Developing
 
 ```sh
-cargo test --features std
+cargo test --features std,flash
 cd demo && cargo run
 ```
 

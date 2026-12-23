@@ -118,11 +118,14 @@ impl ClockSpec {
 /// Counter values are raw, exactly as read. Rollover is handled for you.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fix {
     /// The counter showed `first`, at `not_before` or later.
+    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
     not_before: Instant,
     first: u64,
     /// The counter showed `last`, at `not_after` or earlier. `last` follows `first`.
+    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
     not_after: Instant,
     last: u64,
 }
@@ -183,6 +186,7 @@ pub struct LocalTime {
 
 /// A closed range.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 struct Span {
     lo: f64,
     hi: f64,
@@ -211,6 +215,7 @@ impl Span {
 /// Keeping `base` as an integer keeps the floats small, and so precise, however
 /// long the system runs.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 struct Anchor {
     ticks: i64,
     base: i64,
@@ -225,6 +230,7 @@ impl Anchor {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 struct State {
     now: Anchor,
     /// Rate error at `now`.
@@ -442,11 +448,13 @@ fn midpoint(a: Instant, b: Instant) -> Instant {
 /// A value stamped by a remote clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stamped<T> {
     /// The remote counter when the value was measured, exactly as read.
     pub ticks: u64,
     /// Local time when the value was fully received. Read the clock *after* the
     /// transfer, so that it cannot be earlier than the measurement.
+    #[cfg_attr(feature = "black-box", serde(with = "crate::black_box::instant"))]
     pub received: Instant,
     /// The value itself.
     pub value: T,
@@ -531,5 +539,23 @@ impl<T> Ride<Either<Fix, Stamped<T>>> for Synced {
             }
             Either::Second(stamped) => self.ride(stamped),
         }
+    }
+}
+
+/// What [`Synced`] remembers, for a recording.
+#[cfg(feature = "black-box")]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SyncState(Option<State>);
+
+#[cfg(feature = "black-box")]
+impl crate::black_box::Memory for Synced {
+    type State = SyncState;
+
+    fn state(&self) -> SyncState {
+        SyncState(self.clock.state)
+    }
+
+    fn restore(&mut self, state: SyncState) {
+        self.clock.state = state.0;
     }
 }

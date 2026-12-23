@@ -240,7 +240,7 @@ fn both_sensors_together_beat_either_alone() {
         for (which, filter) in filters.iter_mut().enumerate() {
             match (which, &reading.value) {
                 (1, Either::Second(_)) | (2, Either::First(_)) => {}
-                _ => drop(filter.ride(reading.clone())),
+                _ => drop(filter.ride(reading)),
             }
             if i > 100 {
                 let now = filter.predict(reading.at).unwrap();

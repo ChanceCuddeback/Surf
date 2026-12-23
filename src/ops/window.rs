@@ -164,3 +164,48 @@ impl<T: FloatCore, const N: usize> Ride<Sample<T>> for RollingStats<T, N> {
         Some(Sample::new(input.at, stats).give_or_take(self.0.timing()))
     }
 }
+
+#[cfg(feature = "black-box")]
+mod memory {
+    use serde::{Serialize, de::DeserializeOwned};
+
+    use super::{RollingMean, RollingStats, Wake, Windowed};
+    use crate::black_box::Memory;
+
+    impl<T: Clone + Serialize + DeserializeOwned, const N: usize> Memory for RollingMean<T, N> {
+        type State = Wake<T, N>;
+
+        fn state(&self) -> Self::State {
+            self.wake.clone()
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.wake = state;
+        }
+    }
+
+    impl<T: Clone + Serialize + DeserializeOwned, const N: usize> Memory for RollingStats<T, N> {
+        type State = Wake<T, N>;
+
+        fn state(&self) -> Self::State {
+            self.0.clone()
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.0 = state;
+        }
+    }
+
+    impl<F, T: Clone + Serialize + DeserializeOwned, const N: usize> Memory for Windowed<F, T, N> {
+        type State = Wake<T, N>;
+
+        fn state(&self) -> Self::State {
+            const { crate::rider::assert_no_captures::<F>() }
+            self.wake.clone()
+        }
+
+        fn restore(&mut self, state: Self::State) {
+            self.wake = state;
+        }
+    }
+}
