@@ -155,6 +155,15 @@ The design is in [docs/STREAMING.md](docs/STREAMING.md).
 4. Cameras: images in strips. **Done.** Not yet tried with a real camera.
 5. Messages to the device, with riders as the hooks. **Done.** Not yet tried on a chip.
 
+## Step 7: checks on every rider
+
+`Rider::watched` checks what a rider puts out and warns if it is out of bounds. **Done**, with
+range, jump, gap, clock, NaN, spread, median shift and noise scale. All of them are off until
+switched on, and the window can have any size from 8 up.
+
+**Still to do.** Measure the time per reading on a real chip. More checks when someone needs
+them, such as a trend or a single frequency that stands out.
+
 ## Later
 
 - Measure speed and memory on real chips. This may change the filter and clock sync.

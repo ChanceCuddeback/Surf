@@ -651,3 +651,27 @@ fn nonsense_does_not_break_the_film() {
     };
     assert_eq!(last, Some(&Drawn::Image("x".into(), image)));
 }
+
+#[test]
+fn warnings_read_like_those_of_the_library() {
+    use surf::watch::{Checks, Monitor};
+
+    let checks = Checks::new().range(0.0, 5.0).calm(1);
+    let mut monitor = Monitor::<[f32; 2]>::new("pump", checks);
+    let mut warnings = vec![];
+    for reading in [[1.0, 1.0], [9.0, 1.0], [1.0, -2.5]] {
+        let sample = Sample::new(Instant::from_secs(1), reading);
+        monitor.check(&sample, |warning| warnings.push(warning.value));
+    }
+    let texts: Vec<_> = warnings.iter().map(ToString::to_string).collect();
+    let expected = [
+        text("x", "pump: Range is 9.000, limit 5.000", true),
+        text("x", "pump: Range is fine again", false),
+        text("x", "pump[1]: Range is -2.500, limit 0.000", true),
+    ];
+    assert_eq!(draw(warnings), expected);
+    // The same words as in the library.
+    for (drawn, text) in expected.iter().zip(texts) {
+        assert!(matches!(drawn, Drawn::Text(_, shown, _) if *shown == text));
+    }
+}

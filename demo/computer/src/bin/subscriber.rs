@@ -32,6 +32,9 @@ fn main() -> anyhow::Result<()> {
                 let state = if fan.value { "runs" } else { "rests" };
                 println!("{:7.2} s  the fan {state}", fan.at);
             }
+            if let Some(warning) = FAN.warnings.read(event) {
+                println!("{:7.2} s  {}", warning.at, warning.value);
+            }
             if let Some(fault) = FAN.fault.read(event)
                 && broken.replace(fault.value) != Some(fault.value)
             {

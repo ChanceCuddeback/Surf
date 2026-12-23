@@ -7,7 +7,7 @@
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
-use surf::Uncertain;
+use surf::{Uncertain, watch::Warning};
 
 /// The temperature at which the fan starts, until someone changes it. In degrees Celsius.
 pub const FAN_ON_ABOVE: f32 = 27.0;
@@ -19,6 +19,8 @@ pub enum Fault {
     Requested,
     /// The thermometer is silent.
     NoTemperature,
+    /// The thermometer says something that cannot be.
+    Nonsense,
     /// A part of the firmware hangs.
     RiderStuck,
 }
@@ -34,6 +36,8 @@ surf::messages! {
         on: Stream<bool> = "fan",
         /// The temperature at which the fan starts.
         limit: Stream<f32>,
+        /// Something is wrong with the readings, or no longer.
+        warnings: Stream<Warning>,
         /// Why the controller has stopped. Repeated every second.
         fault: Stream<Fault>,
 

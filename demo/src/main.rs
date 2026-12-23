@@ -8,7 +8,8 @@
 //!
 //! What they say to each other is defined once, in `messages/src/lib.rs`.
 //!
-//! After a minute the thermometer dies. Watch the fan go to its safe state, which is not
+//! After 20 seconds the thermometer has a loose contact for a while. The checks on its rider
+//! notice that and send a warning. After a minute it dies. Watch the fan go to its safe state, which is not
 //! "off", while the rest keeps running.
 //!
 //! On a chip, only `Thermometer`, `Fan`, `Port`, the watchdog and the executor setup would
@@ -30,7 +31,8 @@ use surf::{
     ops::{Decimate, RollingStats, Stats},
     ride_fn,
     time::{Sampler, Sensor},
-    wave::{Broadcast, Overflow},
+    watch::{Check, Checks, Warning},
+    wave::{Broadcast, Overflow, Queue},
 };
 
 use crate::port::{Ear, Port};
@@ -49,6 +51,17 @@ static SMOOTH: Broadcast<Raw, Sample<Uncertain<f32>>, 8, 3> = Broadcast::new();
 /// Sends to a channel of the link.
 type Tx<T, C = Plain> = LinkTx<'static, T, C, Raw, 8_192, 512, 16>;
 
+static WARNINGS: Queue<Raw, Sample<Warning>, 16> = Queue::new();
+
+/// What to check on every reading. The temperature goes up and down on purpose, so there is no
+/// normal state to compare it with.
+const THERMOMETER: Checks<f32, 32> = Checks::new()
+    .range(-40.0, 125.0)
+    .jump(8.0)
+    .gap(Duration::from_millis(200))
+    .window::<32>()
+    .spread(0.1, 8.0);
+
 /// Pretends to be a sensor in a room that heats up and cools down.
 struct Thermometer {
     reads: u32,
@@ -61,6 +74,10 @@ impl Sensor for Thermometer {
         self.reads += 1;
         if self.reads > 1_200 {
             std::future::pending::<()>().await;
+        }
+        // A loose contact.
+        if (400..460).contains(&self.reads) && self.reads.is_multiple_of(7) {
+            return 0.0;
         }
         let noise = if self.reads.is_multiple_of(2) {
             0.8
@@ -150,7 +167,24 @@ async fn main(spawner: Spawner) {
         Sampler::every(Duration::from_millis(50), thermometer),
         Pass,
         (RAW.tx(Overflow::DropOldest).unwrap(), LINK.tx(FAN.temperature)),
-    ));
+    )
+    .watched("thermometer", WARNINGS.tx(Overflow::DropOldest), THERMOMETER));
+    let link = LINK.tx(FAN.warnings);
+    launch!(
+        spawner,
+        warn[link: Tx<Warning>] = Rider::new(
+            WARNINGS.rx(),
+            ride_fn(move |warning: Sample<Warning>| {
+                link.send(&warning);
+                println!("{:>6} ms  {}", warning.at.as_millis(), warning.value);
+                // Most warnings are for people. This one means that the fan cannot trust the
+                // temperature any more.
+                let Warning { check, active, .. } = warning.value;
+                (active && check == Check::Range).then_some(Fault::Nonsense)
+            }),
+            &HALT,
+        )
+    );
     launch!(
         spawner,
         filter = Rider::new(

@@ -362,6 +362,30 @@ impl<C: Canvas> Painter<C> {
                 let text = format!("sensor {sensor}: {name}");
                 self.canvas.text(path, &text, name != "Healthy");
             }
+            (
+                "Warning",
+                [
+                    (_, Value::Text(source)),
+                    (_, Value::Choice { name: check, .. }),
+                    (_, axis),
+                    (_, Value::Bool(active)),
+                    (_, value),
+                    (_, limit),
+                ],
+            ) => {
+                let (axis, value, limit) = (number(axis)?, number(value)?, number(limit)?);
+                let axis = if axis > 0.0 {
+                    format!("[{axis}]")
+                } else {
+                    String::new()
+                };
+                let text = if *active {
+                    format!("{source}{axis}: {check} is {value:.3}, limit {limit:.3}")
+                } else {
+                    format!("{source}{axis}: {check} is fine again")
+                };
+                self.canvas.text(path, &text, *active);
+            }
             ("Block", [(_, list)]) => self.draw(path, list),
             _ => return None,
         }

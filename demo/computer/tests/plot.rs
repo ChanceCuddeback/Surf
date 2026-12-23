@@ -15,6 +15,7 @@ use surf::{
     Sample, Uncertain,
     link::{Answer, Link, Receiver, Refusal},
     replay::run_until_stalled,
+    watch::{Checks, Monitor},
 };
 
 /// Lets a plot hear a controller that has run for a minute. The temperature rises from 20 to 32
@@ -34,6 +35,14 @@ fn hear(plot: &mut Plot, fault: bool) {
     if fault {
         let sample = Sample::new(Instant::from_secs(61), Fault::NoTemperature);
         link.tx(FAN.fault).send(&sample);
+    }
+    // One that is over, and one that is not.
+    let checks = Checks::new().range(0.0, 31.0).jump(3.0).calm(1);
+    let mut monitor = Monitor::<f32>::new("thermometer", checks);
+    let warnings = link.tx(FAN.warnings);
+    for value in [20.0, 25.0, 26.0, 32.0, 33.0] {
+        let sample = Sample::new(Instant::from_secs(60), value);
+        monitor.check(&sample, |warning| warnings.send(&warning));
     }
     let mut bytes: Vec<u8> = vec![];
     let _ = run_until_stalled(pin!(link.run(&mut bytes)));
@@ -58,18 +67,22 @@ fn press(plot: &mut Plot, code: KeyCode) -> Option<Action> {
 #[test]
 fn everything_is_on_the_screen() {
     let mut plot = Plot::default();
-    assert!(screen(&plot, 80, 20)[18].contains("fan ?"));
+    assert!(screen(&plot, 80, 20)[17].contains("fan ?"));
     hear(&mut plot, false);
     let lines = screen(&plot, 80, 20);
-    assert!(lines[18].contains("fan ON") && !lines[18].contains("FAULT"));
+    assert!(lines[17].contains("fan ON") && !lines[18].contains("FAULT"));
     assert!(
-        lines[18].contains("32.0 C  starts above 27.0 C"),
+        lines[17].contains("32.0 C  starts above 27.0 C"),
         "{}",
-        lines[18]
+        lines[17]
     );
+    // The jump is over, and the range is not.
+    let warnings = "WARNING: thermometer Range";
+    assert!(screen(&plot, 80, 20)[18].contains(warnings));
+    assert!(!screen(&plot, 80, 20)[18].contains("Jump"));
     // The last 30 seconds, with whole steps of 5 degrees.
     assert!(
-        lines[17 - 1].contains("30") && lines[17 - 1].contains("60"),
+        lines[15].contains("30") && lines[15].contains("60"),
         "{lines:#?}"
     );
     assert!(lines[1].contains("35.0"));
@@ -119,7 +132,7 @@ fn answers_are_shown() {
     let mut plot = Plot::default();
     let mut shows = |answer: Answer<Option<f32>>, text: &str| {
         plot.peak(&answer);
-        let line = screen(&plot, 120, 20)[18].clone();
+        let line = screen(&plot, 120, 20)[17].clone();
         assert!(line.contains(text), "{line}");
     };
     shows(Answer::Done(Some(31.25)), "31.2 C");
