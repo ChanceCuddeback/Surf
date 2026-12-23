@@ -36,6 +36,7 @@ it has never seen.
 | a `Batch` | its readings, each at its own time |
 | a `Pose` | three arrows in space |
 | a `Scan`, a `Cloud` | points in space |
+| `Strip`s | images |
 | any other struct | its fields, one by one |
 | timestamps that may be off | the possible error in milliseconds |
 
@@ -120,6 +121,47 @@ This is only as good as the timestamps and poses. If the poses drift, so does th
 cloud has a single timestamp, so keep the packets short. A point takes 6 bytes before
 compression, or 8 with brightness, so a packet of 384 points needs a `FRAME` of 2560 bytes.
 
+## Cameras
+
+`surf::camera` sends images in strips of a few lines, and the viewer puts them together.
+
+```rust
+static LINK: Link<CriticalSectionRawMutex, 16_384, 3_072> = Link::new(1);
+
+let shot = Shot::new(320, 240, Pixels::Gray).with_line_time(Duration::from_micros(60));
+let tx = LINK.tx::<Strip>("camera").with(shot.codec());
+let start = camera.capture(&mut buffer).await;       // your driver
+shot.send(number, &Sample::new(start, &buffer), &tx, Duration::from_millis(50)).await;
+```
+
+**Images wait, everything else does not.** All channels share one buffer, and an image would
+push out the rest. So strips wait until there is room and a quarter of the buffer is still
+free. If that takes too long, the rest of the image is left out. The same works for
+any other large data, with `LinkTx::offer`. Only the task that sends the image waits.
+
+**If strips are missing,** the viewer shows the image with black gaps and says so. An
+incomplete JPEG is not shown.
+
+**Which format?** This much remains of a simulated image with 2 steps of noise in every
+number, without losing anything:
+
+| Format | Bytes per pixel | `FRAME` 512 | 1536 | 3072 |
+|---|---|---|---|---|
+| gray | 1 | 61% | 51% | 49% |
+| YUYV (color) | 2 | 62% | 54% | 51% |
+| RGB565 (color) | 2 | 80% | 75% | 73% |
+| RGB | 3 | 61% | 55% | 50% |
+
+- Most small cameras offer both YUYV and RGB565. Take YUYV.
+- Larger frames compress better, because each number is compared with the line above. They
+  cost stack: sending takes twice the size of a frame.
+- If the camera can deliver JPEG, take that for video. It loses some detail, but is much
+  smaller, and the chip has nothing to compress. Leave out `.with(shot.codec())` then.
+
+**Rolling shutter.** Most small cameras expose one line after the other. State the time per line,
+and each strip has the time of its first line. The viewer shows an image at the time of its
+first line and does not straighten it.
+
 ## What fits through the wire
 
 | Stream | Uncompressed |
@@ -131,9 +173,6 @@ compression, or 8 with brightness, so a packet of 384 points needs a `FRAME` of 
 
 USB at full speed, which most microcontrollers have, carries less than 1.5 MB/s. A serial
 port at 921 600 baud carries 0.09 MB/s.
-
-An image does not fit into the memory of many chips, and never into one frame of the link. So
-images will be sent in strips of a few lines, compressed one by one.
 
 ## Messages to the device
 

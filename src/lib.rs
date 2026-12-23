@@ -11,6 +11,8 @@ extern crate std;
 pub mod align;
 #[cfg(feature = "black-box")]
 pub mod black_box;
+#[cfg(feature = "stream")]
+pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;

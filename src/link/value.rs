@@ -28,8 +28,10 @@ pub enum Value {
     Text(String),
     /// Nothing, such as `None` or `()`.
     Empty,
-    /// An array, a tuple, a list or raw bytes.
+    /// An array, a tuple or a list.
     List(Vec<Value>),
+    /// Raw bytes.
+    Bytes(Vec<u8>),
     /// A struct.
     Struct {
         /// The name of the type, such as `Uncertain`.
@@ -242,10 +244,7 @@ impl Value {
                 let numbers = unpack(&schema.name, take_bytes(from)?)?;
                 Self::List(numbers.into_iter().map(Self::Number).collect())
             }
-            Ty::ByteArray => {
-                let bytes = take_bytes(from)?.to_vec();
-                Self::List(bytes.into_iter().map(|b| Self::Number(b.into())).collect())
-            }
+            Ty::ByteArray => Self::Bytes(take_bytes(from)?.to_vec()),
             Ty::Option(some) => match take::<u8>(from)? {
                 0 => Self::Empty,
                 1 => Self::take(some, from)?,

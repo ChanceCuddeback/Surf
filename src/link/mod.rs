@@ -25,6 +25,9 @@
 //! Sending puts a record into a buffer and returns. If the connection is too slow or not
 //! there, the oldest records are dropped, and the other side is told how many.
 //!
+//! For large data such as images there is [`LinkTx::offer`]. It waits for room instead of
+//! pushing out other records, but not forever.
+//!
 //! # The format
 //!
 //! It is the same in both directions, so that messages to the device can follow later. The
@@ -52,10 +55,10 @@ mod value;
 
 use core::{cell::RefCell, future::poll_fn, marker::PhantomData, task::Poll};
 
-use embassy_futures::select::select;
+use embassy_futures::select::{Either, select};
 use embassy_sync::{
     blocking_mutex::{Mutex, raw::RawMutex},
-    waitqueue::WakerRegistration,
+    waitqueue::{MultiWakerRegistration, WakerRegistration},
 };
 use embassy_time::{Duration, Instant, TICK_HZ, Timer};
 use embedded_io_async::Write;
@@ -109,6 +112,8 @@ struct State<const BYTES: usize, const CHANNELS: usize> {
     ring: Ring<BYTES>,
     channels: heapless::Vec<Announcement, CHANNELS>,
     sender: WakerRegistration,
+    /// Those who wait for room.
+    waiting: MultiWakerRegistration<4>,
     lost: u32,
     sequence: u16,
 }
@@ -150,6 +155,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 ring: Ring::new(),
                 channels: heapless::Vec::new(),
                 sender: WakerRegistration::new(),
+                waiting: MultiWakerRegistration::new(),
                 lost: 0,
                 sequence: 0,
             })),
@@ -273,6 +279,9 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                         size += RECORD_HEAD + length - 1;
                         records += 1;
                     }
+                    if records > 0 {
+                        state.waiting.wake();
+                    }
                 });
                 if size == HEAD {
                     select(self.something_to_send(), Timer::at(next)).await;
@@ -284,6 +293,23 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 }
             }
         }
+    }
+
+    /// Waits until a record of any size fits and a quarter of the buffer is still left for
+    /// others.
+    async fn room(&self) {
+        poll_fn(|cx| {
+            self.with(|state| {
+                let full = state.ring.length + RING_FRAME + FRAME + BYTES / 4;
+                if state.ring.length == 0 || full <= BYTES {
+                    Poll::Ready(())
+                } else {
+                    state.waiting.register(cx.waker());
+                    Poll::Pending
+                }
+            })
+        })
+        .await;
     }
 
     async fn something_to_send(&self) {
@@ -376,7 +402,8 @@ pub struct LinkTx<
     link: &'a Link<M, BYTES, FRAME, CHANNELS>,
     channel: u8,
     codec: C,
-    item: PhantomData<fn(T)>,
+    // So that a channel for `Strip<'static>` also takes shorter ones.
+    item: PhantomData<fn() -> T>,
 }
 
 impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
@@ -399,6 +426,32 @@ impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNE
         C: Codec,
     {
         self.link.send(self.channel, sample, &self.codec);
+    }
+
+    /// Sends one sample as soon as there is room, without pushing out what others have sent.
+    ///
+    /// Returns `false` if there is no room for as long as `patience`. The sample is then
+    /// dropped and counts as [lost](Link::lost).
+    pub async fn offer(&self, sample: &Sample<T>, patience: Duration) -> bool
+    where
+        T: Serialize,
+        C: Codec,
+    {
+        let room = matches!(
+            select(self.link.room(), Timer::after(patience)).await,
+            Either::First(())
+        );
+        if room {
+            self.send(sample);
+        } else {
+            self.link.lose(1);
+        }
+        room
+    }
+
+    /// The most bytes that a sample can have, including its timestamp.
+    pub const fn most(&self) -> usize {
+        Link::<M, BYTES, FRAME, CHANNELS>::DATA
     }
 }
 
