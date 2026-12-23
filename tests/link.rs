@@ -102,9 +102,10 @@ enum Seen {
     Damaged,
 }
 
-fn look(event: Event<'_>) -> Seen {
+/// `None` for what belongs to messages in the other direction.
+fn look(event: Event<'_>) -> Option<Seen> {
     let value = event.value();
-    match event {
+    Some(match event {
         Event::Started { version } => Seen::Started(version),
         Event::Opened(channel) => Seen::Opened(channel.name.clone()),
         Event::Sample {
@@ -121,12 +122,15 @@ fn look(event: Event<'_>) -> Seen {
         Event::Dropped(n) => Seen::Dropped(n),
         Event::Missing(n) => Seen::Missing(n),
         Event::Damaged => Seen::Damaged,
-    }
+        Event::Accepts(_) | Event::Clock { .. } | Event::Welcome { .. } | Event::Answer { .. } => {
+            return None;
+        }
+    })
 }
 
 fn receive(receiver: &mut Receiver, bytes: &[u8]) -> Vec<Seen> {
     let mut seen = vec![];
-    receiver.feed(bytes, |event| seen.push(look(event)));
+    receiver.feed(bytes, |event| seen.extend(look(event)));
     seen
 }
 

@@ -82,5 +82,5 @@ async fn film() {
 async fn main(spawner: Spawner) {
     spawner.spawn(film().unwrap());
     println!("The camera runs. Watch it with `cargo run -- tcp:127.0.0.1:9870` in `view`.");
-    LINK.run(&mut Port::open("127.0.0.1:9870")).await;
+    LINK.run(&mut Port::open("127.0.0.1:9870").0).await;
 }

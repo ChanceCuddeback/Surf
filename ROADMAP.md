@@ -153,7 +153,7 @@ The design is in [docs/STREAMING.md](docs/STREAMING.md).
    box.
 3. Lidar: point clouds, corrected for motion. **Done.** Not yet tried with a real scanner.
 4. Cameras: images in strips. **Done.** Not yet tried with a real camera.
-5. Messages to the device, with riders as the hooks.
+5. Messages to the device, with riders as the hooks. **Done.** Not yet tried on a chip.
 
 ## Later
 

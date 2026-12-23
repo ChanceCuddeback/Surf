@@ -1,31 +1,59 @@
-//! Stands in for a USB or serial port: whoever connects gets what is sent from then on.
+//! Stands in for a USB or serial port: whoever connects gets what is sent from then on, and can
+//! send something back.
 
 use std::{
     convert::Infallible,
-    io::Write as _,
+    io::{Read as _, Write as _},
     net::{TcpListener, TcpStream},
     sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     thread,
     time::Duration,
 };
 
-use embedded_io_async::{ErrorType, Write};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embedded_io_async::{ErrorType, Read, Write};
 
+/// What came in, in whole frames.
+static INCOMING: Channel<CriticalSectionRawMutex, Vec<u8>, 64> = Channel::new();
+
+/// The end of the port that sends.
 pub struct Port(Option<SyncSender<Vec<u8>>>);
 
+/// The end of the port that receives.
+pub struct Ear {
+    rest: Vec<u8>,
+}
+
 impl Port {
-    pub fn open(address: &str) -> Self {
+    pub fn open(address: &str) -> (Self, Ear) {
+        let ear = Ear { rest: vec![] };
         let listener = match TcpListener::bind(address) {
             Ok(listener) => listener,
             Err(error) => {
                 eprintln!("not streaming, because {address} is not available: {error}");
-                return Self(None);
+                return (Self(None), ear);
             }
         };
         println!("streaming to {address}");
         let (tx, rx) = sync_channel(256);
         thread::spawn(move || serve(&listener, &rx));
-        Self(Some(tx))
+        (Self(Some(tx)), ear)
+    }
+}
+
+/// Passes on whole frames, so that those of several viewers do not get mixed.
+fn hear(mut viewer: TcpStream) {
+    let (mut chunk, mut frames) = ([0; 1_024], vec![]);
+    while let Ok(size) = viewer.read(&mut chunk)
+        && size > 0
+    {
+        frames.extend(&chunk[..size]);
+        if let Some(end) = frames.iter().rposition(|byte| *byte == 0) {
+            // If the device is too slow, the viewer sends it again.
+            let _ = INCOMING.try_send(frames.drain(..=end).collect());
+        }
+        // Nobody sends frames that long.
+        frames.truncate(65_536);
     }
 }
 
@@ -36,6 +64,9 @@ fn serve(listener: &TcpListener, bytes: &Receiver<Vec<u8>>) {
         if let Ok((viewer, _)) = listener.accept()
             && viewer.set_nonblocking(false).is_ok()
         {
+            if let Ok(viewer) = viewer.try_clone() {
+                thread::spawn(move || hear(viewer));
+            }
             viewers.push(viewer);
         }
         match bytes.try_recv() {
@@ -62,5 +93,21 @@ impl Write for Port {
 
     async fn flush(&mut self) -> Result<(), Infallible> {
         Ok(())
+    }
+}
+
+impl ErrorType for Ear {
+    type Error = Infallible;
+}
+
+impl Read for Ear {
+    async fn read(&mut self, to: &mut [u8]) -> Result<usize, Infallible> {
+        while self.rest.is_empty() {
+            self.rest = INCOMING.receive().await;
+        }
+        let size = to.len().min(self.rest.len());
+        to[..size].copy_from_slice(&self.rest[..size]);
+        self.rest.drain(..size);
+        Ok(size)
     }
 }

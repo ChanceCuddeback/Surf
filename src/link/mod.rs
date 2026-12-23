@@ -28,10 +28,24 @@
 //! For large data such as images there is [`LinkTx::offer`]. It waits for room instead of
 //! pushing out other records, but not forever.
 //!
+//! # Messages to the device
+//!
+//! A computer can change a [`Setting`] or give [`Commands`]. Both arrive as a source for a
+//! rider. The computer sends them with `Remote`, which needs the
+//! `std` feature, or with the viewer.
+//!
+//! ```ignore
+//! static VALVE: Commands<CriticalSectionRawMutex, Valve> = Commands::new();
+//!
+//! launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
+//! select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+//! ```
+//!
+//! They are not encrypted, and anyone who can connect can send them.
+//!
 //! # The format
 //!
-//! It is the same in both directions, so that messages to the device can follow later. The
-//! stream consists of frames. Each one is encoded with COBS and ends with a zero byte, so a
+//! It is the same in both directions. The stream consists of frames. Each one is encoded with COBS and ends with a zero byte, so a
 //! receiver that joins late or loses bytes finds the start of the next one. Inside:
 //!
 //! | Bytes | Meaning |
@@ -48,12 +62,20 @@
 //! Channel 255 carries messages about the stream itself. Receivers skip those that they do not
 //! know, which leaves room for more kinds.
 
+mod inbox;
 #[cfg(feature = "std")]
 mod receiver;
 #[cfg(feature = "std")]
+mod remote;
+#[cfg(feature = "std")]
 mod value;
 
-use core::{cell::RefCell, future::poll_fn, marker::PhantomData, task::Poll};
+use core::{
+    cell::RefCell,
+    future::poll_fn,
+    marker::PhantomData,
+    task::{Poll, Waker},
+};
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::{
@@ -61,9 +83,9 @@ use embassy_sync::{
     waitqueue::{MultiWakerRegistration, WakerRegistration},
 };
 use embassy_time::{Duration, Instant, TICK_HZ, Timer};
-use embedded_io_async::Write;
+use embedded_io_async::{Read, Write};
 use postcard_schema::{Schema, schema::NamedType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Sample, Sink,
@@ -71,8 +93,12 @@ use crate::{
     codec::{Codec, Plain},
     ring::{FRAME as RING_FRAME, Ring, frame},
 };
+use inbox::Envelope;
+pub use inbox::{Commands, Inbox, Kind, Order, Outcome, Setting, Ticket};
 #[cfg(feature = "std")]
-pub use receiver::{Channel, Event, Receiver};
+pub use receiver::{Channel, Event, Input, Receiver};
+#[cfg(feature = "std")]
+pub use remote::{Answer, Receipt, Refusal, Remote, Reply, SendError};
 #[cfg(feature = "std")]
 pub use value::Value;
 
@@ -100,6 +126,74 @@ enum Control<'a> {
     },
     /// How many records were dropped since the start.
     Lost(u32),
+    /// What an input answers. It comes before the input itself.
+    Answers {
+        input: u8,
+        schema: &'static NamedType,
+    },
+    /// What an input takes.
+    Input {
+        input: u8,
+        name: &'a str,
+        kind: Kind,
+        schema: &'static NamedType,
+    },
+    /// A computer may send messages, with this `since` and in frames of up to `room` bytes.
+    Welcome {
+        client: u32,
+        since: u64,
+        now: u64,
+        room: u32,
+    },
+    /// What became of a message. The answer comes behind it.
+    Answer {
+        client: u32,
+        input: u8,
+        number: u32,
+        outcome: Outcome,
+    },
+}
+
+/// Messages to the device about the stream itself. New ones go at the end.
+#[derive(Serialize, Deserialize)]
+enum Request {
+    /// Asks to be allowed to send. `client` is picked at random.
+    Join { client: u32 },
+}
+
+/// How many computers can send messages at the same time.
+const CLIENTS: usize = 4;
+
+/// A computer that has joined.
+#[derive(Clone, Copy)]
+struct Client {
+    client: u32,
+    /// When it joined. After a restart of the device this is different, so that nothing from
+    /// before is accepted.
+    since: u64,
+    /// When it was last heard.
+    heard: Instant,
+}
+
+/// Something to tell a computer right away.
+#[derive(Clone, Copy)]
+enum Note {
+    Welcome {
+        client: u32,
+        since: u64,
+    },
+    Outcome {
+        client: u32,
+        input: u8,
+        number: u32,
+        outcome: Outcome,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct Entrance {
+    name: &'static str,
+    inbox: &'static dyn Inbox,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +210,19 @@ struct State<const BYTES: usize, const CHANNELS: usize> {
     waiting: MultiWakerRegistration<4>,
     lost: u32,
     sequence: u16,
+    inputs: heapless::Vec<Entrance, CHANNELS>,
+    clients: heapless::Vec<Client, CLIENTS>,
+    /// If it is full, the computers have to ask again.
+    notes: heapless::Deque<Note, 8>,
+    /// The longest frame that can be received.
+    room: u32,
+}
+
+impl<const BYTES: usize, const CHANNELS: usize> State<BYTES, CHANNELS> {
+    fn note(&mut self, note: Note) {
+        let _ = self.notes.push_back(note);
+        self.sender.wake();
+    }
 }
 
 /// A connection to a computer. See the [module docs](self).
@@ -158,6 +265,10 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 waiting: MultiWakerRegistration::new(),
                 lost: 0,
                 sequence: 0,
+                inputs: heapless::Vec::new(),
+                clients: heapless::Vec::new(),
+                notes: heapless::Deque::new(),
+                room: 0,
             })),
             version,
         }
@@ -202,6 +313,212 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             codec: Plain,
             item: PhantomData,
         }
+    }
+
+    /// Opens an input, so that a computer can send messages to `inbox`. Gives it back as the
+    /// source for a rider.
+    ///
+    /// The names of inputs and channels do not get into each other's way, so a setting and
+    /// a channel that shows it can have the same name. [`listen`](Self::listen) has to run.
+    ///
+    /// # Panics
+    ///
+    /// If there are more inputs than `CHANNELS`, or if the description of a type does not fit
+    /// into a frame.
+    pub fn rx<I: Inbox>(&self, name: &'static str, inbox: &'static I) -> &'static I {
+        let input = self.with(|state| {
+            let input = state.inputs.len() as u8;
+            let added = state.inputs.push(Entrance { name, inbox });
+            added.is_ok().then_some(input)
+        });
+        let input = input.expect("more inputs than this `Link` has");
+        let (a, b) = Self::invitation(input, name, inbox);
+        for description in [a, b] {
+            assert!(
+                postcard::to_slice(&description, &mut [0; FRAME][..Self::DATA]).is_ok(),
+                "the type is too complex to be described in one frame"
+            );
+        }
+        inbox
+    }
+
+    fn invitation<'a>(
+        input: u8,
+        name: &'a str,
+        inbox: &'static dyn Inbox,
+    ) -> (Control<'a>, Control<'a>) {
+        let inbox::Description {
+            kind,
+            schema,
+            answer,
+        } = inbox.describe();
+        let answers = Control::Answers {
+            input,
+            schema: answer,
+        };
+        let takes = Control::Input {
+            input,
+            name,
+            kind,
+            schema,
+        };
+        (answers, takes)
+    }
+
+    /// Receives messages for all inputs, until the connection ends or fails.
+    ///
+    /// Let it run next to [`run`](Self::run), which sends the answers. `buffer` has to be as
+    /// large as the largest message, plus 48 bytes.
+    ///
+    /// ```ignore
+    /// select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+    /// ```
+    pub async fn listen<R: Read>(&self, mut from: R, buffer: &mut [u8]) -> Result<(), R::Error> {
+        self.with(|state| state.room = buffer.len() as u32);
+        let mut chunk = [0; 64];
+        let (mut size, mut overlong) = (0, false);
+        loop {
+            let read = from.read(&mut chunk).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            for &byte in &chunk[..read] {
+                if byte == 0 {
+                    if size > 0 && !overlong {
+                        // Damaged frames are ignored, since the computer sends them again.
+                        let _ = self.hear(&mut buffer[..size]);
+                    }
+                    (size, overlong) = (0, false);
+                } else if let Some(to) = buffer.get_mut(size) {
+                    *to = byte;
+                    size += 1;
+                } else {
+                    overlong = true;
+                }
+            }
+        }
+    }
+
+    /// Takes a frame apart. `None` if it is damaged.
+    fn hear(&self, encoded: &mut [u8]) -> Option<()> {
+        let size = cobs::decode_in_place(encoded).ok()?;
+        let (frame, sum) = encoded.get(..size)?.split_last_chunk::<CHECK>()?;
+        if CHECKSUM.checksum(frame) != u32::from_le_bytes(*sum) {
+            return None;
+        }
+        let (&[format, _, _], mut records) = frame.split_first_chunk::<HEAD>()?;
+        if format != FORMAT {
+            return None;
+        }
+        while let Some((&[input, codec, a, b], rest)) = records.split_first_chunk::<RECORD_HEAD>() {
+            let (data, rest) = rest.split_at_checked(u16::from_le_bytes([a, b]).into())?;
+            records = rest;
+            if codec != 0 {
+                continue;
+            }
+            if input == CONTROL {
+                if let Ok(Request::Join { client }) = postcard::from_bytes(data) {
+                    self.join(client);
+                }
+            } else if let Ok((envelope, data)) = postcard::take_from_bytes(data) {
+                self.deliver(input, &envelope, data);
+            }
+        }
+        Some(())
+    }
+
+    fn join(&self, client: u32) {
+        let heard = Instant::now();
+        self.with(|state| {
+            let known = state.clients.iter_mut().find(|c| c.client == client);
+            let since = if let Some(known) = known {
+                known.heard = heard;
+                known.since
+            } else {
+                if state.clients.is_full() {
+                    // Whoever was silent for longest can join again.
+                    let clients = state.clients.iter().enumerate();
+                    let oldest = clients.min_by_key(|(_, c)| c.heard).map(|(i, _)| i);
+                    state.clients.swap_remove(oldest.unwrap_or(0));
+                }
+                let since = heard.as_ticks();
+                let _ = state.clients.push(Client {
+                    client,
+                    since,
+                    heard,
+                });
+                since
+            };
+            state.note(Note::Welcome { client, since });
+        });
+    }
+
+    fn deliver(&self, input: u8, envelope: &Envelope, data: &[u8]) {
+        let now = Instant::now();
+        let (client, number) = (envelope.client, envelope.number);
+        let known = |c: &&mut Client| (c.client, c.since) == (client, envelope.since);
+        let entrance = self.with(|state| {
+            let known = state.clients.iter_mut().find(known)?;
+            known.heard = now;
+            Some(state.inputs.get(usize::from(input)).copied())
+        });
+        let outcome = match entrance {
+            None => Some(Outcome::Unwelcome),
+            Some(None) => Some(Outcome::Invalid),
+            Some(Some(entrance)) => entrance.inbox.take(envelope, data, now),
+        };
+        if let Some(outcome) = outcome {
+            let note = Note::Outcome {
+                client,
+                input,
+                number,
+                outcome,
+            };
+            self.with(|state| state.note(note));
+        }
+    }
+
+    /// Sends what computers wait for.
+    async fn reply<W: Write>(&self, out: &mut W) -> Result<(), W::Error> {
+        while let Some((note, room)) = self.with(|s| Some((s.notes.pop_front()?, s.room))) {
+            let message = match note {
+                Note::Welcome { client, since } => Control::Welcome {
+                    client,
+                    since,
+                    now: Instant::now().as_ticks(),
+                    room,
+                },
+                Note::Outcome {
+                    client,
+                    input,
+                    number,
+                    outcome,
+                } => Control::Answer {
+                    client,
+                    input,
+                    number,
+                    outcome,
+                },
+            };
+            self.control(out, &message).await?;
+        }
+        for input in 0..CHANNELS {
+            let Some(entrance) = self.with(|state| state.inputs.get(input).copied()) else {
+                break;
+            };
+            let write = |to: &mut [u8]| entrance.inbox.answer(input as u8, to);
+            while entrance.inbox.due(None) && self.control_with(out, write).await? {}
+        }
+        Ok(())
+    }
+
+    /// Whether a computer waits for something. If not, wakes `waker` when one does.
+    fn reply_due(&self, waker: &Waker) -> bool {
+        // All of them, so that each one knows whom to wake.
+        let answers = (0..CHANNELS)
+            .map_while(|i| self.with(|state| state.inputs.get(i).copied()))
+            .fold(false, |due, entrance| entrance.inbox.due(Some(waker)) | due);
+        answers | self.with(|state| !state.notes.is_empty())
     }
 
     /// Records that were dropped because the connection could not keep up, or because they did
@@ -261,6 +578,9 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             }
             let next = Instant::now() + ANNOUNCE;
             while Instant::now() < next {
+                if let Err(error) = self.reply(&mut out).await {
+                    return error;
+                }
                 let mut plain = [0; FRAME];
                 let mut size = HEAD;
                 let mut records = 0;
@@ -316,12 +636,12 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         poll_fn(|cx| {
             self.with(|state| {
                 state.sender.register(cx.waker());
-                if state.ring.length > 0 {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
+            });
+            if self.reply_due(cx.waker()) || self.with(|state| state.ring.length > 0) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
         })
         .await;
     }
@@ -348,18 +668,40 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             };
             self.control(out, &description).await?;
         }
+        for input in 0..CHANNELS {
+            let Some(Entrance { name, inbox }) =
+                self.with(|state| state.inputs.get(input).copied())
+            else {
+                break;
+            };
+            let (answers, takes) = Self::invitation(input as u8, name, inbox);
+            self.control(out, &answers).await?;
+            self.control(out, &takes).await?;
+        }
         Ok(())
     }
 
     async fn control<W: Write>(&self, out: &mut W, message: &Control<'_>) -> Result<(), W::Error> {
+        // `tx` and `rx` made sure that descriptions fit, and the others are small.
+        let write = |to: &mut [u8]| postcard::to_slice(message, to).ok().map(|data| data.len());
+        self.control_with(out, write).await.map(|_| ())
+    }
+
+    /// Sends the message that `message` writes. Returns `false` if there was none.
+    async fn control_with<W: Write>(
+        &self,
+        out: &mut W,
+        message: impl FnOnce(&mut [u8]) -> Option<usize>,
+    ) -> Result<bool, W::Error> {
         let mut plain = [0; FRAME];
         let start = HEAD + RECORD_HEAD;
-        // `tx` made sure that descriptions fit, and the others are small.
-        let data = postcard::to_slice(message, &mut plain[start..start + Self::DATA]);
-        let size = data.map_or(0, |data| data.len());
+        let Some(size) = message(&mut plain[start..start + Self::DATA]) else {
+            return Ok(false);
+        };
         let [a, b] = (size as u16).to_le_bytes();
         plain[HEAD..start].copy_from_slice(&[CONTROL, 0, a, b]);
-        self.write(out, &mut plain, start + size).await
+        self.write(out, &mut plain, start + size).await?;
+        Ok(true)
     }
 
     /// Completes a frame of `size` bytes and writes it.
@@ -464,5 +806,46 @@ where
 {
     async fn put(&mut self, sample: Sample<T>) {
         self.send(&sample);
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+
+    use super::*;
+
+    #[test]
+    fn the_quietest_computer_has_to_join_again() {
+        let link = Link::<NoopRawMutex, 512>::new(1);
+        let since = |client: u32| {
+            link.with(|state| {
+                let client = state.clients.iter().find(|c| c.client == client);
+                client.map(|c| c.since)
+            })
+        };
+        let step = || embassy_time::MockDriver::get().advance(Duration::from_millis(1));
+        for client in 1..=4 {
+            link.join(client);
+            step();
+        }
+        // The first one is the oldest, but it still sends messages.
+        let first = since(1);
+        let envelope = Envelope {
+            client: 1,
+            since: first.unwrap(),
+            number: 1,
+            deadline: 0,
+        };
+        link.deliver(0, &envelope, &[]);
+        step();
+        link.join(5);
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(|c| since(c).is_some()),
+            [true, false, true, true, true]
+        );
+        // Joining twice changes nothing.
+        link.join(1);
+        assert_eq!(since(1), first);
     }
 }
