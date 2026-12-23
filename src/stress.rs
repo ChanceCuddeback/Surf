@@ -47,8 +47,9 @@
 //! # What is not covered
 //!
 //! The disturbances change the data and its order, not the moment at which it reaches your
-//! riders. Logic that depends on the clock itself, such as a
-//! [`Watchdog`](crate::time::Watchdog), sees no difference.
+//! riders. For logic that depends on the clock itself, such as a
+//! [`Watchdog`](crate::time::Watchdog) or a [time limit](crate::halt::Guarded::within), play
+//! the disturbed recording with [`OnTime`](crate::replay::OnTime) on a mock clock.
 //!
 //! The pipeline is not told that anything is wrong: timing errors stated in the samples
 //! stay as they were.

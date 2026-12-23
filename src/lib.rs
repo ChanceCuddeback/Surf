@@ -10,6 +10,7 @@ extern crate std;
 
 pub mod align;
 pub mod clock;
+pub mod halt;
 #[cfg(feature = "nalgebra")]
 pub mod health;
 mod interpolate;

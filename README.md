@@ -189,6 +189,34 @@ It can also lose samples, cut gaps, freeze values, reorder, drift the clock, and
 noise, offsets and glitches. A margin is evidence from the runs that were made, not a
 guarantee.
 
+## Turning everything off
+
+A `Halt` is a latch that any code can trip, including an interrupt. Guarded riders then drop
+whatever they are doing, even a write that is stuck, and make their output safe:
+
+```rust,ignore
+static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new(); // guards 1 rider
+
+impl SafeState for Heater {
+    async fn make_safe(&mut self) {
+        self.pin.set_low();
+    }
+}
+
+launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+    .guarded_by(&HALT)
+    .within(Duration::from_millis(500), Fault::NoDemand)); // off if commands stop
+
+HALT.trip(Fault::TooHot);
+```
+
+`HALT.supervise` feeds a hardware watchdog for as long as all guarded riders respond and,
+after a fault, only if all of them have reported that they are safe.
+
+This is not a certified safety system. Read
+[docs/SAFE_SHUTDOWN.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/SAFE_SHUTDOWN.md)
+before you rely on it.
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -216,6 +244,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
+- **Safe shutdown** through `Halt`, with time limits and supervision.
 - **Replay:** run a whole lineup against recorded data on your computer, and `stress` to
   find out how much trouble it can take.
 

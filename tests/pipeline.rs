@@ -137,6 +137,71 @@ fn block_waits_for_room() {
     assert!(run_until_stalled(pin!(tx.put(2))).is_pending());
 }
 
+/// Polls futures like an executor with one task each, until all of them sleep. Returns how
+/// many polls that took and how many finished, or `None` if they never sleep.
+fn polls_until_asleep(
+    mut tasks: Vec<std::pin::Pin<Box<dyn Future<Output = ()> + '_>>>,
+) -> Option<(u32, usize)> {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
+    struct Flag(AtomicBool);
+    impl std::task::Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let flags: Vec<_> = tasks
+        .iter()
+        .map(|_| Arc::new(Flag(AtomicBool::new(true))))
+        .collect();
+    let mut done = vec![false; tasks.len()];
+    for polls in 0..1_000 {
+        let ready = |i: &usize| !done[*i] && flags[*i].0.swap(false, Ordering::SeqCst);
+        let Some(i) = (0..tasks.len()).find(ready) else {
+            return Some((polls, done.iter().filter(|done| **done).count()));
+        };
+        let waker = Waker::from(flags[i].clone());
+        done[i] = matches!(
+            tasks[i].as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(())
+        );
+    }
+    None
+}
+
+#[test]
+fn idle_riders_on_one_queue_let_the_processor_sleep() {
+    let wave = Queue::<M, u32, 1>::new();
+    let receive = || async { _ = wave.rx().next().await };
+    let idle: Vec<_> = (0..4).map(|_| Box::pin(receive()) as _).collect();
+    assert_eq!(polls_until_asleep(idle), Some((4, 0)));
+
+    // They wake up when something arrives. The receivers fall asleep before it is sent.
+    let mut late: Vec<_> = (0..2).map(|_| Box::pin(receive()) as _).collect();
+    late.extend((0..2).map(|_| Box::pin(async { wave.tx(Overflow::Block).put(1).await }) as _));
+    assert_eq!(polls_until_asleep(late).unwrap().1, 4);
+
+    // The same for senders that wait for room.
+    block_on(wave.tx(Overflow::Block).put(0));
+    let send = || async { wave.tx(Overflow::Block).put(1).await };
+    let blocked: Vec<_> = (0..4).map(|_| Box::pin(send()) as _).collect();
+    assert_eq!(polls_until_asleep(blocked), Some((4, 0)));
+
+    // And they do wake up. One item is waiting, so three senders and four receivers all finish.
+    let mut mixed: Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>> = vec![];
+    mixed.extend((0..3).map(|_| Box::pin(send()) as _));
+    mixed.extend((0..4).map(|_| Box::pin(receive()) as _));
+    let (_, finished) = polls_until_asleep(mixed).unwrap();
+    assert_eq!(finished, 7);
+    let empty = run_until_stalled(pin!(wave.rx().next())).is_pending();
+    assert!(empty, "four items went in, and four came out");
+}
+
 #[test]
 fn queue_delivers_each_item_once_and_applies_its_policy() {
     let wave = Queue::<M, u32, 2>::new();

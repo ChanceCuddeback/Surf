@@ -1,0 +1,495 @@
+//! Turn everything off when something goes wrong, and know that it is off.
+//!
+//! A [`Halt`] is a latch: anything can set it, once, and it stays set. A rider that is
+//! [guarded](Rider::guarded_by) by it stops at once when that happens, drops whatever it was
+//! doing and puts its output into a safe state.
+//!
+//! ```ignore
+//! static HALT: Halt<CriticalSectionRawMutex, Fault, 1> = Halt::new();
+//!
+//! impl SafeState for Heater {
+//!     async fn make_safe(&mut self) {
+//!         self.pin.set_low();
+//!     }
+//! }
+//!
+//! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx().unwrap(), Pass, heater)
+//!     .guarded_by(&HALT)
+//!     .within(Duration::from_millis(500), Fault::NoDemand));
+//!
+//! // From any rider, function or interrupt:
+//! HALT.trip(Fault::TooHot);
+//! ```
+//!
+//! Riders that are not guarded keep running, so that logging survives a fault.
+//!
+//! # Four layers
+//!
+//! No single mechanism catches everything. Use as many as the danger calls for:
+//!
+//! 1. **[`Halt::trip`]** for faults that your code notices.
+//! 2. **[`Guarded::within`]** for commands that stop coming, whatever the reason.
+//! 3. **[`Halt::supervise`]** with the chip's hardware watchdog, for code that hangs.
+//! 4. **Wiring** for all the rest: outputs that are off unless driven, and a way to cut the
+//!    power that needs no software.
+//!
+//! A panic stops every rider at once, so nothing here helps. Switch the pins off directly
+//! in your panic handler and reset the chip.
+//!
+//! This is not a certified safety system. Where people can get hurt, layer 4 is not
+//! optional.
+//!
+//! # Starting again
+//!
+//! There is no way to clear a `Halt`. Reset the chip, which puts everything into a known
+//! state.
+//!
+//! # How fast it is
+//!
+//! A rider reacts the next time it gets the processor. That can take as long as the
+//! longest computation of any rider on the same executor. If that is too slow, run the
+//! guarded riders on an interrupt executor with a higher priority.
+
+use core::{
+    cell::RefCell,
+    fmt,
+    future::{pending, poll_fn},
+    pin::pin,
+    task::{Context, Poll},
+};
+
+use embassy_futures::{
+    join::join,
+    select::{Either, select},
+};
+use embassy_sync::{
+    blocking_mutex::{Mutex, raw::RawMutex},
+    waitqueue::WakerRegistration,
+};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+
+use crate::{Ride, Rider, Sample, Sink, Source};
+
+/// An output that knows how to be harmless.
+///
+/// This is not implemented for waves, on purpose. If a rider only passes commands on, guarding
+/// it would leave the actuator behind the wave in its last state. Guard the rider that
+/// holds the actuator.
+pub trait SafeState {
+    /// Puts the output into its safe state.
+    ///
+    /// The last [`put`](Sink::put) may have been cut off at any `.await`, so this has to
+    /// work from any state. Reset a bus before using it, for example.
+    ///
+    /// Safe is not always off. A cooling fan is probably safest at full speed.
+    async fn make_safe(&mut self);
+}
+
+/// Makes both safe at the same time, so that one that hangs does not hold up the other.
+impl<A: SafeState, B: SafeState> SafeState for (A, B) {
+    async fn make_safe(&mut self) {
+        join(self.0.make_safe(), self.1.make_safe()).await;
+    }
+}
+
+/// Some riders have not reported that their output is safe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct NotSafe {
+    /// How many.
+    pub riders: usize,
+}
+
+impl fmt::Display for NotSafe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} guarded riders are not known to be safe", self.riders)
+    }
+}
+
+impl core::error::Error for NotSafe {}
+
+/// What a [`Halt`] knows about one guarded rider.
+struct Seat {
+    waker: WakerRegistration,
+    /// The last roll call it answered.
+    answered: u32,
+    safe: bool,
+}
+
+struct State<F, const RIDERS: usize> {
+    cause: Option<F>,
+    /// How many seats are taken.
+    taken: usize,
+    seats: [Seat; RIDERS],
+    /// Counts the roll calls of [`Halt::supervise`].
+    call: u32,
+    supervisor: WakerRegistration,
+    /// Whoever waits in [`Halt::tripped`].
+    witness: WakerRegistration,
+}
+
+impl<F, const RIDERS: usize> State<F, RIDERS> {
+    fn wake_riders(&mut self) {
+        for seat in &mut self.seats {
+            seat.waker.wake();
+        }
+    }
+
+    fn unsafe_riders(&self) -> usize {
+        self.seats.iter().filter(|seat| !seat.safe).count()
+    }
+}
+
+/// A latch that stops every rider guarded by it. See the [module docs](self).
+///
+/// `F` is your type for the cause of a fault.
+///
+/// `RIDERS` is the exact number of riders it guards. If one of them never starts, the system
+/// can never be confirmed as safe, which is the right answer.
+///
+/// `M` should be `CriticalSectionRawMutex` if an interrupt or another executor can trip it.
+pub struct Halt<M: RawMutex, F, const RIDERS: usize> {
+    state: Mutex<M, RefCell<State<F, RIDERS>>>,
+}
+
+impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
+    /// A latch that is not set.
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new(RefCell::new(State {
+                cause: None,
+                taken: 0,
+                seats: [const {
+                    Seat {
+                        waker: WakerRegistration::new(),
+                        answered: 0,
+                        safe: false,
+                    }
+                }; RIDERS],
+                call: 0,
+                supervisor: WakerRegistration::new(),
+                witness: WakerRegistration::new(),
+            })),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut State<F, RIDERS>) -> R) -> R {
+        self.state.lock(|state| f(&mut state.borrow_mut()))
+    }
+
+    /// Stops every guarded rider. Never waits, and works from interrupts.
+    ///
+    /// Only the first cause is kept, since the ones that follow are often consequences.
+    /// Returns whether this was the first.
+    pub fn trip(&self, cause: F) -> bool {
+        self.with(|state| {
+            if state.cause.is_some() {
+                return false;
+            }
+            state.cause = Some(cause);
+            state.wake_riders();
+            state.supervisor.wake();
+            state.witness.wake();
+            true
+        })
+    }
+
+    /// Why it was tripped, or `None` if it was not.
+    pub fn cause(&self) -> Option<F> {
+        self.with(|state| state.cause.clone())
+    }
+
+    /// Waits until it is tripped and returns the cause, for instance to log it.
+    ///
+    /// Only one task may wait here at a time. [`supervise`](Self::supervise) does not count.
+    pub async fn tripped(&self) -> F {
+        poll_fn(|cx| {
+            self.with(|state| {
+                state.witness.register(cx.waker());
+                state.cause.clone().map_or(Poll::Pending, Poll::Ready)
+            })
+        })
+        .await
+    }
+
+    /// Checks that every guarded rider has reported a safe output, and waits up to `limit` for
+    /// that.
+    ///
+    /// Call it after a trip. If it fails, something is stuck, and the only thing left to do
+    /// is to reset the chip. [`supervise`](Self::supervise) does this for you, so use one or
+    /// the other.
+    pub async fn all_safe_within(&self, limit: Duration) -> Result<(), NotSafe> {
+        let all_safe = poll_fn(|cx| {
+            self.with(|state| {
+                state.supervisor.register(cx.waker());
+                match state.unsafe_riders() {
+                    0 => Poll::Ready(()),
+                    _ => Poll::Pending,
+                }
+            })
+        });
+        with_timeout(limit, all_safe).await.map_err(|_| NotSafe {
+            riders: self.with(|state| state.unsafe_riders()),
+        })
+    }
+
+    /// Feeds a hardware watchdog for as long as everything is under control.
+    ///
+    /// - While running, it calls `feed` once per `every`, but only if every guarded rider has
+    ///   answered a roll call since the last time. A rider that hangs or gets no processor
+    ///   time cannot answer. Then the latch is tripped with the cause `stuck`.
+    /// - After a trip, all riders have to be safe within `limit`. Then it goes on feeding, so
+    ///   that the system stays up and can report what happened.
+    /// - If they are not, it stops feeding and returns. Reset the chip, or let the hardware
+    ///   watchdog do it.
+    ///
+    /// Set the hardware watchdog to more than `every + limit`. Launch all guarded riders before
+    /// this, because one that is missing counts as stuck.
+    pub async fn supervise(
+        &self,
+        every: Duration,
+        limit: Duration,
+        stuck: F,
+        mut feed: impl FnMut(),
+    ) -> NotSafe {
+        loop {
+            feed();
+            self.with(|state| {
+                state.call = state.call.wrapping_add(1);
+                state.wake_riders();
+            });
+            let tripped = poll_fn(|cx| {
+                self.with(|state| {
+                    state.supervisor.register(cx.waker());
+                    match state.cause {
+                        Some(_) => Poll::Ready(()),
+                        None => Poll::Pending,
+                    }
+                })
+            });
+            if let Either::Second(()) = select(tripped, Timer::after(every)).await {
+                let answered = |state: &mut State<F, RIDERS>| {
+                    state.seats.iter().all(|seat| seat.answered == state.call)
+                };
+                if self.with(answered) {
+                    continue;
+                }
+                self.trip(stuck.clone());
+            }
+            if let Err(not_safe) = self.all_safe_within(limit).await {
+                return not_safe;
+            }
+            loop {
+                feed();
+                Timer::after(every).await;
+            }
+        }
+    }
+
+    /// Takes a seat for a rider.
+    fn sit(&self) -> usize {
+        let seat = self.with(|state| {
+            let seat = state.taken;
+            state.taken += 1;
+            seat
+        });
+        assert!(
+            seat < RIDERS,
+            "more riders are guarded than this `Halt` has"
+        );
+        seat
+    }
+
+    /// Checks for a trip on behalf of a rider, and answers the roll call.
+    fn poll_rider(&self, seat: usize, cx: &mut Context<'_>) -> Poll<()> {
+        self.with(|state| {
+            let call = state.call;
+            let tripped = state.cause.is_some();
+            let seat = &mut state.seats[seat];
+            seat.answered = call;
+            seat.waker.register(cx.waker());
+            if tripped {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+    }
+
+    fn report_safe(&self, seat: usize) {
+        self.with(|state| {
+            state.seats[seat].safe = true;
+            state.supervisor.wake();
+        });
+    }
+}
+
+impl<M: RawMutex, F: Clone, const RIDERS: usize> Default for Halt<M, F, RIDERS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Every item trips the latch, so a rider's decision can end here.
+impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<F> for &Halt<M, F, RIDERS> {
+    async fn put(&mut self, cause: F) {
+        self.trip(cause);
+    }
+}
+
+impl<M: RawMutex, F: Clone, const RIDERS: usize> Sink<Sample<F>> for &Halt<M, F, RIDERS> {
+    async fn put(&mut self, cause: Sample<F>) {
+        self.trip(cause.value);
+    }
+}
+
+/// A rider that stops when a [`Halt`] is tripped. Made by [`Rider::guarded_by`].
+pub struct Guarded<'a, I, R, O, M: RawMutex, F, const RIDERS: usize> {
+    rider: Rider<I, R, O>,
+    halt: &'a Halt<M, F, RIDERS>,
+    seat: usize,
+    limit: Option<(Duration, F)>,
+}
+
+/// Why a guarded rider has to stop.
+enum Stop {
+    Tripped,
+    TooLate,
+}
+
+impl<I, R, O> Rider<I, R, O>
+where
+    I: Source,
+    R: Ride<I::Item>,
+    O: Sink<R::Out> + SafeState,
+{
+    /// Makes this rider stop and call [`SafeState::make_safe`] when `halt` is tripped.
+    ///
+    /// # Panics
+    ///
+    /// If `halt` already guards as many riders as it was made for.
+    pub fn guarded_by<M: RawMutex, F: Clone, const RIDERS: usize>(
+        self,
+        halt: &Halt<M, F, RIDERS>,
+    ) -> Guarded<'_, I, R, O, M, F, RIDERS> {
+        Guarded {
+            seat: halt.sit(),
+            rider: self,
+            halt,
+            limit: None,
+        }
+    }
+}
+
+impl<I, R, O, M, F, const RIDERS: usize> Guarded<'_, I, R, O, M, F, RIDERS>
+where
+    I: Source,
+    R: Ride<I::Item>,
+    O: Sink<R::Out> + SafeState,
+    M: RawMutex,
+    F: Clone,
+{
+    /// Trips the latch with `cause` if this rider goes longer than `limit` without finishing
+    /// an item. Recommended for anything that heats, moves or charges.
+    ///
+    /// It catches an input that has gone silent as well as an output that is stuck. Nothing is
+    /// counted until the first item arrives, because the output has not been switched on
+    /// before that.
+    ///
+    /// The input has to come regularly for this to work. A decision that only reports changes
+    /// can be silent for hours, so send its state periodically. And let the commands come
+    /// through a [`Latest`](crate::wave::Latest), so that an old one is never carried out
+    /// after a newer one exists.
+    pub fn within(mut self, limit: Duration, cause: F) -> Self {
+        self.limit = Some((limit, cause));
+        self
+    }
+
+    /// Rides until the latch is tripped, makes the output safe and then rests forever.
+    ///
+    /// It never returns and never drops the output, since dropping a pin can change its
+    /// level.
+    pub async fn run(mut self) -> ! {
+        if let Stop::TooLate = self.ride().await
+            && let Some((_, cause)) = &self.limit
+        {
+            self.halt.trip(cause.clone());
+        }
+        self.rider.output.make_safe().await;
+        self.halt.report_safe(self.seat);
+        pending().await
+    }
+
+    async fn ride(&mut self) -> Stop {
+        let Self {
+            rider:
+                Rider {
+                    input,
+                    logic,
+                    output,
+                },
+            halt,
+            seat,
+            limit,
+        } = self;
+        let mut deadline = None;
+        loop {
+            let watch = Watch {
+                halt,
+                seat: *seat,
+                deadline,
+            };
+            let item = match watch.during(input.next()).await {
+                Ok(item) => item,
+                Err(stop) => return stop,
+            };
+            // The first item starts the clock.
+            let limit = limit.as_ref().map(|(limit, _)| *limit);
+            let deadline_now = deadline.or_else(|| limit.map(|limit| Instant::now() + limit));
+            let watch = Watch {
+                deadline: deadline_now,
+                ..watch
+            };
+            if let Some(out) = logic.ride(item)
+                && let Err(stop) = watch.during(output.put(out)).await
+            {
+                return stop;
+            }
+            deadline = limit.map(|limit| Instant::now() + limit);
+        }
+    }
+}
+
+/// What ends a guarded rider's work early.
+struct Watch<'a, M: RawMutex, F, const RIDERS: usize> {
+    halt: &'a Halt<M, F, RIDERS>,
+    seat: usize,
+    deadline: Option<Instant>,
+}
+
+impl<M: RawMutex, F: Clone, const RIDERS: usize> Watch<'_, M, F, RIDERS> {
+    /// Runs `work`, unless there is a reason to stop. The reasons are checked first, so work
+    /// that is ready at the same moment does not get through.
+    async fn during<T>(&self, work: impl Future<Output = T>) -> Result<T, Stop> {
+        let mut work = pin!(work);
+        let mut alarm = pin!(async {
+            match self.deadline {
+                Some(at) => Timer::at(at).await,
+                None => pending().await,
+            }
+        });
+        poll_fn(|cx| {
+            if self.halt.poll_rider(self.seat, cx).is_ready() {
+                return Poll::Ready(Err(Stop::Tripped));
+            }
+            // A new timer is never ready on its first poll, even if its time has passed. So
+            // look at the clock, and use the timer only to be woken up.
+            let expired = alarm.as_mut().poll(cx).is_ready();
+            if expired || self.deadline.is_some_and(|at| Instant::now() >= at) {
+                return Poll::Ready(Err(Stop::TooLate));
+            }
+            work.as_mut().poll(cx).map(Ok)
+        })
+        .await
+    }
+}

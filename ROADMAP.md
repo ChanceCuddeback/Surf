@@ -19,7 +19,7 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and steps 1 to 3 below. Everything builds for four chip families in CI. Nothing has run on
+Kalman filter, and steps 1 to 4 below. Everything builds for four chip families in CI. Nothing has run on
 real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
@@ -93,14 +93,16 @@ is. That takes a third sensor or a good motion model.
 **Good to know.** Margins are not always monotonic: 40 ms of jitter may fail where 50 ms
 passes. So it tries every level instead of searching, and the report shows them all.
 
-**Still missing.** Disturbances change the data and its order, but not the moment it
-arrives. Testing watchdogs and time limits needs a replay that runs on a mock clock.
-Step 4 needs that too.
+**Time limits.** Disturbances change the data and its order, but not the moment it arrives.
+To test watchdogs and time limits, play the recording with `OnTime` on a mock clock.
 
-## Step 4: safe shutdown
+## Step 4: safe shutdown (done)
 
 **Problem.** When something goes wrong, everything that can do harm has to be turned off,
 even if the rider in charge is stuck.
+
+**Still to do.** Measure the reaction time on real chips, and add an example panic handler for
+each chip family.
 
 The design is in [docs/SAFE_SHUTDOWN.md](docs/SAFE_SHUTDOWN.md).
 

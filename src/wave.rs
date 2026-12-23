@@ -10,14 +10,19 @@
 //! Embassy raw mutex: use `CriticalSectionRawMutex` when an interrupt or another
 //! executor is involved, and `ThreadModeRawMutex` or `NoopRawMutex` otherwise.
 
-use core::cell::Cell;
+use core::{
+    cell::{Cell, RefCell},
+    future::poll_fn,
+    task::Poll,
+};
 
 use embassy_sync::{
     blocking_mutex::{Mutex, raw::RawMutex},
-    channel::{Channel, TrySendError},
     pubsub::{PubSubChannel, Publisher, Subscriber, WaitResult},
+    waitqueue::MultiWakerRegistration,
     watch::{self, Watch},
 };
+use heapless::Deque;
 
 use crate::{Sink, Source};
 
@@ -247,23 +252,59 @@ impl<M: RawMutex, T: Clone, const SUBS: usize> Source for LatestRx<'_, M, T, SUB
 /// A multi-producer, multi-consumer wave where each item goes to one receiver.
 ///
 /// Holds up to `CAP` items. There is no limit on senders or receivers.
-pub struct Queue<M: RawMutex, T, const CAP: usize> {
-    channel: Channel<M, T, CAP>,
+///
+/// `WAITERS` is how many receivers can sleep at the same time while the wave is empty, and
+/// how many senders while it is full. With more, it still works, but they keep waking each
+/// other and the processor never rests.
+pub struct Queue<M: RawMutex, T, const CAP: usize, const WAITERS: usize = 4> {
+    inner: Mutex<M, RefCell<Inner<T, CAP, WAITERS>>>,
     losses: Losses<M>,
 }
 
-impl<M: RawMutex, T, const CAP: usize> Queue<M, T, CAP> {
+struct Inner<T, const CAP: usize, const WAITERS: usize> {
+    items: Deque<T, CAP>,
+    receivers: MultiWakerRegistration<WAITERS>,
+    senders: MultiWakerRegistration<WAITERS>,
+}
+
+impl<T, const CAP: usize, const WAITERS: usize> Inner<T, CAP, WAITERS> {
+    /// Hands the item back if there is no room.
+    fn push(&mut self, item: T) -> Result<(), T> {
+        self.items.push_back(item)?;
+        self.receivers.wake();
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        let item = self.items.pop_front()?;
+        self.senders.wake();
+        Some(item)
+    }
+}
+
+impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Queue<M, T, CAP, WAITERS> {
     /// An empty wave.
     pub const fn new() -> Self {
-        const { assert!(CAP > 0, "a wave needs room for at least one item") };
+        const {
+            assert!(CAP > 0, "a wave needs room for at least one item");
+            assert!(WAITERS > 0, "someone has to be able to wait");
+        };
         Self {
-            channel: Channel::new(),
+            inner: Mutex::new(RefCell::new(Inner {
+                items: Deque::new(),
+                receivers: MultiWakerRegistration::new(),
+                senders: MultiWakerRegistration::new(),
+            })),
             losses: Losses::new(),
         }
     }
 
+    fn with<R>(&self, f: impl FnOnce(&mut Inner<T, CAP, WAITERS>) -> R) -> R {
+        self.inner.lock(|inner| f(&mut inner.borrow_mut()))
+    }
+
     /// Creates a sender.
-    pub fn tx(&self, overflow: Overflow) -> QueueTx<'_, M, T, CAP> {
+    pub fn tx(&self, overflow: Overflow) -> QueueTx<'_, M, T, CAP, WAITERS> {
         QueueTx {
             queue: self,
             overflow,
@@ -271,7 +312,7 @@ impl<M: RawMutex, T, const CAP: usize> Queue<M, T, CAP> {
     }
 
     /// Creates a receiver.
-    pub fn rx(&self) -> QueueRx<'_, M, T, CAP> {
+    pub fn rx(&self) -> QueueRx<'_, M, T, CAP, WAITERS> {
         QueueRx { queue: self }
     }
 
@@ -281,50 +322,81 @@ impl<M: RawMutex, T, const CAP: usize> Queue<M, T, CAP> {
     }
 }
 
-impl<M: RawMutex, T, const CAP: usize> Default for Queue<M, T, CAP> {
+impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Default for Queue<M, T, CAP, WAITERS> {
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// Sends into a [`Queue`].
-pub struct QueueTx<'a, M: RawMutex, T, const CAP: usize> {
-    queue: &'a Queue<M, T, CAP>,
+pub struct QueueTx<'a, M: RawMutex, T, const CAP: usize, const WAITERS: usize = 4> {
+    queue: &'a Queue<M, T, CAP, WAITERS>,
     overflow: Overflow,
 }
 
-impl<M: RawMutex, T, const CAP: usize> Sink<T> for QueueTx<'_, M, T, CAP> {
-    async fn put(&mut self, mut item: T) {
-        let Queue { channel, losses } = self.queue;
+impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Sink<T>
+    for QueueTx<'_, M, T, CAP, WAITERS>
+{
+    async fn put(&mut self, item: T) {
+        let queue = self.queue;
         match self.overflow {
-            Overflow::Block => channel.send(item).await,
+            Overflow::Block => {
+                let mut item = Some(item);
+                poll_fn(|cx| {
+                    queue.with(|inner| {
+                        let Some(sending) = item.take() else {
+                            return Poll::Ready(());
+                        };
+                        match inner.push(sending) {
+                            Ok(()) => Poll::Ready(()),
+                            Err(back) => {
+                                item = Some(back);
+                                inner.senders.register(cx.waker());
+                                Poll::Pending
+                            }
+                        }
+                    })
+                })
+                .await;
+            }
             Overflow::DropNewest => {
-                if channel.try_send(item).is_err() {
-                    losses.add(1);
+                if queue.with(|inner| inner.push(item)).is_err() {
+                    queue.losses.add(1);
                 }
             }
-            // Loops only if another sender takes the slot we just freed.
             Overflow::DropOldest => {
-                while let Err(TrySendError::Full(back)) = channel.try_send(item) {
-                    item = back;
-                    if channel.try_receive().is_ok() {
-                        losses.add(1);
-                    }
-                }
+                let lost = queue.with(|inner| {
+                    let lost = inner.items.is_full() && inner.pop().is_some();
+                    // Cannot fail: there is room now, and nobody else can take it.
+                    let _ = inner.push(item);
+                    lost
+                });
+                queue.losses.add(lost.into());
             }
         }
     }
 }
 
 /// Receives from a [`Queue`].
-pub struct QueueRx<'a, M: RawMutex, T, const CAP: usize> {
-    queue: &'a Queue<M, T, CAP>,
+pub struct QueueRx<'a, M: RawMutex, T, const CAP: usize, const WAITERS: usize = 4> {
+    queue: &'a Queue<M, T, CAP, WAITERS>,
 }
 
-impl<M: RawMutex, T, const CAP: usize> Source for QueueRx<'_, M, T, CAP> {
+impl<M: RawMutex, T, const CAP: usize, const WAITERS: usize> Source
+    for QueueRx<'_, M, T, CAP, WAITERS>
+{
     type Item = T;
 
     async fn next(&mut self) -> T {
-        self.queue.channel.receive().await
+        poll_fn(|cx| {
+            self.queue.with(|inner| match inner.pop() {
+                Some(item) => Poll::Ready(item),
+                None => {
+                    inner.receivers.register(cx.waker());
+                    Poll::Pending
+                }
+            })
+        })
+        .await
     }
 }
