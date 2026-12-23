@@ -217,6 +217,8 @@ belong together, in a library that does not depend on Embassy.
    [skeg](https://github.com/ChanceCuddeback/DDSci-Eng/tree/main/crates/skeg) now, next to PID, LQR, LQG and
    more. Nothing changes for riders, and the results are the same down to the last bit. **Done.**
 2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
+3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see
+   `demo/cartpole`.
 
 **Still to do.** Move the math of `AttitudeFilter` and `Calibrator`, once they have proven themselves on
 the board.

@@ -1,0 +1,26 @@
+[package]
+name = "cartpole"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Balances a pendulum on a cart, on a computer and on a chip"
+
+# This also has to compile for chips, so nothing here may need `std`.
+[dependencies]
+crabsurf.workspace = true
+# Without the workspace's platform, which needs `std`. Whoever starts the program chooses it.
+embassy-executor = "0.10"
+embassy-sync.workspace = true
+# Without the workspace's clock, for the same reason.
+embassy-time = "0.5"
+
+# The tests run on a computer.
+[dev-dependencies]
+critical-section.workspace = true
+embassy-executor.workspace = true
+embassy-time.workspace = true
+
+[lints]
+workspace = true

@@ -480,6 +480,7 @@ These run on a computer without any hardware, in the `demo` folder:
 | a fan controller that can be controlled | `cargo run` | `cargo run --bin subscriber`, or `plotter` |
 | a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
 | a camera | `cargo run --bin camera` | the viewer in `view` |
+| a pendulum that balances on a cart | `cargo run --bin cartpole` | it draws itself |
 | an artificial horizon | `cargo run --bin horizon` | look at `horizon.png` and `calibration.png` |
 
 The horizon also has firmware for a real board with a motion sensor and a round screen, the

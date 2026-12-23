@@ -10,6 +10,10 @@ cargo run --release --target thumbv7em-none-eabihf
 cargo test # the computer's half: the same numbers
 ```
 
+`cargo run --release --bin cartpole --target thumbv7em-none-eabihf` balances a simulated pendulum on a
+cart, with the riders of `demo/cartpole`. That is what a program for a real board would look like: it starts
+a clock, launches the riders, and reports.
+
 ## What it shows
 
 - **Interrupts.** One strikes 10 000 times per second, at any instruction. It fills a wave while a

@@ -1,11 +1,12 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "port", "computer", "force", "horizon"]
+members = ["messages", "port", "computer", "force", "horizon", "cartpole"]
 # So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "port", "computer", "force", "horizon"]
+default-members = [".", "messages", "port", "computer", "force", "horizon", "cartpole"]
 
 [workspace.dependencies]
 anyhow = "1"
+cartpole = { path = "cartpole" }
 crabsurf = { path = ".." }
 critical-section = { version = "1", features = ["std"] }
 embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
@@ -76,6 +77,7 @@ default-run = "crabsurf-demo"
 
 [dependencies]
 anyhow.workspace = true
+cartpole.workspace = true
 crabsurf = { workspace = true, features = ["heatshrink", "std"] }
 critical-section.workspace = true
 embassy-executor.workspace = true
