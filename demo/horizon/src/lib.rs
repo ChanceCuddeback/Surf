@@ -72,19 +72,18 @@ impl Frame {
         Some(embedded_graphics::pixelcolor::raw::RawU16::new(raw).into())
     }
 
-    /// Fills everything, with `colors` for what is left and right of a column in each row.
+    /// Fills everything. For each row, `split` gives a column and the colors left and right of it.
     ///
     /// Row by row this takes a fraction of the time that single pixels would, which matters
     /// because nothing else runs meanwhile.
     fn split_rows(&mut self, split: impl Fn(usize) -> (usize, Rgb565, Rgb565)) {
-        for (y, row) in self.bytes.chunks_exact_mut(SIZE * 2).enumerate() {
+        let (rows, _) = self.bytes.as_chunks_mut::<{ SIZE * 2 }>();
+        for (y, row) in rows.iter_mut().enumerate() {
             let (column, left, right) = split(y);
             let (before, after) = row.split_at_mut(column.min(SIZE) * 2);
             for (part, color) in [(before, left), (after, right)] {
                 let color = color.to_be_bytes();
-                for pixel in part.chunks_exact_mut(2) {
-                    pixel.copy_from_slice(&color);
-                }
+                part.as_chunks_mut().0.fill(color);
             }
         }
     }

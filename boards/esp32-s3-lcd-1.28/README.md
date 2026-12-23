@@ -65,6 +65,9 @@ with right and top as you read the numbers on the screen. Each time one of them 
 
 The compiler refuses a table that no real sensor can have, such as one with a wrong sign.
 
+If the writing stands on its side or upside down, set `ROTATION` in `src/screen.rs` first. It decides
+which edge is the top.
+
 ## What you see
 
 - Lying flat is level. Raise the top edge and there is more sky.
