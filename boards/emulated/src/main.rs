@@ -6,6 +6,9 @@ mod chip;
 #[cfg(target_os = "none")]
 mod clock;
 
+#[cfg(target_os = "none")]
+use chip::interrupt;
+
 #[cfg(not(target_os = "none"))]
 fn main() {
     println!("This is for a chip. Use `cargo run --release --target thumbv7em-none-eabihf`.");

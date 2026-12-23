@@ -1,4 +1,6 @@
 //! Time for Embassy, from the timer that every Cortex-M has.
+//!
+//! Each program has a function `interrupt`, which is called with every tick.
 
 use core::{
     cell::{Cell, RefCell},
@@ -67,5 +69,5 @@ fn SysTick() {
         let now = CLOCK.now();
         CLOCK.queue.borrow_ref_mut(cs).next_expiration(now);
     });
-    crate::chip::interrupt();
+    crate::interrupt();
 }

@@ -48,6 +48,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
+name = "cartpole"
+version = "0.0.0"
+dependencies = [
+ "crabsurf",
+ "embassy-executor",
+ "embassy-sync",
+ "embassy-time",
+]
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -323,6 +333,7 @@ dependencies = [
 name = "emulated-board"
 version = "0.0.0"
 dependencies = [
+ "cartpole",
  "cortex-m",
  "cortex-m-rt",
  "cortex-m-semihosting",

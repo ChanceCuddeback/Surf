@@ -9,11 +9,13 @@ rust-version = "1.93"
 license = "MIT OR Apache-2.0"
 description = "Tests that run on an emulated Cortex-M4F"
 publish = false
+default-run = "emulated-board"
 
 [lib]
 name = "numbers"
 
 [dependencies]
+cartpole = { path = "../../demo/cartpole" }
 crabsurf = { path = "../.." }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 
