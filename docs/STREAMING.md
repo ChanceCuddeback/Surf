@@ -1,0 +1,129 @@
+# Streaming
+
+How data gets from a device to your screen, how to plug in compression, and how messages in
+the other direction will work.
+
+```text
+ device                                               computer
+ rider ──▶ LINK.tx("speed") ──▶ buffer ──▶ USB, serial, ──▶ Receiver ──▶ Painter ──▶ Rerun
+              │ codec                       network            │ codec
+              └ never waits                                   └ knows types from the stream
+```
+
+## Try it
+
+```sh
+cd demo && cargo run                        # terminal 1
+cd view && cargo run -- tcp:127.0.0.1:9870  # terminal 2
+```
+
+The viewer needs Rerun 0.40.0: `cargo install rerun-cli@0.40.0 --locked` or
+`pip install rerun-sdk==0.40.0`. Without it, add `--save out.rrd` and open the file later or
+elsewhere. For a real device use `serial:/dev/ttyACM0` or similar.
+
+## What the viewer shows
+
+It learns the name and type of every channel from the stream, so it works with firmware that
+it has never seen.
+
+| Value | Picture |
+|---|---|
+| numbers and `bool` | a line |
+| `Uncertain`, filter estimates | a line between two thin ones, 2 standard deviations away |
+| enums, text | a log entry whenever it changes |
+| `Verdict` | surprise and lean for every sensor |
+| a list of more than 16 numbers | a bar chart |
+| any other struct | its fields, one by one |
+| timestamps that may be off | the possible error in milliseconds |
+
+Lost, dropped and damaged data is logged as well.
+
+To show a black box recording, use the viewer as a library, because a recording does not
+describe its types. See the documentation of `crabsurf_view`.
+
+## Compression
+
+A channel can use any algorithm: `LINK.tx("status").with(Heatshrink)`. To add one, implement
+`surf::codec::Codec` for it: an id, a function to compress and one to restore. Give the
+same type to `Receiver::with` on the computer. Rules:
+
+- Every block stands alone, since blocks can get lost.
+- A block that does not get smaller is sent as it is.
+- A receiver that does not know a codec skips those channels and shows the rest.
+
+What works depends on the data. On simulated, noisy sensors, this much remained:
+
+| Data | LZ4 | Deflate | Predict and Rice |
+|---|---|---|---|
+| 2D lidar, 16 bit | 100% | 74% | 43% |
+| motion sensor, 16 bit | 100% | 89% | 42% |
+| camera, gray | 100% | 71% | 50% |
+
+The last one predicts each value from its neighbors and stores only the difference, which
+takes few bits. It is what we plan to add for sensors. Heatshrink is there for text and
+values that repeat.
+
+## What fits through the wire
+
+| Stream | Uncompressed |
+|---|---|
+| 2D lidar, 1080 points, 10 scans per second | 0.02 MB/s |
+| 3D lidar, 300 000 points per second | 1.8 MB/s |
+| 320 x 240 gray, 30 images per second | 2.3 MB/s |
+| 640 x 480 color, 30 images per second | 18 MB/s |
+
+USB at full speed, which most microcontrollers have, carries less than 1.5 MB/s. A serial
+port at 921 600 baud carries 0.09 MB/s.
+
+An image does not fit into the memory of many chips, and never into one frame of the link. So
+images will be sent in strips of a few lines, compressed one by one.
+
+## Messages to the device
+
+**Status: proposal.** The format is ready for it, and nothing else is built.
+
+**A message is an input, and a rider is the hook.** Your code reacts to messages the way it
+reacts to sensors, so everything that works for riders works here: guards, recording,
+replay and tests.
+
+```rust
+let gain = LINK.rx::<Gain>("gain");       // a `Source`, like a wave
+launch!(spawner, tune = Rider::new(gain, CheckGain, GAIN.tx()));
+
+LINK.listen(&mut usb_rx).await;           // next to `LINK.run`
+```
+
+For the simplest cases there will be a shortcut that calls a function for every message.
+
+**The device says what it accepts.** It announces receiving channels with name and type, like
+the others. The computer looks a channel up by name and refuses to send a wrong type. A
+program that was built for older firmware fails with a clear message instead of
+sending nonsense.
+
+**Two kinds of message,** because they fail differently:
+
+| | Setting | Command |
+|---|---|---|
+| Example | gain = 0.5 | open the valve |
+| If two arrive | the newer one counts | both count, in order |
+| If one gets lost | send the current one again | it must be noticed and repeated |
+| Built on | `Latest` | `Queue`, with a number and an answer |
+
+A command carries a number. The device answers when a rider has handled it, with the result.
+The computer repeats it until then, and the device recognizes repetitions by the number, so
+that a valve is never opened twice.
+
+**Safety rules**
+
+- A command has a time limit. One that was stuck somewhere for ten seconds is not carried out.
+- A message can trip a `Halt`, but no message can clear it.
+- Values are checked by a rider before they reach an actuator. Coming from the computer
+  does not make them right.
+- The link has no passwords or encryption. Anyone who can connect can send. On a network,
+  protect the connection itself, for example with TLS.
+
+## Still open
+
+- **Batches.** A small sample carries 4 bytes of overhead in a frame. Fast sensors should send
+  many samples as one, which also gives a codec something to work with.
+- **Speed on real chips.** Not measured yet.

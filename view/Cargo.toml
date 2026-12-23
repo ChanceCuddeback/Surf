@@ -1,0 +1,24 @@
+# Standalone, so that the library never pulls in the viewer's dependencies.
+[workspace]
+
+[package]
+name = "crabsurf-view"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+description = "Shows live streams from crabsurf devices in the Rerun viewer"
+repository = "https://github.com/ChanceCuddeback/Surf"
+publish = false
+
+[dependencies]
+anyhow = "1"
+crabsurf = { path = "..", features = ["std", "heatshrink"] }
+# Pinned, because its viewer has to match and its API changes often. Without default
+# features it neither pulls in the viewer itself nor collects analytics.
+rerun = { version = "=0.40.0", default-features = false, features = ["sdk"] }
+serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+postcard-schema = { version = "0.2.6", features = ["derive"] }

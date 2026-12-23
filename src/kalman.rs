@@ -741,3 +741,88 @@ where
         self.at = at.map(Instant::from_ticks);
     }
 }
+
+/// Describes the types to a viewer. The matrices are written out column by column.
+#[cfg(feature = "stream")]
+mod schema {
+    use postcard_schema::{
+        Schema,
+        schema::{DataModelType, NamedType, NamedValue},
+    };
+
+    use super::{Estimate, Fused, Verdict};
+
+    /// Only stands in for a column.
+    struct Numbers<T, const N: usize>(core::marker::PhantomData<[T; N]>);
+
+    impl<T: Schema, const N: usize> Schema for Numbers<T, N> {
+        const SCHEMA: &'static NamedType = &NamedType {
+            name: "Vector",
+            ty: &DataModelType::Tuple(&[T::SCHEMA; N]),
+        };
+    }
+
+    impl<T: Schema, const N: usize> Schema for Estimate<T, N> {
+        const SCHEMA: &'static NamedType = &NamedType {
+            name: "Estimate",
+            ty: &DataModelType::Struct(&[
+                &NamedValue {
+                    name: "mean",
+                    ty: Numbers::<T, N>::SCHEMA,
+                },
+                &NamedValue {
+                    name: "covariance",
+                    ty: &NamedType {
+                        name: "Matrix",
+                        ty: &DataModelType::Tuple(&[Numbers::<T, N>::SCHEMA; N]),
+                    },
+                },
+            ]),
+        };
+    }
+
+    impl<T: Schema> Schema for Verdict<T> {
+        const SCHEMA: &'static NamedType = &NamedType {
+            name: "Verdict",
+            ty: &DataModelType::Struct(&[
+                &NamedValue {
+                    name: "sensor",
+                    // `postcard` writes `usize` like this.
+                    ty: u64::SCHEMA,
+                },
+                &NamedValue {
+                    name: "accepted",
+                    ty: bool::SCHEMA,
+                },
+                &NamedValue {
+                    name: "surprise",
+                    ty: T::SCHEMA,
+                },
+                &NamedValue {
+                    name: "lean",
+                    ty: T::SCHEMA,
+                },
+                &NamedValue {
+                    name: "values",
+                    ty: u64::SCHEMA,
+                },
+            ]),
+        };
+    }
+
+    impl<T: Schema, const N: usize> Schema for Fused<T, N> {
+        const SCHEMA: &'static NamedType = &NamedType {
+            name: "Fused",
+            ty: &DataModelType::Struct(&[
+                &NamedValue {
+                    name: "estimate",
+                    ty: Estimate::<T, N>::SCHEMA,
+                },
+                &NamedValue {
+                    name: "verdict",
+                    ty: Verdict::<T>::SCHEMA,
+                },
+            ]),
+        };
+    }
+}

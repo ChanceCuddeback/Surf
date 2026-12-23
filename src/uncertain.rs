@@ -12,6 +12,7 @@ use crate::{Fraction, Interpolate, Linear};
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub struct Uncertain<T> {
     /// The most likely value.
     pub value: T,

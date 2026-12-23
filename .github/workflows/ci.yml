@@ -18,14 +18,26 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --features std,flash,defmt
-      - run: cargo test --features std,flash
-      - run: cargo test --features std,flash --no-default-features
-      - run: cargo doc --no-deps --features std,flash
+      - run: cargo clippy --all-targets --features std,flash,heatshrink,defmt
+      - run: cargo test --features std,flash,heatshrink
+      - run: cargo test --features std,flash,heatshrink --no-default-features
+      - run: cargo doc --no-deps --features std,flash,heatshrink
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --check && cargo clippy
         working-directory: demo
+
+  viewer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: view
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets
+      - run: cargo test
 
   # Proves the library builds without `std`, for real chips.
   embedded:
@@ -42,5 +54,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       - run: cargo build --release --target ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} --features flash,defmt
+      - run: cargo build --release --target ${{ matrix.target }} --features flash,heatshrink,defmt
       - run: cargo build --release --target ${{ matrix.target }} --no-default-features

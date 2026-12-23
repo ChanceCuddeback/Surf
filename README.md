@@ -249,6 +249,28 @@ let replayed = recording.replay::<Sample<f32>, _>(0, my_filter())?;
 It needs the `black-box` feature, and `flash` for storage. Closures that capture variables
 cannot be recorded, because they might have memory that nobody can see.
 
+## Watching it live
+
+Send what a rider emits to your computer, next to its real output:
+
+```rust,ignore
+static LINK: Link<CriticalSectionRawMutex, 8_192> = Link::new(7);
+
+launch!(spawner, filter = Rider::new(
+    RAW.rx().unwrap(),
+    my_filter(),
+    (SMOOTH.tx(Overflow::DropOldest).unwrap(), LINK.tx("smooth")),
+));
+LINK.run(&mut usb).await; // or a serial port, or a network socket
+```
+
+Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Surf/tree/main/view),
+which is built on [Rerun](https://rerun.io). Channels describe their own types, so it works
+with any firmware. Sending never holds up the device, and compression is pluggable per
+channel. It needs the `stream` feature.
+
+See [docs/STREAMING.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/STREAMING.md).
+
 Vectors, matrices and rotations come from [`nalgebra`](https://nalgebra.rs),
 re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 
@@ -277,6 +299,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.
 - **Safe shutdown** through `Halt`, with time limits and supervision.
+- **Live streaming** to a viewer, over any connection.
 - **Black box:** record the last moments on the device and replay them exactly.
 - **Replay:** run a whole lineup against recorded data on your computer, and `stress` to
   find out how much trouble it can take.
@@ -309,7 +332,7 @@ crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
 ## Developing
 
 ```sh
-cargo test --features std,flash
+cargo test --features std,flash,heatshrink
 cd demo && cargo run
 ```
 

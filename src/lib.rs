@@ -12,6 +12,8 @@ pub mod align;
 #[cfg(feature = "black-box")]
 pub mod black_box;
 pub mod clock;
+#[cfg(feature = "stream")]
+pub mod codec;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod halt;
@@ -21,10 +23,14 @@ mod interpolate;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
 mod launch;
+#[cfg(feature = "stream")]
+pub mod link;
 mod merge;
 pub mod ops;
 pub mod replay;
 mod rider;
+#[cfg(feature = "black-box")]
+mod ring;
 mod sample;
 #[cfg(feature = "std")]
 pub mod stress;
@@ -37,7 +43,11 @@ pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
 pub use merge::{Either, InOrder, Merge};
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
+#[cfg(feature = "stream")]
+pub use postcard_schema;
 pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
 pub use uncertain::Uncertain;
 pub use wake::Wake;
+#[cfg(feature = "black-box")]
+pub use {postcard, serde};
