@@ -28,6 +28,7 @@
 //!   colder or warmer.
 
 mod calibration;
+pub(crate) mod still;
 
 #[cfg(feature = "black-box")]
 pub use calibration::CalibratorState;

@@ -48,6 +48,7 @@ use surf::{
     Merge,
     attitude::{Attitude, AttitudeFilter, Noise},
     imu::{Calibration, Calibrator, Compensate, Imu, Progress, Start},
+    nalgebra::Vector3,
     ops::Decimate,
     prelude::*,
     time::{Sampler, Timeout},
@@ -99,8 +100,12 @@ async fn main(spawner: Spawner) {
         Output::new(chip.GPIO2, Level::Low, OutputConfig::default()),
     );
 
-    // DMA sends the picture in the background, so that the other riders can run.
-    let config = spi::Config::default().with_frequency(Rate::from_mhz(40));
+    // DMA sends the picture in the background, so that the other riders can run. It can only read
+    // from RAM, but commands may be constants, which the compiler puts into flash. So the processor
+    // sends everything short by itself.
+    let config = spi::Config::default()
+        .with_frequency(Rate::from_mhz(40))
+        .with_min_async_transfer_size(64);
     let bus = Spi::new(chip.SPI2, config)
         .expect("the settings for SPI are valid")
         .with_sck(chip.GPIO10)
@@ -130,15 +135,6 @@ async fn main(spawner: Spawner) {
     );
     launch!(
         spawner,
-        estimate = Rider::new(
-            // A new calibration makes it start over.
-            Merge::new(COMPENSATED.rx(), CALIBRATION.rx()),
-            AttitudeFilter::new(Noise::default()),
-            ATTITUDE.tx(),
-        )
-    );
-    launch!(
-        spawner,
         report = Rider::new(RAW.rx(), Decimate::new(200), Report::new(&RAW))
     );
 
@@ -147,7 +143,19 @@ async fn main(spawner: Spawner) {
     let mut store = Store::new(flash);
     let saved = store.load();
     log::info!("calibration found: {}", saved.is_some());
+    // How far off the gyroscope may be, in rad/s. Its offset changes with the temperature, so allow
+    // for 1 °/s even with a calibration. Without one, allow for 6 °/s.
+    let offset_sigma = if saved.is_some() { 0.02 } else { 0.1 };
     let saved = saved.unwrap_or_else(Calibration::none);
+    launch!(
+        spawner,
+        estimate[offset_sigma: f32] = Rider::new(
+            // A new calibration makes it start over.
+            Merge::new(COMPENSATED.rx(), CALIBRATION.rx()),
+            AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), offset_sigma),
+            ATTITUDE.tx(),
+        )
+    );
     launch!(
         spawner,
         compensate[saved: Calibration<f32>] = Rider::new(
