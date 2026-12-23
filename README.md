@@ -395,6 +395,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
+- **3D orientation** from a gyroscope and an accelerometer through `AttitudeFilter`.
 - **Checks on every rider** through `watched`: range, jumps, intervals, spread, median shift and
   more, each one only if you want it.
 - **Messages to the device** through `Setting` and `Commands`.
@@ -417,8 +418,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - A sink that blocks delays only its own rider. Give slow storage its own rider
   and a wave deep enough to cover the stall.
 - `Synced` uses `f64`, which most microcontrollers compute in software. `Kalman` works
-  with `f32`, but multiplies many matrices per reading. Neither has been measured on
-  real chips yet.
+  with `f32`, but multiplies many matrices per reading, and so does `AttitudeFilter`. None of them
+  has been measured on real chips yet.
 - Operators need `f32` or `f64`. Fixed-point is not supported yet.
 
 ## Roadmap
@@ -449,7 +450,7 @@ itself on `dev`. Both need passing checks.
 
 ## Examples
 
-All of them run on a computer without any hardware, in the `demo` folder:
+These run on a computer without any hardware, in the `demo` folder:
 
 | Example | Start | Listen |
 |---|---|---|
@@ -457,6 +458,10 @@ All of them run on a computer without any hardware, in the `demo` folder:
 | a fan controller that can be controlled | `cargo run` | `cargo run --bin subscriber`, or `plotter` |
 | a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
 | a camera | `cargo run --bin camera` | the viewer in `view` |
+| an artificial horizon | `cargo run --bin horizon` | look at `horizon.png` |
+
+The horizon also has firmware for a real board with a motion sensor and a round screen, the
+[Waveshare ESP32-S3-LCD-1.28](boards/esp32-s3-lcd-1.28/README.md).
 
 ## License
 

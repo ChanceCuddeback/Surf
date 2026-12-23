@@ -176,12 +176,37 @@ What the demo has to do by hand should be part of the library.
 4. Clearer names, such as `Timeout` for what was called `Watchdog`, and no more doubles such as two
    types called `Status`. **Done.**
 
+## Step 9: motion sensors
+
+**Problem.** A gyroscope drifts and an accelerometer feels every shake. Cheap ones also have
+offsets and scales that are off by a few percent, and no filter can see all of that.
+
+1. `AttitudeFilter`: which way is up, from both together, with the gyroscope's offset. **Done.**
+2. An example on a real board, with a screen. **Written**, but it has not run on the board yet. See
+   `boards/esp32-s3-lcd-1.28`.
+3. A calibration mode. A command from a computer or a button starts it. Lying still gives the
+   gyroscope's offset. Six positions, each side up once, give the accelerometer's offset, scale
+   and skewed axes. The result is a small set of coefficients that can be kept in flash.
+4. A rider that applies them. It sits between the raw wave and a new, compensated one, which the
+   filter then listens to:
+
+   ```text
+   sensor -> RAW -> compensate -> COMPENSATED -> AttitudeFilter -> ATTITUDE
+               \-> calibrate -> coefficients --^
+   ```
+
+   Both waves carry the same type, `imu::Imu`, so the filter does not notice, and without a
+   calibration it works as it does now.
+
+**Done when** a simulated sensor with known errors gets the right coefficients within the
+uncertainty that the calibration states, and a bad one, such as with a moving hand or a position
+that is missing, is refused.
+
 ## Later
 
 - Measure speed and memory on real chips. This may change the filter and clock sync.
 - A constant bias per sensor as part of the filter's uncertainty. Step 1 lays the
   groundwork.
-- A filter for 3D orientation.
 - Fixed-point operators.
 
 ## Not planned
