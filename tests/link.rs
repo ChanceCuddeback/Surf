@@ -326,6 +326,66 @@ fn motion_and_attitude_can_be_streamed() {
 
 #[cfg(feature = "nalgebra")]
 #[test]
+fn a_calibration_can_be_streamed() {
+    use surf::{
+        imu::{Calibrated, Calibration, Failure, Poses, Progress},
+        nalgebra::{Matrix3, Vector3},
+    };
+    let numbers = |list: &[f64]| Value::List(list.iter().map(|n| number(*n)).collect());
+    let calibration = |factor: f32| Calibration {
+        gyro_offset: Vector3::new(1.0, 2.0, 3.0) * factor,
+        accel_offset: Vector3::new(4.0, 5.0, 6.0) * factor,
+        accel_matrix: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) * factor,
+    };
+    // The matrix comes column by column.
+    let expected = |factor: f64| {
+        let scaled = |list: [f64; 3]| numbers(&list.map(|n| n * factor));
+        let columns = [[1.0, 4.0, 7.0], [2.0, 5.0, 8.0], [3.0, 6.0, 9.0]];
+        fields(
+            "Calibration",
+            &[
+                ("gyro_offset", scaled([1.0, 2.0, 3.0])),
+                ("accel_offset", scaled([4.0, 5.0, 6.0])),
+                ("accel_matrix", Value::List(columns.map(scaled).to_vec())),
+            ],
+        )
+    };
+    assert_eq!(through(calibration(1.0)), expected(1.0));
+    let done = Progress::Done(Calibrated {
+        calibration: calibration(1.0),
+        sigma: calibration(0.5),
+    });
+    let content = fields(
+        "Calibrated",
+        &[("calibration", expected(1.0)), ("sigma", expected(0.5))],
+    );
+    assert_eq!(through(done), choice("Done", content));
+
+    let failed = Progress::<f32>::Failed(Failure::Turning);
+    assert_eq!(
+        through(failed),
+        choice("Failed", choice("Turning", Value::Empty))
+    );
+    let poses = Poses {
+        sides: [true, false, false, false, false, true],
+        taken: 2,
+        wanted: 6,
+    };
+    let sides = poses.sides.map(Value::Bool).to_vec();
+    let content = fields(
+        "Poses",
+        &[
+            ("sides", Value::List(sides)),
+            ("taken", number(2.0)),
+            ("wanted", number(6.0)),
+        ],
+    );
+    let waiting = Progress::<f32>::Waiting(poses);
+    assert_eq!(through(waiting), choice("Waiting", content));
+}
+
+#[cfg(feature = "nalgebra")]
+#[test]
 fn estimates_and_reports_can_be_streamed() {
     use surf::{
         health::{Condition, Report},

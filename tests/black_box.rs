@@ -151,6 +151,49 @@ fn the_attitude_filter_replays_exactly() {
     replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
 }
 
+#[cfg(feature = "nalgebra")]
+#[test]
+fn a_calibration_replays_exactly() {
+    use surf::{
+        Either,
+        attitude::{AttitudeFilter, Noise},
+        imu::{Calibration, Calibrator, Compensate, Imu, Side, Start},
+    };
+
+    let start = Sample::new(Instant::from_micros(0), Start);
+    // About five seconds on each side, with a jerk in between. The recording ends just after the
+    // sixth one is taken.
+    let readings = signal(3_000).into_iter().enumerate().map(|(i, s)| {
+        let side = Side::ALL[(i / 480).min(5)];
+        let up = side.up::<f32>().into();
+        let turn = if i % 480 < 5 { 90.0 } else { 0.01 * s.value };
+        Either::First(s.map(|_| Imu::from_dps_and_g([turn, 0.5, 0.0], up)))
+    });
+    let input: Vec<_> = std::iter::once(Either::Second(start))
+        .chain(readings.take(2_530))
+        .collect();
+    replays_exactly(Calibrator::<f32>::new, &input);
+
+    // A new calibration in the middle of the readings, which only the memory knows later.
+    let new = Calibration {
+        gyro_offset: [0.1, 0.0, -0.1].into(),
+        ..Calibration::none()
+    };
+    let input: Vec<_> = signal(3_000)
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == 1_500 {
+                Either::Second(s.map(|_| new))
+            } else {
+                Either::First(s.map(|v| Imu::from_dps_and_g([v, 1.0, 0.0], [0.1, v, 0.9])))
+            }
+        })
+        .collect();
+    replays_exactly(|| Compensate::new(Calibration::none()), &input);
+    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
+}
+
 #[test]
 fn without_its_memory_a_filter_would_not_repeat_itself() {
     // The reason for checkpoints. The same inputs, but starting from nothing.

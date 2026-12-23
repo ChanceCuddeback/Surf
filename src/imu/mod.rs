@@ -1,4 +1,39 @@
 //! Readings of a motion sensor (IMU): how fast something turns, and what pushes on it.
+//!
+//! # Calibration
+//!
+//! No sensor is perfect. A still gyroscope does not read 0, and an accelerometer has offsets,
+//! scales that are off by a few percent, and axes that are not quite at right angles. That turns
+//! into a tilt that is wrong by degrees, and nothing later on can notice it.
+//!
+//! [`Calibrator`] finds a [`Calibration`] while you hold the device in different positions, and
+//! [`Compensate`] applies it:
+//!
+//! ```text
+//! sensor -> RAW -> Compensate -> COMPENSATED -> AttitudeFilter -> ATTITUDE
+//!            |         ^
+//!            |         +---- CALIBRATION
+//!            v                    ^
+//!   START -> Calibrator ----------+
+//! ```
+//!
+//! Both waves carry an [`Imu`], so whatever listens to one can listen to the other.
+//!
+//! The only thing it relies on is that gravity is equally strong in all positions. That is why
+//! the positions do not have to be exact. It also means that it cannot find everything:
+//!
+//! - **How the sensor is turned in its case.** For that you need something that is known to be level.
+//! - **The gyroscope's scale.** It has to turn by a known angle for that.
+//! - **Changes with temperature.** Let the device warm up first, and calibrate again if it is much
+//!   colder or warmer.
+
+mod calibration;
+
+#[cfg(feature = "black-box")]
+pub use calibration::CalibratorState;
+pub use calibration::{
+    Calibrated, Calibration, Calibrator, Compensate, Failure, Poses, Progress, Side, Start,
+};
 
 use nalgebra::Vector3;
 
