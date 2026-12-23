@@ -63,7 +63,7 @@ use core::{
 
 use embassy_time::{Duration, Instant};
 
-use crate::{Fraction, Interpolate, Linear, Sample, Source, TimeError};
+use crate::{Counter, Fraction, Interpolate, Linear, Sample, Source, TimeError, counter::Dropped};
 
 /// One output time, and the period around it.
 ///
@@ -116,6 +116,7 @@ struct Bracket<S, T> {
     max_gap: Duration,
     before: Option<Sample<T>>,
     after: Option<Sample<T>>,
+    dropped: Dropped,
 }
 
 impl<S, T> Bracket<S, T> {
@@ -125,6 +126,7 @@ impl<S, T> Bracket<S, T> {
             max_gap,
             before: None,
             after: None,
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -144,6 +146,7 @@ impl<T, S: Source<Item = Sample<T>>> Bracket<S, T> {
             if self.after.as_ref().is_none_or(|a| sample.at > a.at) {
                 return sample;
             }
+            self.dropped.count();
         }
     }
 
@@ -165,6 +168,14 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Point<S, T> {
     /// The source must be cancel safe. See [`Source`].
     pub const fn new(source: S, max_gap: Duration) -> Self {
         Self(Bracket::new(source, max_gap))
+    }
+
+    /// Counts readings that are dropped, because they are not newer than the one
+    /// before. A segment that runs backwards in time has no meaning.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.0.dropped = Dropped(Some(counter));
+        self
     }
 }
 
@@ -239,6 +250,14 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
             bracket: Bracket::new(source, max_gap),
             partial: None,
         }
+    }
+
+    /// Counts readings that are dropped, because they are not newer than the one
+    /// before. A segment that runs backwards in time has no meaning.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.bracket.dropped = Dropped(Some(counter));
+        self
     }
 
     /// The mean of `cell` up to the newest sample.

@@ -35,6 +35,7 @@ pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;
+mod counter;
 #[cfg(feature = "stream")]
 pub mod def;
 #[cfg(feature = "flash")]
@@ -73,6 +74,7 @@ mod wake;
 pub mod watch;
 pub mod wave;
 
+pub use counter::Counter;
 pub use interpolate::{Angle, Fraction, Held, Interpolate, Linear};
 pub use merge::{Either, InOrder, Merge};
 #[cfg(feature = "nalgebra")]
@@ -81,7 +83,7 @@ pub use nalgebra;
 pub use postcard_schema;
 
 pub use embassy_time::TICK_HZ;
-pub use rider::{Pass, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
+pub use rider::{Pass, PutInto, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
 pub use uncertain::Uncertain;
 pub use wake::Wake;

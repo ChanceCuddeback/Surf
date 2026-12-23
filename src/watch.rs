@@ -36,25 +36,39 @@
 //!
 //! # Acting on a warning
 //!
-//! Warnings are samples in a wave, so a rider can do anything with them, such as stopping the
-//! device:
+//! Put a decision in front of a [`Halt`](crate::halt::Halt), and the halt next to the queue:
 //!
 //! ```no_run
 //! # use surf::{
-//! #     Rider, Sample, halt::Halt, launch, ride_fn, watch::{Check, Warning}, wave::{Overflow, Queue},
+//! #     Pass, RideExt, Rider, Sample, halt::Halt, launch, ride_fn, time::{Sampler, Sensor},
+//! #     watch::{Check, Checks, Warning}, wave::{Broadcast, Overflow, Queue},
 //! # };
+//! # static RAW: Broadcast<Sample<f32>, 16, 1> = Broadcast::new(Overflow::DropOldest);
 //! # static WARNINGS: Queue<Sample<Warning>, 16> = Queue::new(Overflow::DropOldest);
 //! # static HALT: Halt<Fault, 1> = Halt::new();
 //! # #[derive(Clone)]
 //! # enum Fault { Pressure }
-//! # fn start(spawner: embassy_executor::Spawner) {
+//! # const PRESSURE: Checks<f32> = Checks::new().range(0.0, 10.0);
+//! # struct Adc;
+//! # impl Sensor for Adc {
+//! #     type Value = f32;
+//! #     async fn read(&mut self) -> f32 { 0.0 }
+//! # }
+//! # fn start(spawner: embassy_executor::Spawner, pressure: Sampler<Adc>) {
 //! fn decide(warning: Sample<Warning>) -> Option<Fault> {
 //!     let w = warning.value;
 //!     (w.active && w.check == Check::Range).then_some(Fault::Pressure)
 //! }
-//! launch!(spawner, act = Rider::new(WARNINGS.rx(), ride_fn(decide), &HALT));
+//! launch!(spawner, acquire[pressure: Sampler<Adc>] = Rider::new(pressure, Pass, RAW.tx())
+//!     .watched("pressure", (ride_fn(decide).put_into(&HALT), WARNINGS.tx()), PRESSURE));
 //! # }
 //! ```
+//!
+//! This trips the halt before the bad reading goes anywhere. A rider that listens to the queue could
+//! do the same, but later, and perhaps not at all: in a queue that drops, harmless warnings can push
+//! out the one that matters.
+//!
+//! Warnings are samples, so any other rider can log or stream what is in the queue.
 //!
 //! # Which check finds what
 //!

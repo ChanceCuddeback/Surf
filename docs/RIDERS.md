@@ -14,7 +14,8 @@ For every item that the input yields, the logic is called once. If it returns `S
 gets that. Then the rider waits for the next item.
 
 **Contents:** [Example](#example) · [Write your own](#write-your-own) · [Inputs](#inputs) ·
-[Logic](#logic) · [Outputs](#outputs) · [Around a rider](#around-a-rider) · [Tests](#tests) ·
+[Logic](#logic) · [Outputs](#outputs) · [Losses](#nothing-gets-lost-in-silence) ·
+[Around a rider](#around-a-rider) · [Tests](#tests) ·
 [Rules](#rules)
 
 ## Example
@@ -219,7 +220,7 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 | Logic | Takes → gives | How it works |
 |---|---|---|
 | `kalman::Kalman` | readings → `Sample<Fused>` | Combines sensors with a model of the motion, and says how sure it is. |
-| `attitude::AttitudeFilter` | `Sample<Imu>` → `Sample<Attitude>` | Which way is up, from a gyroscope and an accelerometer. Finds the gyroscope's offset by itself. |
+| `attitude::AttitudeFilter` | `Sample<Imu>` → `Sample<Attitude>` | Which way is up, from a gyroscope and an accelerometer. Finds the gyroscope's offset by itself. Add `.then(map(\|a: Attitude<f32>\| a.brief()))` on small chips, which makes the output four times smaller. |
 | `imu::Compensate` | readings and calibrations → `Sample<Imu>` | Takes the known errors of a motion sensor out of its readings. |
 | `imu::Calibrator` | raw readings and `Start` → `Sample<Progress>` | Finds these errors while somebody holds the device with each side up once. Says what is still missing, and refuses a result that does not fit. |
 | `health::Health` | `Sample<Fused>` → `Sample<Report>` | Notices sensors that read too high or low, scatter too much, or are frozen. |
@@ -251,9 +252,37 @@ Anything with `Sink<T>`.
 | `&Halt<F>` | `F` or `Sample<F>` | Trips it. All guarded riders become safe. |
 | `BLACK_BOX.tx(channel)` (`BlackBoxTx`) | `T` | Writes it into the black box. |
 | `Collect(&mut list)` | `T` | Adds it to a list. For tests. |
+| `logic.put_into(output)` (`PutInto`) | what the logic takes | Puts logic in front of an output, without a wave in between. For a decision that must not get lost, such as `ride_fn(decide).put_into(&HALT)`. |
 | `(a, b)` | what both take | Delivers to `a` and then to `b`. Nest them for more: `(a, (b, c))`. |
 
 A slow output only holds up its own rider.
+
+## Nothing gets lost in silence
+
+| What | Where to look |
+|---|---|
+| a wave was full | `WAVE.lost()` |
+| a link was too slow | the viewer and `Receiver` report it for each channel |
+| a reading was late, or useless in another way | a `Counter` that you hand over |
+
+`Kalman`, `AttitudeFilter`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
+late, and some others that they cannot use. Give them a counter, and any rider can see how many:
+
+```rust
+use surf::{Counter, InOrder, prelude::*};
+
+static ONE: Broadcast<Sample<f32>, 8, 1> = Broadcast::new(Overflow::DropOldest);
+static OTHER: Broadcast<Sample<f32>, 8, 1> = Broadcast::new(Overflow::DropOldest);
+static DROPPED: Counter = Counter::new();
+
+let both = InOrder::new(ONE.rx(), OTHER.rx()).count_dropped(&DROPPED);
+// Later, in any rider:
+if DROPPED.get() > 0 {
+    println!("{} readings were of no use", DROPPED.get());
+}
+```
+
+A `Threshold` or a window that gives no output has lost nothing: it has nothing to say yet.
 
 ## Around a rider
 

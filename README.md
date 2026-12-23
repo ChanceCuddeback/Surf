@@ -182,7 +182,8 @@ launch!(spawner, acquire = Rider::new(pressure, Pass, RAW.tx())
 ```
 
 You get one warning when a check begins to fail and one when it is over. They are samples in a
-wave, so a rider can log them, stream them, or turn everything off. See `surf::watch` for which
+wave, so a rider can log or stream them. To turn everything off, put the decision next to the queue:
+`(ride_fn(decide).put_into(&HALT), WARNINGS.tx())`. See `surf::watch` for which
 check finds what, and for safe limits by window size.
 
 With a filter there is an even better judge, because it knows what a sensor should read.
@@ -403,6 +404,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
+- **Counters** for every reading that a filter, an alignment or a clock sync has to drop.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `map`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over
   history.

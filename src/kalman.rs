@@ -77,6 +77,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Either, Ride, Sample, TimeError, Uncertain,
+    counter::{Counter, Dropped},
     sample::{Late, seconds},
 };
 
@@ -651,6 +652,7 @@ pub struct Kalman<T, const N: usize, P, S: SensorModel<T, N>> {
     at: Option<Instant>,
     late: Late,
     gate: Option<T>,
+    dropped: Dropped,
 }
 
 impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N, P, S> {
@@ -664,6 +666,7 @@ impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N
             at: None,
             late: Late::default(),
             gate: None,
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -683,12 +686,45 @@ impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N
         self
     }
 
+    /// Counts readings that are dropped, because they are late or their time makes
+    /// no sense. Those that the [gate](Self::with_gate) rejects are not among them.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
+        self
+    }
+
     /// The estimate at `at`, without any new reading.
     ///
     /// Use it to look ahead, for instance to make up for an actuator's delay. Returns
     /// `None` before the first reading, or for a time before the last one.
     pub fn predict(&self, at: Instant) -> Option<Estimate<T, N>> {
         Some(self.advance(at)?.0)
+    }
+
+    /// Uses a reading, or drops it.
+    fn update(&mut self, input: &Sample<S::Value>) -> Option<Sample<Fused<T, N>>> {
+        let last = *self.at.get_or_insert(input.at);
+        if self.late.drops(input.at, last) {
+            return None;
+        }
+        // Only earlier if the clock went back. What is known stays, as if no time had passed.
+        self.at = Some(last.min(input.at));
+        let (estimate, transition) = self.advance(input.at)?;
+        let prediction = Prediction {
+            estimate: &estimate,
+            slip: self.slip(&estimate, input.timing)?,
+            gate: self.gate,
+            open: N,
+        };
+        self.shared.transform(&transition);
+        let correction = self
+            .sensors
+            .update(&input.value, prediction, &mut self.shared);
+        self.estimate = correction.fused.estimate;
+        self.at = Some(input.at);
+        // The estimate already accounts for the timing error.
+        Some(Sample::new(input.at, correction.fused))
     }
 
     /// The estimate at `at`, and how its error follows from the present one.
@@ -736,27 +772,8 @@ where
     type Out = Sample<Fused<T, N>>;
 
     fn ride(&mut self, input: Sample<S::Value>) -> Option<Self::Out> {
-        let last = *self.at.get_or_insert(input.at);
-        if self.late.drops(input.at, last) {
-            return None;
-        }
-        // Only earlier if the clock went back. What is known stays, as if no time had passed.
-        self.at = Some(last.min(input.at));
-        let (estimate, transition) = self.advance(input.at)?;
-        let prediction = Prediction {
-            estimate: &estimate,
-            slip: self.slip(&estimate, input.timing)?,
-            gate: self.gate,
-            open: N,
-        };
-        self.shared.transform(&transition);
-        let correction = self
-            .sensors
-            .update(&input.value, prediction, &mut self.shared);
-        self.estimate = correction.fused.estimate;
-        self.at = Some(input.at);
-        // The estimate already accounts for the timing error.
-        Some(Sample::new(input.at, correction.fused))
+        let output = self.update(&input);
+        self.dropped.unless(output)
     }
 }
 

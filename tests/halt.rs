@@ -603,3 +603,21 @@ fn recordings_can_play_on_time() {
     }
     assert_eq!(seen, [(1, ms(10)), (2, ms(20))]);
 }
+
+#[test]
+fn an_actuator_with_logic_in_front_can_be_made_safe() {
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let heater = Heater {
+        log: &log,
+        moment: &|| (),
+    };
+    let limited = ride_fn(|power: u32| Some(power.min(3))).put_into(heater);
+    let rider = Rider::new(Replay::new([9]), Pass, limited).guarded_by(&halt);
+    let mut rider = pin!(rider.run());
+    let _ = pass(rider.as_mut(), ms(5));
+    halt.trip(Fault::First);
+    let _ = pass(rider, ms(5));
+    assert_eq!(*log.borrow(), [Did::Begin(3), Did::Finish(3), Did::Safe]);
+}
