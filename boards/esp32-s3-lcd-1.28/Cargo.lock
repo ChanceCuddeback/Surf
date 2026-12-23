@@ -207,6 +207,7 @@ dependencies = [
  "num-traits",
  "postcard",
  "serde",
+ "skeg",
  "thiserror",
 ]
 
@@ -1774,6 +1775,17 @@ dependencies = [
  "approx",
  "num-complex",
  "num-traits",
+]
+
+[[package]]
+name = "skeg"
+version = "0.1.0"
+source = "git+https://github.com/ChanceCuddeback/DDSci-Eng?rev=f254572788a205647ac30245842623563d3bbbf7#f254572788a205647ac30245842623563d3bbbf7"
+dependencies = [
+ "nalgebra",
+ "num-traits",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

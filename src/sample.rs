@@ -136,6 +136,15 @@ impl Late {
     }
 }
 
+/// What the filters and controllers of `skeg` want to know about time.
+#[cfg(feature = "nalgebra")]
+pub(crate) fn elapsed<T: FloatCore>(since: Duration, error: TimeError) -> Option<skeg::Elapsed<T>> {
+    Some(skeg::Elapsed {
+        since_last: seconds(since)?,
+        give_or_take: seconds(error.as_duration())?,
+    })
+}
+
 /// Converts a duration to seconds in `T`, or `None` if `T` cannot hold it.
 pub(crate) fn seconds<T: FloatCore>(d: Duration) -> Option<T> {
     Some(T::from(d.as_micros())? / T::from(1_000_000u32)?)

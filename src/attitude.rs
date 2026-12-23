@@ -612,10 +612,10 @@ impl<T: Real> AttitudeFilter<T> {
         // The state is the error, which is 0 as far as anyone knows. Both sensors share their
         // timestamp, so if that is off, they still fit together.
         let error = Estimate::new(Vector6::zeros(), known.covariance);
-        let fused = Prediction::on_time(&error)
+        let correction = Prediction::on_time(&error)
             .only(if still { 6 } else { 3 })
-            .correct(residual, jacobian, noise, &mut Offset::default())
-            .fused;
+            .correct(residual, jacobian, noise, &mut Offset::default());
+        let fused = correction.fused();
         if fused.verdict.accepted {
             let error = fused.estimate.mean;
             let angle: Vector3<T> = error.fixed_rows::<3>(0).into_owned();
