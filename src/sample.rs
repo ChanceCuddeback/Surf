@@ -107,6 +107,35 @@ impl<T: Interpolate> Sample<T> {
     }
 }
 
+/// Tells readings that are late from a clock that went back.
+///
+/// Logic that moves forward in time has to drop what is older than its last reading. But if that one
+/// had a wrong timestamp from the future, everything after it would look old.
+#[cfg(feature = "nalgebra")]
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Late(u8);
+
+#[cfg(feature = "nalgebra")]
+impl Late {
+    /// So many old readings in a row mean that the last timestamp was wrong, and not these.
+    const MOST: u8 = 8;
+
+    /// Whether to drop a reading from `at`, if the last one was from `last`.
+    pub(crate) fn drops(&mut self, at: Instant, last: Instant) -> bool {
+        if at >= last {
+            self.0 = 0;
+            return false;
+        }
+        self.0 += 1;
+        if self.0 < Self::MOST {
+            return true;
+        }
+        self.0 = 0;
+        false
+    }
+}
+
 /// Converts a duration to seconds in `T`, or `None` if `T` cannot hold it.
 pub(crate) fn seconds<T: FloatCore>(d: Duration) -> Option<T> {
     Some(T::from(d.as_micros())? / T::from(1_000_000u32)?)

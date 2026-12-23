@@ -205,6 +205,7 @@ fn the_claimed_uncertainty_is_the_real_one() {
     for (poses, every_edge, disturbed) in [(6, false, 0.03), (18, true, 0.03), (6, false, 0.5)] {
         let runs = 600;
         let mut spread = [0.0; 9];
+        let mut gyro = 0.0;
         let mut refused = 0;
         let seeds = (0..).filter(|seed| Bench::new(*seed).truth.is_plausible());
         for seed in seeds.take(runs) {
@@ -219,12 +220,21 @@ fn the_claimed_uncertainty_is_the_real_one() {
                 refused += 1;
                 continue;
             };
+            let off = found.calibration.gyro_offset - bench.truth.gyro_offset;
+            gyro += off.component_div(&found.sigma.gyro_offset).norm_squared() / 3.0;
             let truth = numbers(&bench.truth);
             let (value, sigma) = (numbers(&found.calibration), numbers(&found.sigma));
             for i in 0..9 {
                 spread[i] += ((value[i] - truth[i]) / sigma[i]).powi(2);
             }
         }
+        // It is found from the scatter of a few positions, so a single one can be far too small or
+        // too large. On average it has to be right.
+        let gyro = gyro / runs as f64;
+        assert!(
+            (0.6..1.4).contains(&gyro),
+            "{poses} poses, gyroscope: {gyro}"
+        );
         // The worst sensors can look even worse than is plausible if the hand is unsteady.
         let allowed = if disturbed > 0.1 { runs / 100 } else { 0 };
         assert!(refused <= allowed, "refused {refused} good ones");
@@ -239,12 +249,15 @@ fn the_claimed_uncertainty_is_the_real_one() {
     }
 }
 
-/// As far off as sensors in cheap devices really are: 0.5 m/s², 1.5 % and 0.006 rad.
+/// As far off as sensors in cheap devices really are: 0.5 m/s², 1.5 % and 0.006 rad. Each axis is
+/// tilted in its own way, so all of them together are also turned a little, which nobody can find.
 fn cheap(seed: u64) -> Bench {
     let mut bench = Bench::new(seed);
     bench.truth.accel_offset *= 0.5;
-    let off = bench.truth.accel_matrix - Matrix3::identity();
-    bench.truth.accel_matrix = Matrix3::identity() + off * 0.3;
+    let scale = (bench.truth.accel_matrix - Matrix3::identity()).diagonal() * 0.3;
+    let (a, b) = (bench.rng.vector(0.006), bench.rng.vector(0.006));
+    let off = Matrix3::new(scale.x, a.x, a.y, a.z, scale.y, b.x, b.y, b.z, scale.z);
+    bench.truth.accel_matrix = Matrix3::identity() + off;
     bench
 }
 
@@ -270,7 +283,7 @@ fn it_leaves_as_little_tilt_as_documented() {
         };
         (most(&mut before), most(&mut left))
     };
-    for (poses, allowed) in [(6, 1.4), (12, 0.8), (18, 0.5)] {
+    for (poses, allowed) in [(6, 1.4), (12, 1.2), (18, 1.0)] {
         let (before, left) = typical(poses);
         assert!(before > 7.0 && left < allowed, "{poses}: {before} {left}");
     }
@@ -558,7 +571,7 @@ fn a_whole_pipeline_finds_up_after_a_calibration() {
     // The filter had learned the gyroscope's offset, which is gone now. If it had not started over,
     // it would be off by degrees for a while.
     let (after, seen) = tilt_after(2, &mut bench, &mut compensate, &mut filter);
-    assert!(after < 1.0, "{after}");
+    assert!(after < 1.4, "{after}");
     assert!(seen.rate.norm() < 0.03, "{}", seen.rate);
 }
 

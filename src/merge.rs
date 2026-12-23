@@ -73,6 +73,8 @@ impl<A: Source, B: Source> Source for Merge<A, B> {
 /// A silent source therefore stops the output. Set a limit with
 /// [`with_patience`](Self::with_patience) if the other one has to carry on alone.
 ///
+/// It trusts the timestamps. One from the future holds up its source until that time has come.
+///
 /// Nest for more than two sources. Cancel safe, and so must both sources be.
 #[derive(Debug)]
 pub struct InOrder<A: Source, B: Source> {

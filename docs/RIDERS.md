@@ -210,7 +210,7 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 | `Windowed::new(f)` | `Sample<T>` → what `f` returns | Your closure, with the last `N` samples. |
 | `Rate::new()` | `Sample<T>` → `Sample<T>` | Change per second. |
 | `Decimate::new(n)` | `T` → `T` | Every `n`th item. |
-| `Threshold::new(low, high)` | `Sample<T>` → `Sample<Crossing>` | An event when the value crosses a limit, with hysteresis. `when_sure` waits until noise cannot be the reason. |
+| `Threshold::new(low, high)` | `Sample<T>` → `Sample<Crossing>` | An event when the value crosses a limit, with hysteresis. `when_sure` waits until noise cannot be the reason. `repeating` answers every reading, also if nothing changed. |
 | `WithSigma::new(sigma)` | `Sample<T>` → `Sample<Uncertain<T>>` | Adds how much the sensor scatters. |
 | `Latency::new(delay)` | `Sample<T>` → `Sample<T>` | Corrects the timestamp of a sensor that always answers late. |
 
@@ -261,7 +261,7 @@ A slow output only holds up its own rider.
 |---|---|
 | `.watched(name, warnings, CHECKS)` | Checks everything that the rider puts out, and sends a `Warning` to another output if something is wrong. All checks are off until you turn them on. |
 | `.guarded_by(&HALT)` | If the `Halt` is tripped, the rider stops for good and calls `make_safe` on its output. The output needs `SafeState`. |
-| `.trip_if_idle(limit, cause)` | Trips the `Halt` if the rider finishes nothing for longer than `limit`. Starts with the first item. Only for guarded riders. |
+| `.trip_if_idle(limit, cause)` | Trips the `Halt` if nothing reaches the output for longer than `limit`, whatever the reason. Starts with the first delivery. The logic has to answer regularly, so make a `Threshold` `repeating()`. Only for guarded riders. |
 
 They go in this order:
 

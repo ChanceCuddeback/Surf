@@ -17,11 +17,13 @@ use embassy_futures::{
 };
 use embassy_time::{Duration, Instant, MockDriver};
 use surf::{
-    Pass, Rider, Sample, Sink, Source,
+    Pass, RideExt, Rider, Sample, Sink, Source,
     halt::{NotSafe, SafeState},
+    ops::{Crossing, Threshold, map},
     replay::{Collect, OnTime, Replay, run_for, run_until_stalled},
     ride_fn, stress,
-    wave::{Overflow, Queue},
+    time::{Heard, Timeout},
+    wave::{Broadcast, Overflow, Queue},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,6 +352,98 @@ fn logic_that_takes_too_long_does_not_act_late() {
     let rider = rider.guarded_by(&halt).trip_if_idle(ms(25), Fault::Silent);
     assert!(run_until_stalled(pin!(rider.run())).is_pending());
     assert_eq!(log.borrow()[..2], ["valve 1", "valve safe"]);
+}
+
+/// A thermostat as an example of a decision: heats below 20 °C and stops at 25 °C.
+fn thermostat(crossing: Crossing) -> u32 {
+    u32::from(crossing == Crossing::Falling)
+}
+
+/// Readings every 10 ms for a second, 15 °C at first and `then` after 100 ms.
+fn readings(then: f32) -> Vec<Sample<f32>> {
+    let now = Instant::now();
+    let reading = |i: u64| Sample::new(now + ms(i * 10), if i <= 10 { 15.0 } else { then });
+    (1..=100).map(reading).collect()
+}
+
+#[test]
+fn only_what_reaches_the_output_counts() {
+    // The sensor breaks and sends nonsense. That leads to no decision, so the heater stays on.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let logic = Threshold::new(20.0, 25.0).repeating().then(map(thermostat));
+    let rider = Rider::new(
+        OnTime::new(readings(f32::NAN)),
+        logic,
+        Valve::new(&log, "heat"),
+    );
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(50), Fault::Silent);
+    let mut rider = pin!(rider.run());
+    assert!(pass(rider.as_mut(), ms(149)).is_pending());
+    assert_eq!((halt.cause(), log.borrow().len()), (None, 10));
+    assert!(pass(rider.as_mut(), ms(1)).is_pending());
+    assert_eq!(halt.cause(), Some(Fault::Silent));
+    assert_eq!(log.borrow().last().unwrap(), "heat safe");
+}
+
+#[test]
+fn silence_that_is_reported_is_still_silence() {
+    // `Timeout` turns silence into items, which must not count as commands.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let input = Timeout::new(OnTime::new(commands(5)), ms(10));
+    let logic = ride_fn(|heard: Heard<Sample<u64>>| match heard {
+        Heard::Item(command) => Some(command.value),
+        Heard::Silent => None,
+    });
+    let rider = Rider::new(input, logic, Valve::new(&log, "valve"));
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(25), Fault::Silent);
+    assert!(pass(pin!(rider.run()), ms(80)).is_pending());
+    assert_eq!(halt.cause(), Some(Fault::Silent));
+}
+
+#[test]
+fn a_decision_that_repeats_itself_keeps_going() {
+    // Between the limits nothing changes, but the readings are fine.
+    let _turn = clock();
+    let halt = Halt::<1>::new();
+    let log = RefCell::new(vec![]);
+    let logic = Threshold::new(20.0, 25.0).repeating().then(map(thermostat));
+    let rider = Rider::new(OnTime::new(readings(22.0)), logic, Valve::new(&log, "heat"));
+    let rider = rider.guarded_by(&halt).trip_if_idle(ms(50), Fault::Silent);
+    let mut rider = pin!(rider.run());
+    assert!(pass(rider.as_mut(), ms(1_000)).is_pending());
+    assert_eq!((halt.cause(), log.borrow().len()), (None, 100));
+}
+
+#[test]
+fn others_go_on_after_a_fault() {
+    // A heater and a log listen to the same wave, which waits for its slowest receiver.
+    let _turn = clock();
+    for overflow in [Overflow::Block, Overflow::DropOldest] {
+        let halt = Halt::<1>::new();
+        let log = RefCell::new(vec![]);
+        let written = Cell::new(0);
+        let wave = Broadcast::<u64, 4, 2>::new(overflow);
+        let logic = ride_fn(|s: Sample<u64>| Some(s.value));
+        let source = Rider::new(OnTime::new(commands(100)), logic, wave.tx());
+        let mut heater = Valve::new(&log, "heater");
+        // Even if it never becomes safe.
+        heater.hangs_when_closing = true;
+        let heater = Rider::new(wave.rx(), Pass, heater).guarded_by(&halt);
+        let count = ride_fn(|_| {
+            written.set(written.get() + 1);
+            None::<u64>
+        });
+        let mut nothing = Vec::<u64>::new();
+        let logger = Rider::new(wave.rx(), count, Collect(&mut nothing));
+        halt.trip(Fault::First);
+        let mut all = pin!(join3(source.run(), heater.run(), logger.run()));
+        assert!(pass(all.as_mut(), ms(1_000)).is_pending());
+        assert_eq!(written.get(), 100, "{overflow:?}");
+    }
 }
 
 #[test]

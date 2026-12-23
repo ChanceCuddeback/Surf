@@ -227,6 +227,7 @@ impl<const BYTES: usize, const RECORD: usize, M: RawMutex> BlackBox<BYTES, RECOR
             channel,
             every,
             until_checkpoint: 0,
+            run: 0,
             logic,
         }
     }
@@ -254,7 +255,11 @@ impl<const BYTES: usize, const RECORD: usize, M: RawMutex> BlackBox<BYTES, RECOR
 
     /// Forgets everything and starts again. Do this only after the recording is saved.
     pub fn restart(&self) {
-        self.with(|ring| *ring = Ring::new());
+        self.with(|ring| {
+            let run = ring.run.wrapping_add(1);
+            *ring = Ring::new();
+            ring.run = run;
+        });
     }
 
     /// Records that did not fit.
@@ -302,6 +307,8 @@ pub struct Recorded<
     channel: u8,
     every: u32,
     until_checkpoint: u32,
+    /// The recording that `until_checkpoint` is about.
+    run: u32,
     logic: L,
 }
 
@@ -320,8 +327,14 @@ where
         let Self {
             black_box, channel, ..
         } = *self;
-        if !black_box.is_frozen() {
+        let (frozen, run) = black_box.with(|ring| (ring.frozen, ring.run));
+        if !frozen {
             let mut whole = true;
+            if self.run != run {
+                // The recording started over, so nobody knows what the logic remembers.
+                self.run = run;
+                self.until_checkpoint = 0;
+            }
             if self.until_checkpoint == 0 {
                 whole = black_box.add(channel, CHECKPOINT, &self.logic.state());
                 self.until_checkpoint = self.every;

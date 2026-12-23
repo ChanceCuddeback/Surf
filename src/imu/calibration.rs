@@ -348,8 +348,12 @@ struct Run<T> {
 /// | Positions | Tilt that is left, in 95 % of all cases |
 /// |---|---|
 /// | 6 | below 1.4 degrees |
-/// | 12 | below 0.8 degrees |
-/// | 18 | below 0.5 degrees |
+/// | 12 | below 1.2 degrees |
+/// | 18 | below 1 degree |
+///
+/// The simulated sensor is off by about 0.5 m/s² and 1.5 %, and each axis is tilted by about 0.3
+/// degrees in a direction of its own. The axes together are then turned a little as well, and that
+/// part always remains, because gravity cannot tell it from a device that is turned.
 ///
 /// It refuses to give a result that does not fit what it measured, see [`Failure`]. With only six
 /// positions it cannot notice everything: a push in one of them looks like a sensor that is off in
@@ -601,7 +605,10 @@ fn still_rate<T: Real>(poses: &[Imu<T>]) -> Option<(Vector3<T>, Vector3<T>)> {
         // The first factor turns a median distance into a standard deviation. The second one is how
         // much more a median scatters than a mean.
         let scatter = distance * real(1.4826 * 1.2533);
-        sigma[axis] = scatter / ComplexField::sqrt(real::<T>(poses.len() as f64));
+        // A few values are often closer together by chance than they should be. How much that takes
+        // to make up for was found by simulation. It is a factor of 2 for 6 positions.
+        let few = T::one() + real::<T>(2.1) / real(poses.len() as f64 - 3.8);
+        sigma[axis] = scatter * few / ComplexField::sqrt(real::<T>(poses.len() as f64));
     }
     // 0.6 °/s.
     (sigma.amax() < real(0.01)).then_some((offset, sigma))

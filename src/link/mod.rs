@@ -109,6 +109,8 @@ mod inbox;
 mod receiver;
 #[cfg(feature = "std")]
 mod remote;
+#[cfg(feature = "std")]
+mod shape;
 mod state;
 #[cfg(feature = "std")]
 mod value;

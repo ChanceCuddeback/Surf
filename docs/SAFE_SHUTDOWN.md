@@ -55,7 +55,8 @@ logging and telemetry should survive a fault.
 2. When the fault comes, it drops whatever it was doing. This includes waiting for input,
    waiting for room in a wave, and a write that never finishes.
 3. It calls `make_safe` on its output.
-4. It reports that it is safe, and never handles another item. It keeps holding the output,
+4. It gives up its input, so that a wave does not wait for it and other riders go on.
+5. It reports that it is safe, and never handles another item. It keeps holding the output,
    because dropping a pin can change its level.
 
 The output says what safe means, because only it knows:
@@ -98,10 +99,10 @@ Software cannot rescue software that hangs. The latch is the first of four layer
 | 3. Hardware watchdog: resets the chip unless it is fed | hanging code, panics that loop | a chip that is broken |
 | 4. Wiring: outputs are off unless driven, and an independent cutoff | everything above | |
 
-- **Layer 2** is `.trip_if_idle(limit, cause)` on the guarded rider. If it goes that long without
-  finishing an item, the latch trips. This also covers a write that is stuck. Use it for
-  anything that heats, moves or charges. The commands have to come regularly for this, so
-  a decision that only reports changes is not a suitable input.
+- **Layer 2** is `.trip_if_idle(limit, cause)` on the guarded rider. If nothing reaches the output for
+  that long, the latch trips. This covers silence, a sensor that sends only nonsense such as NaN, and
+  a write that is stuck. Use it for anything that heats, moves or charges. The decision has to come
+  regularly for this, also if nothing changes. `Threshold::repeating` does that.
 - **Layer 3** is `HALT.supervise(..)`. Before each feeding it calls the roll, and every
   guarded rider has to answer. One that hangs or gets no processor time cannot. After a
   fault it goes on feeding only if every guarded rider has reported safe.

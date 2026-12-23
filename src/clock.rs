@@ -74,18 +74,19 @@ pub struct ClockSpec {
     tick: f64,
     /// Counter values before it rolls over, or `None` if it never does.
     rollover: Option<i64>,
-    /// Largest rate error, as a fraction.
+    /// How much longer or shorter than nominal a tick can be at most, as a fraction.
     tolerance: f64,
-    /// Fastest change of the rate error, as a fraction per local tick.
+    /// Fastest change of that, as a fraction per local tick, while the remote clock ticks at its
+    /// nominal rate.
     wander: f64,
 }
 
 impl ClockSpec {
     /// A counter that ticks `hz` times per second and is `bits` wide.
     ///
-    /// `tolerance_ppm` is the largest rate error between the two clocks. Add the
-    /// figures for both, over the full temperature range. Crystals are typically
-    /// tens of ppm each. Oscillators inside sensors can be off by several percent
+    /// `tolerance_ppm` is how far off the frequency can be at most, as datasheets state it, between
+    /// the two clocks. Add the figures for both, over the full temperature range. Crystals are
+    /// typically tens of ppm each. Oscillators inside sensors can be off by several percent
     /// (10 000 ppm is 1%).
     ///
     /// # Panics
@@ -98,7 +99,8 @@ impl ClockSpec {
         Self {
             tick: TICK_HZ as f64 / hz as f64,
             rollover: if bits < 62 { Some(1 << bits) } else { None },
-            tolerance: tolerance_ppm as f64 * 1e-6,
+            // A clock that is 5 % slow has ticks that are 5.26 % longer.
+            tolerance: tolerance_ppm as f64 / (1_000_000 - tolerance_ppm) as f64,
             // Without a promise the rate may jump, so nothing can be learned about it.
             wander: 1e30,
         }
@@ -112,7 +114,11 @@ impl ClockSpec {
     /// leave it out: sync then assumes the full tolerance at all times.
     #[must_use]
     pub const fn with_wander(mut self, ppb_per_second: u32) -> Self {
-        self.wander = ppb_per_second as f64 * 1e-9 / TICK_HZ as f64;
+        // This is stored per nominal tick of the remote clock, and for the length of its ticks. Both
+        // make a difference if that clock is slow: its length is 1 / frequency, which changes by
+        // the square of the length, and more time passes until it has ticked as often.
+        let longest = 1.0 + self.tolerance;
+        self.wander = ppb_per_second as f64 * 1e-9 / TICK_HZ as f64 * longest * longest * longest;
         self
     }
 

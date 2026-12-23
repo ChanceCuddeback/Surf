@@ -211,6 +211,31 @@ fn without_its_memory_a_filter_would_not_repeat_itself() {
 }
 
 #[test]
+fn after_a_restart_it_can_be_replayed_at_once() {
+    let black_box = BlackBox::<4_096>::new(1);
+    let filter = || LowPass::<f32>::new(ms(50));
+    let mut device = black_box.record(0, 100, filter());
+    let input = signal(200);
+    for sample in &input[..10] {
+        device.ride(*sample);
+    }
+    black_box.freeze();
+    // Ridden while frozen, so the memory changes without a trace.
+    device.ride(input[10]);
+    black_box.restart();
+    let outputs: Vec<_> = input[11..60]
+        .iter()
+        .filter_map(|s| device.ride(*s))
+        .collect();
+    black_box.freeze();
+    let bytes = image(&black_box);
+    let recording = Recording::parse(&bytes).unwrap();
+    let replayed = recording.replay::<Sample<f32>, _>(0, filter()).unwrap();
+    assert_eq!((replayed.skipped, replayed.mismatches), (0, 0));
+    assert_eq!(replayed.outputs, outputs);
+}
+
+#[test]
 fn a_different_program_is_noticed() {
     let black_box = BlackBox::<2_048>::new(42);
     let mut device = black_box.record(0, 10, LowPass::new(ms(100)));
