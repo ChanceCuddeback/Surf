@@ -23,6 +23,8 @@ mod interpolate;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
 mod launch;
+#[cfg(all(feature = "stream", feature = "nalgebra"))]
+pub mod lidar;
 #[cfg(feature = "stream")]
 pub mod link;
 mod merge;

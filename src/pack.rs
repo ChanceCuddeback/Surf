@@ -233,7 +233,14 @@ impl<T: Number, const N: usize> Block<T, N> {
 }
 
 /// Writes bytes the way `postcard` writes `&[u8]`, without collecting them first.
-struct Bytes<I>(core::cell::Cell<Option<I>>, usize);
+pub(crate) struct Bytes<I>(core::cell::Cell<Option<I>>, usize);
+
+impl<I: Iterator<Item = u8>> Bytes<I> {
+    /// `size` is how many `bytes` there are.
+    pub(crate) const fn new(bytes: I, size: usize) -> Self {
+        Self(core::cell::Cell::new(Some(bytes)), size)
+    }
+}
 
 impl<I: Iterator<Item = u8>> Serialize for Bytes<I> {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
@@ -245,12 +252,12 @@ impl<I: Iterator<Item = u8>> Serialize for Bytes<I> {
     }
 }
 
-fn bytes<T: Number>(number: T) -> impl Iterator<Item = u8> {
+pub(crate) fn bytes<T: Number>(number: T) -> impl Iterator<Item = u8> {
     number.bytes().into_iter().take(T::WIDTH)
 }
 
 /// Reads bytes one after another.
-struct Collect<'a, F>(&'a mut F);
+pub(crate) struct Collect<'a, F>(pub(crate) &'a mut F);
 
 impl<'de, F: FnMut(u8) -> bool> serde::de::DeserializeSeed<'de> for Collect<'_, F> {
     type Value = ();
@@ -280,14 +287,14 @@ impl<'de, F: FnMut(u8) -> bool> serde::de::DeserializeSeed<'de> for Collect<'_, 
 }
 
 /// Puts bytes together to numbers.
-struct Join<T> {
+pub(crate) struct Join<T> {
     bytes: [u8; 4],
-    filled: usize,
+    pub(crate) filled: usize,
     number: PhantomData<T>,
 }
 
 impl<T: Number> Join<T> {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             bytes: [0; 4],
             filled: 0,
@@ -295,7 +302,7 @@ impl<T: Number> Join<T> {
         }
     }
 
-    fn add(&mut self, byte: u8) -> Option<T> {
+    pub(crate) fn add(&mut self, byte: u8) -> Option<T> {
         self.bytes[self.filled] = byte;
         self.filled += 1;
         (self.filled == T::WIDTH).then(|| {
@@ -315,7 +322,7 @@ impl<T: Reading, const N: usize> Serialize for Batch<T, N> {
         let mut to = to.serialize_tuple(3)?;
         to.serialize_element(&self.scale)?;
         to.serialize_element(&(T::COLUMNS as u8))?;
-        to.serialize_element(&Bytes(core::cell::Cell::new(Some(rows)), size))?;
+        to.serialize_element(&Bytes::new(rows, size))?;
         to.end()
     }
 }
@@ -398,7 +405,7 @@ impl<T: Number, const N: usize> Serialize for Block<T, N> {
         let size = self.numbers.len() * T::WIDTH;
         let mut to = to.serialize_tuple(2)?;
         to.serialize_element(&self.scale)?;
-        to.serialize_element(&Bytes(core::cell::Cell::new(Some(numbers)), size))?;
+        to.serialize_element(&Bytes::new(numbers, size))?;
         to.end()
     }
 }

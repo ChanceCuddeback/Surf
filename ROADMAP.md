@@ -151,7 +151,7 @@ The design is in [docs/STREAMING.md](docs/STREAMING.md).
 1. A stream format, pluggable compression and a viewer. **Done.**
 2. A codec for sensors, and batches of samples. **Done** for streams, not yet for the black
    box.
-3. Lidar: point clouds.
+3. Lidar: point clouds, corrected for motion. **Done.** Not yet tried with a real scanner.
 4. Cameras: images in strips.
 5. Messages to the device, with riders as the hooks.
 

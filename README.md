@@ -268,8 +268,12 @@ Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Sur
 which is built on [Rerun](https://rerun.io). Channels describe their own types, so it works
 with any firmware. Sending never holds up the device. It needs the `stream` feature.
 
+Laser scans show up as points in space. Every point keeps the time at which it was measured,
+so walls stay straight although the robot moves during a scan. See `surf::lidar`, and
+try it without hardware: `cd demo && cargo run --bin robot`.
+
 Compression is pluggable per channel. The built-in `Rice` codec is made for sensors: in a
-simulation it shrank lidar scans to 43% and motion readings from 16 to 4.4 bytes, without
+simulation it shrank lidar scans to 43% and motion readings from 16 to 4.5 bytes, without
 losing anything.
 
 See [docs/STREAMING.md](https://github.com/ChanceCuddeback/Surf/blob/main/docs/STREAMING.md).
@@ -297,6 +301,7 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Clock sync** with a hard error bound through `Synced`.
 - **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
   sensors.
+- **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over

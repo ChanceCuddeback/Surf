@@ -20,13 +20,12 @@ pub struct Rice {
     stride: u8,
     /// Numbers per line of an image, or 0.
     line: u16,
+    /// Bytes in front of the numbers, at most.
+    before: u16,
 }
 
-/// Width, stride and line.
-const HEAD: usize = 4;
-/// The most that a [`Batch`](crate::pack::Batch) has in front of its numbers: 10 bytes of
-/// time, 5 of timing error, 4 of scale, 1 of columns and 3 of size.
-const BEFORE: usize = 23;
+/// Width, stride, line and size of the prefix.
+const HEAD: usize = 6;
 /// Longest run of ones. After it comes the number itself, which limits what bad luck costs.
 const RUN: u32 = 24;
 /// After this many numbers, the older ones count only half.
@@ -49,7 +48,18 @@ impl Rice {
             width,
             stride,
             line: 0,
+            before: 23,
         }
+    }
+
+    /// Says how many bytes can come in front of the numbers, such as a timestamp. The default
+    /// is 23, which suits a [`Batch`](crate::pack::Batch).
+    ///
+    /// The numbers have to end where the data ends. A wrong figure costs some space and nothing
+    /// else.
+    pub const fn with_before(mut self, bytes: u16) -> Self {
+        self.before = bytes;
+        self
     }
 
     /// Also compares with the line above, for images with `line` numbers per line. For color
@@ -79,18 +89,12 @@ struct Layout {
 }
 
 impl Layout {
-    /// How many bytes at the start are not taken for numbers.
-    ///
-    /// Nobody says where the numbers begin, but they end where the data ends. In front of them
-    /// are a timestamp and the like. Taking those for numbers would do no harm, except
-    /// that the first real ones would be compared with them.
-    const fn prefix(&self, size: usize) -> usize {
+    /// How many bytes at the start are copied as they are: at least `before`, and as many as
+    /// it takes for whole rows to follow.
+    const fn prefix(&self, size: usize, before: usize) -> usize {
         let row = self.width * self.stride;
-        let mut prefix = size % row;
-        while prefix < BEFORE && prefix + row <= size {
-            prefix += row;
-        }
-        prefix
+        let least = if before < size { before } else { size };
+        least + (size - least) % row
     }
 
     fn get(&self, numbers: &[u8], i: usize) -> u32 {
@@ -225,10 +229,12 @@ impl Codec for Rice {
 
     fn encode(&self, data: &[u8], to: &mut [u8]) -> Option<usize> {
         let layout = self.layout()?;
-        let (prefix, numbers) = data.split_at(layout.prefix(data.len()));
+        let prefix = layout.prefix(data.len(), self.before.into());
+        let [c, d] = u16::try_from(prefix).ok()?.to_le_bytes();
+        let (prefix, numbers) = data.split_at(prefix);
         let (head, to) = to.split_first_chunk_mut::<HEAD>()?;
         let [a, b] = self.line.to_le_bytes();
-        *head = [self.width, self.stride, a, b];
+        *head = [self.width, self.stride, a, b, c, d];
         let (start, to) = to.split_at_mut_checked(prefix.len())?;
         start.copy_from_slice(prefix);
 
@@ -268,15 +274,20 @@ impl Codec for Rice {
 
     fn decode(&self, block: &[u8], to: &mut [u8]) -> Option<()> {
         // The settings of the sender count, not those of `self`.
-        let (&[width, stride, a, b], block) = block.split_first_chunk::<HEAD>()?;
+        let (&[width, stride, a, b, c, d], block) = block.split_first_chunk::<HEAD>()?;
         let line = u16::from_le_bytes([a, b]);
         let layout = Self {
             width,
             stride,
             line,
+            before: 0,
         }
         .layout()?;
-        let (start, numbers) = to.split_at_mut(layout.prefix(to.len()));
+        let prefix = u16::from_le_bytes([c, d]).into();
+        let (start, numbers) = to.split_at_mut_checked(prefix)?;
+        if !numbers.len().is_multiple_of(layout.width) {
+            return None;
+        }
         let (prefix, from) = block.split_at_checked(start.len())?;
         start.copy_from_slice(prefix);
 

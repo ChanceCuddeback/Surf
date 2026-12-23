@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 /// The types in [`pack`](crate::pack) come out unpacked and in their real unit: a `Batch` as a
 /// struct with the lists `after`, in clock ticks since the reading before, and `rows`. The first of
 /// `after` means nothing. A
-/// `Block` as a struct with the list `numbers`.
+/// `Block` as a struct with the list `numbers`. A `Scan` has `turn`, `duration` in ticks and
+/// `points` with distance and angle, and a `Cloud` has `turn` and `points` with coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     /// Any kind of number. Integers beyond 2⁵³ are rounded.
@@ -160,6 +161,64 @@ impl Value {
         })
     }
 
+    /// Undoes the layout of a scan in `lidar`.
+    fn scan(fields: &[OwnedNamedValue], from: &mut &[u8]) -> Option<Self> {
+        let [_scale, _turn, _duration, points] = fields else {
+            return None;
+        };
+        let scale: f32 = take(from)?;
+        let turn: u32 = take(from)?;
+        let duration: u32 = take(from)?;
+        let numbers = unpack(&points.ty.name, take_bytes(from)?)?;
+        let mut angle = 0_u16;
+        let point = |point: &[f64]| {
+            let [range, turned] = *point else { return None };
+            angle = angle.wrapping_add(turned as u16);
+            let radians = f64::from(angle as i16) / 65_536.0 * core::f64::consts::TAU;
+            let range = range * f64::from(scale);
+            Some(Self::List([range, radians].map(Self::Number).to_vec()))
+        };
+        let points = numbers.chunks(2).map(point).collect::<Option<_>>()?;
+        Some(Self::Struct {
+            name: "Scan".into(),
+            fields: Vec::from([
+                ("turn".into(), Self::Number(turn.into())),
+                ("duration".into(), Self::Number(duration.into())),
+                ("points".into(), Self::List(points)),
+            ]),
+        })
+    }
+
+    /// Undoes the layout of a cloud in `lidar`.
+    fn cloud(fields: &[OwnedNamedValue], from: &mut &[u8]) -> Option<Self> {
+        let [_scale, _turn, _columns, points] = fields else {
+            return None;
+        };
+        let scale: f32 = take(from)?;
+        let turn: u32 = take(from)?;
+        let columns = usize::from(take::<u8>(from)?);
+        let numbers = unpack(&points.ty.name, take_bytes(from)?)?;
+        if columns < 3 || !numbers.len().is_multiple_of(columns) {
+            return None;
+        }
+        // Brightness has no unit.
+        let scaled = |(i, n): (usize, &f64)| if i < 3 { n * f64::from(scale) } else { *n };
+        let point = |point: &[f64]| {
+            let numbers = point.iter().enumerate().map(scaled);
+            Self::List(numbers.map(Self::Number).collect())
+        };
+        Some(Self::Struct {
+            name: "Cloud".into(),
+            fields: Vec::from([
+                ("turn".into(), Self::Number(turn.into())),
+                (
+                    "points".into(),
+                    Self::List(numbers.chunks(columns).map(point).collect()),
+                ),
+            ]),
+        })
+    }
+
     fn take(schema: &OwnedNamedType, from: &mut &[u8]) -> Option<Self> {
         use OwnedDataModelType as Ty;
 
@@ -203,6 +262,8 @@ impl Value {
             Ty::Tuple(types) | Ty::TupleStruct(types) => Self::list(types, from)?,
             Ty::Struct(fields) if schema.name == "Batch" => Self::batch(fields, from)?,
             Ty::Struct(fields) if schema.name == "Block" => Self::block(fields, from)?,
+            Ty::Struct(fields) if schema.name == "Scan" => Self::scan(fields, from)?,
+            Ty::Struct(fields) if schema.name == "Cloud" => Self::cloud(fields, from)?,
             Ty::Struct(fields) => {
                 let fields = fields.iter().map(|field| (&field.name, &field.ty));
                 Self::fields(&schema.name, fields, from)?

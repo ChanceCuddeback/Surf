@@ -34,6 +34,8 @@ it has never seen.
 | `Verdict` | surprise and lean for every sensor |
 | a list of more than 16 numbers, a `Block` | a bar chart |
 | a `Batch` | its readings, each at its own time |
+| a `Pose` | three arrows in space |
+| a `Scan`, a `Cloud` | points in space |
 | any other struct | its fields, one by one |
 | timestamps that may be off | the possible error in milliseconds |
 
@@ -60,14 +62,16 @@ recent differences needed. Nothing is lost. On simulated, noisy sensors this muc
 | Data | LZ4 | Deflate | `Rice` |
 |---|---|---|---|
 | 2D lidar, 16 bit, one scan | 100% | 74% | 43% |
+| 2D lidar, sectors of 120 points with angles | | | 31% |
+| 3D lidar, 16 lasers, 384 points | | | 29% |
 | camera, gray, strips of 16 lines | 100% | 71% | 49% |
 
 A single small sample has nothing to compare with, so collect some first:
 
 - `Batcher` turns samples into a `Batch` and keeps the exact timestamp of each. Readings of a
-  simulated motion sensor (3 x 16 bit, 1000 per second) take 4.4 bytes each in batches of
+  simulated motion sensor (3 x 16 bit, 1000 per second) take 4.5 bytes each in batches of
   32, and 16 bytes one by one.
-- `Block` holds a scan or some lines of an image.
+- `Block` holds some lines of an image, or any other list.
 - `Quantize` turns floats into integers, with an error of at most half a step that you choose.
   The last digits of a float are noise, and noise cannot be compressed.
 
@@ -79,12 +83,42 @@ launch!(spawner, pack = Rider::new(ACCELERATION.rx().unwrap(), packer, tx));
 
 The viewer unpacks all of this by itself and shows real units at the right times.
 
-A whole sample has to fit into a frame. For a scan of 1080 points, give the `Link` a `FRAME`
-of 2560 bytes. Sending then needs twice that much stack.
+A whole sample has to fit into a frame, before compression. Sending needs twice the size of
+a frame as stack.
 
 ### For text: `Heatshrink`
 
 Also good for values that repeat. It hardly shrinks noisy readings.
+
+## Laser scanners
+
+`surf::lidar` sends scans in sectors of about 100 points, which fit into the usual frame of
+512 bytes. The viewer puts them together.
+
+```rust
+launch!(spawner, scan = Rider::new(
+    BEAMS.rx().unwrap(),
+    Scanner::<100>::new(0.001),                          // ranges in mm
+    LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
+));
+LINK.tx("robot").send(&Sample::new(now, Pose::from(isometry)));   // say, 50 times per second
+```
+
+**Names connect things.** The viewer moves everything whose name starts with `robot/` along
+with the poses of `robot`. If the scanner is not in the middle of the robot, send where it is
+as `robot/mount` once, and the scans as `robot/mount/lidar`.
+
+**Every point has its own time.** A scanner needs 100 ms for a turn, and at 1 m/s the robot
+moves 10 cm meanwhile. So the viewer calculates where the robot was at each point, from the
+poses before and after. In the demo, 95% of the points are then within 17 mm of the
+true walls, with 10 mm of noise per range. With one position per turn it would be 128 mm.
+On the device, `Scan::positions` does the same from speed and turning.
+
+This is only as good as the timestamps and poses. If the poses drift, so does the picture.
+
+**3D scanners** use `Cloud`, one for each packet, with `Cloud::codec(16)` for 16 lasers. A
+cloud has a single timestamp, so keep the packets short. A point takes 6 bytes before
+compression, or 8 with brightness, so a packet of 384 points needs a `FRAME` of 2560 bytes.
 
 ## What fits through the wire
 
