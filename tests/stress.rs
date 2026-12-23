@@ -1,5 +1,6 @@
 //! The stress tester, checked on pipelines whose margins can be worked out by hand.
 #![cfg(feature = "std")]
+#![expect(clippy::float_cmp, reason = "these numbers have to be exact")]
 
 use std::pin::pin;
 
@@ -48,7 +49,7 @@ fn stressed(
 fn margins_match_the_ones_worked_out_by_hand() {
     // A late timestamp moves the event by as much. 50 ms are allowed.
     let late = stressed((0..=100).step_by(5), 1, |data, n, _| {
-        stress::late(data, ms(n))
+        stress::late(data, ms(n));
     });
     assert_eq!(late.safe_up_to(), Some(&50));
 
@@ -64,7 +65,7 @@ fn margins_match_the_ones_worked_out_by_hand() {
 
     // At 1 per second, an offset of 0.05 moves the event by 50 ms.
     let offset = stressed(0..=10, 1, |data, n, _| {
-        stress::offset(data, n as f64 / 100.0)
+        stress::offset(data, n as f64 / 100.0);
     });
     assert_eq!(offset.safe_up_to(), Some(&5));
 
@@ -239,7 +240,7 @@ fn disturbances_do_what_they_say() {
         newest = newest.max(s.at);
         assert!(newest - s.at <= ms(35));
     }
-    let mut sorted = data.clone();
+    let mut sorted = data;
     sorted.sort_by_key(|s| s.at);
     assert_eq!(sorted, clean);
 }

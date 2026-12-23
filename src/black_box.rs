@@ -60,6 +60,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::RawMutex};
 use embassy_time::TICK_HZ;
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::opaque::opaque;
 use crate::{
     Ride, Sink,
     ring::{CHECKPOINT, FRAME, Ring, frame, unframe},
@@ -70,6 +71,13 @@ pub(crate) mod instant {
     use embassy_time::Instant;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "`serde` wants the reference"
+        )
+    )]
     pub(crate) fn serialize<S: Serializer>(at: &Instant, to: S) -> Result<S::Ok, S::Error> {
         at.as_ticks().serialize(to)
     }
@@ -128,15 +136,18 @@ pub struct BlackBox<M: RawMutex, const BYTES: usize, const RECORD: usize = 256> 
     version: u32,
 }
 
+opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] BlackBox<M, BYTES, RECORD> as "BlackBox", version);
+
 impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RECORD> {
     /// An empty recorder that runs. `version` is up to you and should change with the
     /// firmware.
+    #[must_use]
     pub const fn new(version: u32) -> Self {
         const {
             assert!(
                 BYTES >= RECORD + FRAME,
                 "the buffer must fit the largest record"
-            )
+            );
         };
         Self {
             ring: Mutex::new(RefCell::new(Ring::new())),
@@ -239,7 +250,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
             put(&self.version.to_le_bytes());
             put(&TICK_HZ.to_le_bytes());
             put(&ring.lost.to_le_bytes());
-            put(&(ring.length as u32).to_le_bytes());
+            put(&crate::narrow::to_u32(ring.length).to_le_bytes());
             ring.frozen.then_some((ring.length, header))
         })?;
         Some(Image {
@@ -260,6 +271,8 @@ pub struct Recorded<'a, L, M: RawMutex, const BYTES: usize, const RECORD: usize>
     until_checkpoint: u32,
     logic: L,
 }
+
+opaque!([L, M: RawMutex, const BYTES: usize, const RECORD: usize] Recorded<'_, L, M, BYTES, RECORD> as "Recorded", channel);
 
 impl<In, L, M, const BYTES: usize, const RECORD: usize> Ride<In>
     for Recorded<'_, L, M, BYTES, RECORD>
@@ -297,6 +310,8 @@ pub struct BlackBoxTx<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> 
     channel: u8,
 }
 
+opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] BlackBoxTx<'_, M, BYTES, RECORD> as "BlackBoxTx", channel);
+
 impl<T: Serialize, M: RawMutex, const BYTES: usize, const RECORD: usize> Sink<T>
     for BlackBoxTx<'_, M, BYTES, RECORD>
 {
@@ -316,8 +331,11 @@ pub struct Image<'a, M: RawMutex, const BYTES: usize, const RECORD: usize> {
     digest: Digest<'static, u32, Table<1>>,
 }
 
+opaque!([M: RawMutex, const BYTES: usize, const RECORD: usize] Image<'_, M, BYTES, RECORD> as "Image", length, done);
+
 impl<M: RawMutex, const BYTES: usize, const RECORD: usize> Image<'_, M, BYTES, RECORD> {
     /// The size of the whole recording in bytes.
+    #[must_use]
     pub const fn size(&self) -> usize {
         HEADER + self.length + 4
     }
@@ -356,37 +374,24 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> Image<'_, M, BYTES, R
 }
 
 /// Why bytes are not a usable recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum ParseError {
     /// It does not start like a recording.
+    #[error("this is not a recording")]
     NotARecording,
     /// It was written in a format that this version of the crate does not know.
+    #[error("unknown recording format {0}")]
     UnknownFormat(u8),
     /// It is cut off, or some bytes have changed.
+    #[error("the recording is damaged")]
     Damaged,
     /// The device's clock ticks at this rate, and this program's does not. Choose the same
     /// `tick-hz-..` feature of `embassy-time`.
+    #[error("recorded with {0} ticks per second, but this program uses {hz}", hz = TICK_HZ)]
     ClockRate(u64),
 }
-
-impl core::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NotARecording => f.write_str("this is not a recording"),
-            Self::UnknownFormat(format) => write!(f, "unknown recording format {format}"),
-            Self::Damaged => f.write_str("the recording is damaged"),
-            Self::ClockRate(hz) => {
-                write!(
-                    f,
-                    "recorded with {hz} ticks per second, but this program uses {TICK_HZ}"
-                )
-            }
-        }
-    }
-}
-
-impl core::error::Error for ParseError {}
 
 /// One entry of a recording.
 #[derive(Clone, Copy, Debug)]
@@ -424,6 +429,11 @@ fn next_record<'a>(bytes: &mut &'a [u8]) -> Option<Record<'a>> {
 
 impl<'a> Recording<'a> {
     /// Checks the bytes of an [`Image`]. Anything after its end is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError`] if this is not a recording, if it is damaged, or if it was made by a
+    /// device whose clock or format does not fit this program.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ParseError> {
         let mut rest = bytes;
         if split(&mut rest) != Some(MAGIC) {
@@ -460,16 +470,19 @@ impl<'a> Recording<'a> {
     }
 
     /// The number given to [`BlackBox::new`].
+    #[must_use]
     pub const fn version(&self) -> u32 {
         self.version
     }
 
     /// Records that did not fit and are missing.
+    #[must_use]
     pub const fn lost(&self) -> u32 {
         self.lost
     }
 
     /// Whether it goes back to when recording began, with nothing overwritten.
+    #[must_use]
     pub const fn from_start(&self) -> bool {
         self.from_start
     }
@@ -490,6 +503,10 @@ impl<'a> Recording<'a> {
     /// Runs `logic` on what a channel received, starting at the oldest checkpoint.
     ///
     /// Pass it the way it was built for the device. Its memory comes from the recording.
+    ///
+    /// # Errors
+    ///
+    /// [`ReplayError`] if the channel has no checkpoint, or if it recorded another type.
     #[cfg(feature = "std")]
     pub fn replay<In, L>(&self, channel: u8, mut logic: L) -> Result<Replayed<L::Out>, ReplayError>
     where
@@ -546,23 +563,13 @@ pub struct Replayed<Out> {
 
 /// Why a channel cannot be replayed.
 #[cfg(feature = "std")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayError {
     /// The channel has no checkpoint. Use a larger buffer or write them more often.
+    #[error("the channel has no checkpoint")]
     NoCheckpoint,
     /// The logic or the item type is not the one that was recorded.
+    #[error("this is not the logic or the item type that was recorded")]
     WrongType,
 }
-
-#[cfg(feature = "std")]
-impl core::fmt::Display for ReplayError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::NoCheckpoint => "the channel has no checkpoint",
-            Self::WrongType => "this is not the logic or the item type that was recorded",
-        })
-    }
-}
-
-#[cfg(feature = "std")]
-impl core::error::Error for ReplayError {}

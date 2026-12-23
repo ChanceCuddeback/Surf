@@ -12,11 +12,13 @@ pub struct Fraction {
 
 impl Fraction {
     /// `part` out of `whole`. Expects `part <= whole`.
+    #[must_use]
     pub const fn new(part: Duration, whole: Duration) -> Self {
         Self { part, whole }
     }
 
     /// The fraction as a float. An empty `whole` gives 0.
+    #[must_use]
     pub fn get<T: FloatCore>(self) -> T {
         let ticks = |d: Duration| T::from(d.as_ticks()).unwrap_or_else(T::zero);
         if self.whole.as_ticks() == 0 {
@@ -87,7 +89,7 @@ impl<T: Linear, const N: usize> Linear for [T; N] {}
 /// Interpolates the short way round and returns a value in `[-π, π]`. That is only
 /// right if the shaft turns less than half a turn between samples, so choose the
 /// track's `max_gap` from the fastest rotation you expect.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]

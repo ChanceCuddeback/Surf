@@ -1,9 +1,11 @@
 #![doc = include_str!("../README.md")]
 #![no_std]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-// Riders are spawned on a single Embassy executor, so their futures need not be `Send`.
-#![allow(async_fn_in_trait)]
+// Tests may use them, so this cannot be in `Cargo.toml`.
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
+#![expect(
+    async_fn_in_trait,
+    reason = "riders run on one Embassy executor, so their futures need not be `Send`"
+)]
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -32,6 +34,9 @@ pub mod lidar;
 #[cfg(feature = "stream")]
 pub mod link;
 mod merge;
+#[cfg(feature = "black-box")]
+mod narrow;
+mod opaque;
 pub mod ops;
 #[cfg(feature = "stream")]
 pub mod pack;

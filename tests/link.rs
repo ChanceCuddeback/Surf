@@ -1,5 +1,10 @@
 //! Streaming: what goes in comes out, whatever the connection does.
 #![cfg(all(feature = "std", feature = "stream"))]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test data is made to fit"
+)]
 
 use std::{
     cell::{Cell, RefCell},
@@ -103,9 +108,9 @@ enum Seen {
 }
 
 /// `None` for what belongs to messages in the other direction.
-fn look(event: Event<'_>) -> Option<Seen> {
+fn look(event: &Event<'_>) -> Option<Seen> {
     let value = event.value();
-    Some(match event {
+    Some(match *event {
         Event::Started { version } => Seen::Started(version),
         Event::Opened(channel) => Seen::Opened(channel.name.clone()),
         Event::Sample {
@@ -134,11 +139,11 @@ fn look(event: Event<'_>) -> Option<Seen> {
 
 fn receive(receiver: &mut Receiver, bytes: &[u8]) -> Vec<Seen> {
     let mut seen = vec![];
-    receiver.feed(bytes, |event| seen.extend(look(event)));
+    receiver.feed(bytes, |event| seen.extend(look(&event)));
     seen
 }
 
-fn number(n: f64) -> Value {
+const fn number(n: f64) -> Value {
     Value::Number(n)
 }
 
@@ -194,7 +199,7 @@ fn values_of_any_type_arrive_and_explain_themselves() {
     }
     #[derive(Serialize, Schema)]
     enum Inner {
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "only its place in the type matters")]
         Unit,
         Struct {
             x: f32,
@@ -364,7 +369,7 @@ mod heapless_bytes {
     use serde::Serialize;
 
     #[derive(Serialize)]
-    pub struct Bytes(pub Vec<u8>);
+    pub(crate) struct Bytes(pub Vec<u8>);
 
     impl Schema for Bytes {
         const SCHEMA: &'static NamedType = &NamedType {
@@ -512,7 +517,7 @@ fn damage_is_noticed_and_never_shown_as_data() {
     let mut rng = Rng::new(1);
     for _ in 0..2_000 {
         let mut bad = clean.clone();
-        for _ in 0..1 + rng.bits() % 5 {
+        for _ in 0..=(rng.bits() % 5) {
             let at = rng.bits() as usize % bad.len();
             match rng.bits() % 3 {
                 0 => bad[at] ^= 1 << (rng.bits() % 8),

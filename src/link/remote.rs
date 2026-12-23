@@ -74,6 +74,7 @@ const ANSWERS: usize = 1_000;
 /// - [`Answer::Dropped`]: it was started, and nobody knows how far it got.
 /// - [`Answer::Unknown`]: the connection broke at a bad moment, or the device restarted. It
 ///   was carried out once or not at all. Look at the device before you send it again.
+#[derive(Debug)]
 pub struct Remote {
     client: u32,
     sequence: u16,
@@ -92,20 +93,21 @@ pub struct Remote {
     receipts: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Welcome {
     since: u64,
     room: usize,
 }
 
 /// The messages for one input. Only the first one is on its way.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Line {
     number: u32,
     letters: VecDeque<Letter>,
     answer: Option<OwnedNamedType>,
 }
 
+#[derive(Debug)]
 struct Letter {
     receipt: u64,
     data: Vec<u8>,
@@ -155,6 +157,7 @@ impl<R> Receipt<R> {
     }
 
     /// For [`Remote::answer`], which does not know the types.
+    #[must_use]
     pub const fn untyped(self) -> Receipt {
         Receipt::new(self.number)
     }
@@ -202,7 +205,7 @@ impl<R> fmt::Debug for Receipt<R> {
 }
 
 /// What became of a message. See [`Remote`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer<R> {
     /// Carried out, with this result.
     Done(R),
@@ -216,6 +219,7 @@ pub enum Answer<R> {
 
 /// Why a message was not carried out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refusal {
     /// The time limit was over before it was started.
     TooLate,
@@ -232,7 +236,7 @@ pub enum Refusal {
 }
 
 /// The result of a command whose type this program does not know.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     bytes: Vec<u8>,
     schema: OwnedNamedType,
@@ -240,12 +244,14 @@ pub struct Reply {
 
 impl Reply {
     /// The result, if it has this type.
+    #[must_use]
     pub fn read<R: DeserializeOwned + Schema>(&self) -> Option<R> {
         let same = self.schema == R::SCHEMA.into();
         same.then(|| postcard::from_bytes(&self.bytes).ok())?
     }
 
     /// The result, taken apart according to its type.
+    #[must_use]
     pub fn value(&self) -> Option<Value> {
         Value::read(&self.schema, &self.bytes)
     }
@@ -270,31 +276,23 @@ impl<R> fmt::Display for Answer<R> {
 }
 
 /// Why a message cannot be sent at all.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SendError {
     /// The device has not described an input with this name. That can take a second after
     /// connecting.
+    #[error("the device has no input with this name")]
     NoSuchInput,
     /// The device and this program have different definitions of this message.
+    #[error(transparent)]
     Different(Difference),
     /// The time limit has to be more than zero and at most 10 seconds.
+    #[error("the time limit has to be between 0 and 10 seconds")]
     BadLimit,
     /// The value cannot be written in the `postcard` format.
+    #[error("the value cannot be written")]
     NotSerializable,
 }
-
-impl fmt::Display for SendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoSuchInput => f.write_str("the device has no input with this name"),
-            Self::Different(difference) => difference.fmt(f),
-            Self::BadLimit => f.write_str("the time limit has to be between 0 and 10 seconds"),
-            Self::NotSerializable => f.write_str("the value cannot be written"),
-        }
-    }
-}
-
-impl std::error::Error for SendError {}
 
 /// What the device and this program do not agree on. See [`Remote::check`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,6 +305,7 @@ pub struct Difference {
 
 /// A difference between two definitions of a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mismatch {
     /// The device has no such message in this direction.
     Missing,
@@ -330,6 +329,8 @@ pub enum Mismatch {
         program: String,
     },
 }
+
+impl std::error::Error for Difference {}
 
 impl fmt::Display for Difference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -375,11 +376,12 @@ fn same(a: &NamedType, b: &OwnedNamedType) -> bool {
 
     a.name == b.name
         && match (a.ty, &b.ty) {
-            (Ty::Option(a), OwnedTy::Option(b)) => same(a, b),
-            (Ty::NewtypeStruct(a), OwnedTy::NewtypeStruct(b)) => same(a, b),
-            (Ty::Seq(a), OwnedTy::Seq(b)) => same(a, b),
-            (Ty::Tuple(a), OwnedTy::Tuple(b)) => all(a, b),
-            (Ty::TupleStruct(a), OwnedTy::TupleStruct(b)) => all(a, b),
+            (Ty::Option(a), OwnedTy::Option(b))
+            | (Ty::NewtypeStruct(a), OwnedTy::NewtypeStruct(b))
+            | (Ty::Seq(a), OwnedTy::Seq(b)) => same(a, b),
+            (Ty::Tuple(a), OwnedTy::Tuple(b)) | (Ty::TupleStruct(a), OwnedTy::TupleStruct(b)) => {
+                all(a, b)
+            }
             (Ty::Struct(a), OwnedTy::Struct(b)) => fields(a, b),
             (Ty::Map { key, val }, OwnedTy::Map { key: k, val: v }) => same(key, k) && same(val, v),
             (Ty::Enum(a), OwnedTy::Enum(b)) => {
@@ -422,6 +424,7 @@ impl<T: DeserializeOwned + Schema> def::Stream<T> {
     ///
     /// `None` for everything else, also if the device sends another type under this name.
     /// [`Remote::check`] finds that.
+    #[must_use]
     pub fn read(&self, event: &Event<'_>) -> Option<Reading<T>> {
         let Event::Sample {
             channel,
@@ -451,6 +454,7 @@ impl Default for Remote {
 
 impl Remote {
     /// Sends nothing until there is a message.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             client: random(),
@@ -526,6 +530,15 @@ impl Remote {
     /// The device must not start with it after `limit`, which can be up to 10 seconds. A
     /// setting replaces older ones that have not been sent. Commands wait for the ones before
     /// them, and their time runs meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`SendError`] if the device has no such input, or if it defines it differently, or if
+    /// `limit` is out of range. Then nothing is sent.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "`to` is a type without data, so `&` would only be noise"
+    )]
     pub fn send<D: def::Input>(
         &mut self,
         to: D,
@@ -550,6 +563,10 @@ impl Remote {
 
     /// Like [`send`](Self::send) for a value that is already in the `postcard` format. It is
     /// up to you that the type is right. The device refuses only what it cannot read.
+    ///
+    /// # Errors
+    ///
+    /// [`SendError`] if the device has no such input, or if `limit` is out of range.
     pub fn send_bytes(
         &mut self,
         name: &str,
@@ -608,6 +625,7 @@ impl Remote {
     }
 
     /// Whether some messages have no answer yet.
+    #[must_use]
     pub fn is_waiting(&self) -> bool {
         self.lines.values().any(|line| !line.letters.is_empty())
     }
@@ -616,8 +634,8 @@ impl Remote {
     /// messages took to get here.
     fn clock(&self, now: Instant) -> Option<u64> {
         let show = |(at, ticks): &(Instant, u64)| {
-            let passed = now.saturating_duration_since(*at).as_secs_f64();
-            ticks + (passed * self.hz as f64) as u64
+            let passed = now.saturating_duration_since(*at);
+            ticks + in_ticks(passed, self.hz)
         };
         self.looks.iter().map(show).max()
     }
@@ -749,8 +767,8 @@ impl Remote {
                 }
                 let (number, deadline) = *letter.sent_as.get_or_insert_with(|| {
                     line.number += 1;
-                    let left = letter.limit.saturating_duration_since(now).as_secs_f64();
-                    (line.number, clock + (left * self.hz as f64) as u64)
+                    let left = letter.limit.saturating_duration_since(now);
+                    (line.number, clock + in_ticks(left, self.hz))
                 });
                 let envelope = Envelope {
                     client,
@@ -789,6 +807,20 @@ impl Remote {
     }
 }
 
+/// How often a clock with `hz` ticks per second ticks in this time.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "times are not negative, and a fraction of a tick does not matter"
+)]
+fn in_ticks(time: Duration, hz: u64) -> u64 {
+    (time.as_secs_f64() * hz as f64) as u64
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "half of the random bits are enough"
+)]
 fn random() -> u32 {
     // The keys of every hasher are random.
     RandomState::new().build_hasher().finish() as u32

@@ -30,6 +30,7 @@ use sequential_storage::{
 };
 
 use crate::black_box::Image;
+use crate::opaque::opaque;
 
 /// Recording, position and number of pieces.
 const LABEL: usize = 4 + 2 + 2;
@@ -49,20 +50,17 @@ pub struct Saved {
 }
 
 /// Why flash could not be used.
-#[derive(Debug, PartialEq)]
+#[derive(thiserror::Error, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum FlashError<E> {
     /// The recording is so large that saving it could destroy the one before. Use a larger
     /// part of the flash or a smaller buffer.
+    #[error("the recording is too large for this part of the flash")]
     TooLarge,
     /// The storage failed.
-    Storage(sequential_storage::Error<E>),
-}
-
-impl<E> From<sequential_storage::Error<E>> for FlashError<E> {
-    fn from(error: sequential_storage::Error<E>) -> Self {
-        Self::Storage(error)
-    }
+    #[error("the flash storage failed")]
+    Storage(#[from] sequential_storage::Error<E>),
 }
 
 /// A part of the flash that holds recordings. See the [module docs](self).
@@ -72,6 +70,8 @@ impl<E> From<sequential_storage::Error<E>> for FlashError<E> {
 pub struct Shelf<S: NorFlash, const PIECE: usize = 256> {
     queue: QueueStorage<S, Cache<Uncached, Uncached, Uncached>>,
 }
+
+opaque!([S: NorFlash, const PIECE: usize] Shelf<S, PIECE> as "Shelf");
 
 /// Puts pieces together again and notices when some are missing.
 #[derive(Default)]
@@ -154,6 +154,11 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     }
 
     /// Saves a recording and returns its number.
+    ///
+    /// # Errors
+    ///
+    /// [`FlashError::TooLarge`] if the recording does not fit, and [`FlashError::Storage`] if the
+    /// flash fails.
     pub async fn save<M: RawMutex, const BYTES: usize, const RECORD: usize>(
         &mut self,
         mut image: Image<'_, M, BYTES, RECORD>,
@@ -163,7 +168,8 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
         }
         let highest = self.scan(async |_, _| {}).await?.highest;
         let id = highest.map_or(0, |id| id.wrapping_add(1));
-        let pieces = image.size().div_ceil(Self::DATA) as u16;
+        let pieces = image.size().div_ceil(Self::DATA);
+        let pieces = u16::try_from(pieces).map_err(|_| FlashError::TooLarge)?;
         let mut buffer = Piece([0; PIECE]);
         for index in 0..pieces {
             let (label, data) = buffer.0.split_at_mut(LABEL);
@@ -177,6 +183,10 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     }
 
     /// Calls `each` for every complete recording, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`FlashError::Storage`] if the flash fails.
     pub async fn list(&mut self, mut each: impl FnMut(Saved)) -> Result<(), FlashError<S::Error>> {
         let visit = async |_: &[u8], complete: Option<Saved>| {
             if let Some(saved) = complete {
@@ -187,6 +197,10 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     }
 
     /// The newest complete recording.
+    ///
+    /// # Errors
+    ///
+    /// [`FlashError::Storage`] if the flash fails.
     pub async fn newest(&mut self) -> Result<Option<Saved>, FlashError<S::Error>> {
         let mut newest = None;
         self.list(|saved| newest = Some(saved)).await?;
@@ -198,6 +212,10 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     ///
     /// Use it only for recordings that [`list`](Self::list) or [`newest`](Self::newest) gave
     /// you. Others can be incomplete, which `parse` would notice.
+    ///
+    /// # Errors
+    ///
+    /// [`FlashError::Storage`] if the flash fails.
     pub async fn read(
         &mut self,
         id: u32,
@@ -214,6 +232,10 @@ impl<S: NorFlash, const PIECE: usize> Shelf<S, PIECE> {
     }
 
     /// Erases all recordings.
+    ///
+    /// # Errors
+    ///
+    /// [`FlashError::Storage`] if the flash fails.
     pub async fn erase(&mut self) -> Result<(), FlashError<S::Error>> {
         Ok(self.queue.erase_all().await?)
     }

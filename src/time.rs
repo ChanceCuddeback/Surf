@@ -28,6 +28,7 @@ pub trait Sensor {
 ///
 /// Not cancel safe, because a read could be abandoned halfway. Give it its own
 /// rider and merge downstream of a wave.
+#[derive(Debug)]
 pub struct Sampler<S> {
     ticker: Ticker,
     sensor: S,
@@ -59,10 +60,12 @@ impl<S: Sensor> Source for Sampler<S> {
 /// Yields the current time once per period.
 ///
 /// Merge it with a wave to do periodic work, such as flushing a log.
+#[derive(Debug)]
 pub struct Ticks(Ticker);
 
 impl Ticks {
     /// Ticks once per `period`, starting one period from now.
+    #[must_use]
     pub fn every(period: Duration) -> Self {
         Self(Ticker::every(period))
     }
@@ -92,6 +95,7 @@ pub enum Watched<T> {
 /// Wraps a source and reports when it goes quiet, so a dead sensor is an event.
 ///
 /// The inner source must be cancel safe. See [`Source`].
+#[derive(Debug)]
 pub struct Watchdog<S> {
     source: S,
     limit: Duration,

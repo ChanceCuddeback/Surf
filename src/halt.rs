@@ -52,7 +52,6 @@
 
 use core::{
     cell::RefCell,
-    fmt,
     future::{pending, poll_fn},
     pin::pin,
     task::{Context, Poll},
@@ -68,6 +67,7 @@ use embassy_sync::{
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
+use crate::opaque::opaque;
 use crate::{Ride, Rider, Sample, Sink, Source};
 
 /// An output that knows how to be harmless.
@@ -93,20 +93,13 @@ impl<A: SafeState, B: SafeState> SafeState for (A, B) {
 }
 
 /// Some riders have not reported that their output is safe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[error("{riders} guarded riders are not known to be safe")]
 pub struct NotSafe {
     /// How many.
     pub riders: usize,
 }
-
-impl fmt::Display for NotSafe {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} guarded riders are not known to be safe", self.riders)
-    }
-}
-
-impl core::error::Error for NotSafe {}
 
 /// What a [`Halt`] knows about one guarded rider.
 struct Seat {
@@ -152,8 +145,11 @@ pub struct Halt<M: RawMutex, F, const RIDERS: usize> {
     state: Mutex<M, RefCell<State<F, RIDERS>>>,
 }
 
+opaque!([M: RawMutex, F, const RIDERS: usize] Halt<M, F, RIDERS> as "Halt");
+
 impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
     /// A latch that is not set.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             state: Mutex::new(RefCell::new(State {
@@ -218,6 +214,10 @@ impl<M: RawMutex, F: Clone, const RIDERS: usize> Halt<M, F, RIDERS> {
     /// Call it after a trip. If it fails, something is stuck, and the only thing left to do
     /// is to reset the chip. [`supervise`](Self::supervise) does this for you, so use one or
     /// the other.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSafe`] if a rider has not reported a safe output after `limit`.
     pub async fn all_safe_within(&self, limit: Duration) -> Result<(), NotSafe> {
         let all_safe = poll_fn(|cx| {
             self.with(|state| {
@@ -351,6 +351,8 @@ pub struct Guarded<'a, I, R, O, M: RawMutex, F, const RIDERS: usize> {
     limit: Option<(Duration, F)>,
 }
 
+opaque!([I, R, O, M: RawMutex, F, const RIDERS: usize] Guarded<'_, I, R, O, M, F, RIDERS> as "Guarded", seat);
+
 /// Why a guarded rider has to stop.
 enum Stop {
     Tripped,
@@ -400,6 +402,7 @@ where
     /// can be silent for hours, so send its state periodically. And let the commands come
     /// through a [`Latest`](crate::wave::Latest), so that an old one is never carried out
     /// after a newer one exists.
+    #[must_use]
     pub fn within(mut self, limit: Duration, cause: F) -> Self {
         self.limit = Some((limit, cause));
         self

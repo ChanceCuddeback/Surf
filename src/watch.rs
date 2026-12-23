@@ -93,6 +93,7 @@ use core::{fmt, ops::Deref};
 use embassy_time::{Duration, Instant};
 use num_traits::float::FloatCore;
 
+use crate::opaque::opaque;
 use crate::{Ride, Rider, Sample, Sink, Source, Uncertain, halt::SafeState};
 
 /// Which checks to make. See the [module docs](self).
@@ -389,6 +390,7 @@ pub struct Name {
 
 impl Name {
     /// `None` if the name has more than 24 bytes.
+    #[must_use]
     pub const fn new(name: &str) -> Option<Self> {
         let name = name.as_bytes();
         if name.len() > LONGEST {
@@ -397,6 +399,10 @@ impl Name {
         let mut bytes = [0; LONGEST];
         let (start, _) = bytes.split_at_mut(name.len());
         start.copy_from_slice(name);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "`LONGEST` is far below 256"
+        )]
         let size = name.len() as u8;
         Some(Self { bytes, size })
     }
@@ -469,6 +475,10 @@ pub trait Number: sealed::Sealed + FloatCore + fmt::Debug {
 }
 
 impl Number for f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fewer digits are what `f32` means"
+    )]
     fn from_f64(value: f64) -> Self {
         value as Self
     }
@@ -483,6 +493,10 @@ impl Number for f64 {
         value
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "warnings carry `f32` on purpose"
+    )]
     fn to_f32(self) -> f32 {
         self as f32
     }
@@ -756,7 +770,7 @@ impl<T: Number, const N: usize> Axis<T, N> {
             return changes;
         }
         self.fresh = 0;
-        let needed = HOPS as u16;
+        let needed = u16::try_from(HOPS).unwrap_or(u16::MAX);
 
         if let Some((low, high)) = checks.spread {
             // Without square roots as long as everything is fine.
@@ -863,6 +877,8 @@ pub struct Monitor<V: Readings, const N: usize = 0> {
     axes: <V::Numbers as Numbers>::Each<Axis<NumberOf<V>, N>>,
 }
 
+opaque!([V: Readings, const N: usize] Monitor<V, N> as "Monitor", source, checks);
+
 impl<V: Readings, const N: usize> Monitor<V, N> {
     /// Nothing seen yet. `name` says in every warning where it comes from.
     ///
@@ -872,8 +888,13 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
     /// ends before it starts.
     pub fn new(name: &str, checks: Checks<NumberOf<V>, N>) -> Self {
         checks.verify();
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
+        let source = Name::new(name).expect("the name of a watched rider is too long");
         Self {
-            source: Name::new(name).expect("the name of a watched rider is too long"),
+            source,
             checks,
             last: None,
             gap: Alarm::default(),
@@ -899,7 +920,7 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
         let warning = Warning {
             source: self.source,
             check: change.check,
-            number: number as u8,
+            number: u8::try_from(number).unwrap_or(u8::MAX),
             active: change.active,
             value: change.value,
             limit: change.limit,
@@ -950,6 +971,8 @@ pub struct Watching<O, W, V: Readings, const N: usize> {
     warnings: W,
     monitor: Monitor<V, N>,
 }
+
+opaque!([O, W, V: Readings, const N: usize] Watching<O, W, V, N> as "Watching", monitor);
 
 impl<O, W, V, const N: usize> Sink<Sample<V>> for Watching<O, W, V, N>
 where

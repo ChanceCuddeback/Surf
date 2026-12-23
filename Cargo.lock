@@ -65,6 +65,7 @@ dependencies = [
  "postcard-schema",
  "sequential-storage",
  "serde",
+ "thiserror",
 ]
 
 [[package]]

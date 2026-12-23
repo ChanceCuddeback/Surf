@@ -1,5 +1,10 @@
 //! Images in strips: nothing lost, nothing pushed out, and as small as promised.
 #![cfg(all(feature = "std", feature = "stream"))]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test data is made to fit"
+)]
 
 use std::{
     convert::Infallible,
@@ -313,9 +318,9 @@ fn room_wakes_those_who_wait_for_it() {
             );
         }
         // The clock for tests may wake them to make room for its timers.
-        woken
-            .iter()
-            .for_each(|w| w.0.store(false, Ordering::SeqCst));
+        for w in &woken {
+            w.0.store(false, Ordering::SeqCst);
+        }
         let wire = Slow {
             bytes: &mut wire,
             per_ms: 1,

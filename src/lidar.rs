@@ -51,6 +51,7 @@ use serde::{
 use crate::{
     Ride, Sample, TimeError,
     codec::Rice,
+    narrow,
     pack::{Bytes, Collect, Join, Number, Reading, bytes},
 };
 
@@ -68,8 +69,12 @@ pub struct Beam {
     pub angle: f32,
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "wraps around like the angle itself"
+)]
 fn parts(angle: f32) -> u16 {
-    // Wraps around like the angle itself.
     FloatCore::round(angle / TAU * PARTS) as i32 as u16
 }
 
@@ -89,6 +94,7 @@ pub struct Twist {
 
 impl Twist {
     /// Where the scanner is after `time`, seen from where it was.
+    #[must_use]
     pub fn after(&self, time: Duration) -> Isometry2<f32> {
         let time = time.as_micros() as f32 / 1e6;
         let angle = self.turning * time;
@@ -129,6 +135,7 @@ impl<const N: usize> Scan<N> {
     /// An empty sector of turn number `turn`. Multiplied by `scale`, ranges are in meters.
     ///
     /// Sectors with the same number belong to one picture. Use 0 if this is all of it.
+    #[must_use]
     pub const fn new(scale: f32, turn: u32) -> Self {
         Self {
             scale,
@@ -156,27 +163,32 @@ impl<const N: usize> Scan<N> {
     }
 
     /// States the time from the first point to the last.
+    #[must_use]
     pub fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = u32::try_from(duration.as_ticks()).unwrap_or(u32::MAX);
         self
     }
 
     /// The time from the first point to the last.
+    #[must_use]
     pub const fn duration(&self) -> Duration {
         Duration::from_ticks(self.duration as u64)
     }
 
     /// Which turn of the scanner it belongs to.
+    #[must_use]
     pub const fn turn(&self) -> u32 {
         self.turn
     }
 
     /// How many points it has, including those without an echo.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.points.len()
     }
 
     /// Whether it has no points.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
@@ -191,7 +203,7 @@ impl<const N: usize> Scan<N> {
             angle = angle.wrapping_add(*turned);
             let time = u64::from(self.duration) * i as u64 / steps;
             // From half a turn to the right to half a turn to the left.
-            let radians = f32::from(angle as i16) / PARTS * TAU;
+            let radians = f32::from(angle.cast_signed()) / PARTS * TAU;
             let echo = (
                 Duration::from_ticks(time),
                 radians,
@@ -226,6 +238,7 @@ impl<const N: usize> Scan<N> {
     /// Turns it into a cloud with the scanner's height as zero. See
     /// [`positions`](Self::positions) for the arguments. Points that are too far away for the
     /// scale are left out.
+    #[must_use]
     pub fn cloud(&self, start: Instant, reference: Instant, motion: Twist) -> Cloud<[i16; 3], N> {
         let mut cloud = Cloud::new(self.scale, self.turn);
         for point in self.positions(start, reference, motion) {
@@ -254,6 +267,7 @@ pub struct Scanner<const N: usize> {
 
 impl<const N: usize> Scanner<N> {
     /// Multiplied by `scale`, ranges are in meters.
+    #[must_use]
     pub const fn new(scale: f32) -> Self {
         const { assert!(N > 1, "a sector needs at least two points") };
         Self {
@@ -295,8 +309,8 @@ impl<const N: usize> Scanner<N> {
         let angle = parts(angle);
         let last = self.angle.replace(angle).unwrap_or(angle);
         // The short way round, forwards or backwards.
-        self.turned += i32::from(angle.wrapping_sub(last) as i16);
-        let full = PARTS as i32;
+        self.turned += i32::from(angle.wrapping_sub(last).cast_signed());
+        let full = i32::from(u16::MAX) + 1;
         let complete = self.turned.abs() >= full;
         if complete {
             self.turned -= self.turned.signum() * full;
@@ -383,16 +397,20 @@ impl<T: Spot, const N: usize> Cloud<T, N> {
     /// # Panics
     ///
     /// If there are so many lasers that all their coordinates are more than 255.
+    #[must_use]
     pub const fn codec(lasers: u8) -> Rice {
         let stride = lasers as usize * T::COLUMNS;
         assert!(stride <= 255, "too many lasers to compare with");
-        Rice::new(2, stride as u8)
+        #[expect(clippy::cast_possible_truncation, reason = "checked above")]
+        let stride = stride as u8;
+        Rice::new(2, stride)
     }
 
     /// An empty cloud. Multiplied by `scale`, positions are in meters. 0.001 reaches 32 m,
     /// and 0.005 reaches 163 m.
     ///
     /// Clouds with the same `turn` belong to one picture. Use 0 if this is all of it.
+    #[must_use]
     pub const fn new(scale: f32, turn: u32) -> Self {
         Self {
             scale,
@@ -534,7 +552,7 @@ impl<T: Spot, const N: usize> Serialize for Cloud<T, N> {
         let mut to = to.serialize_tuple(4)?;
         to.serialize_element(&self.scale)?;
         to.serialize_element(&self.turn)?;
-        to.serialize_element(&(T::COLUMNS as u8))?;
+        to.serialize_element(&narrow::to_u8(T::COLUMNS))?;
         to.serialize_element(&Bytes::new(numbers.flat_map(bytes), size))?;
         to.end()
     }

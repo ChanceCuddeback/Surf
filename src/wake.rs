@@ -15,6 +15,7 @@ pub struct Wake<T, const N: usize> {
 
 impl<T, const N: usize> Wake<T, N> {
     /// An empty wake.
+    #[must_use]
     pub const fn new() -> Self {
         const { assert!(N > 0, "a wake needs room for at least one sample") };
         Self {

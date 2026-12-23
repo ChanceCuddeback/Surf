@@ -2,6 +2,7 @@
 name = "crabsurf"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 description = "Ride your data waves: event-driven, no_std time series pipelines on top of Embassy"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ChanceCuddeback/Surf"
@@ -9,6 +10,7 @@ readme = "README.md"
 keywords = ["embedded", "embassy", "timeseries", "sensor", "async"]
 categories = ["embedded", "no-std", "asynchronous"]
 publish = false
+exclude = [".claude", ".github", "demo", "docs", "view"]
 
 [lib]
 name = "surf"
@@ -47,6 +49,7 @@ postcard = { version = "1", default-features = false, optional = true }
 postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
+thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 cobs = "0.3"
@@ -56,6 +59,37 @@ critical-section = { version = "1", features = ["std"] }
 embedded-io-async = "0.7"
 embedded-storage-async = "0.4"
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+
+# What the rules in `.claude/skills/rust-skills` say, as far as a tool can check it. The
+# exceptions are explained in `docs/RUST_RULES.md`.
+[lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[lints.clippy]
+cargo = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# From `nursery` and `restriction`, only these.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+branches_sharing_code = "warn"
+derive_partial_eq_without_eq = "warn"
+missing_const_for_fn = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+significant_drop_tightening = "warn"
+too_long_first_doc_paragraph = "warn"
+use_self = "warn"
+# The formulas are easier to compare with the literature with their short names.
+many_single_char_names = "allow"
+similar_names = "allow"
+# Statistics turn counts and times into floats all the time.
+cast_precision_loss = "allow"
+# Two versions of a crate are up to the dependencies.
+multiple_crate_versions = "allow"
 
 [package.metadata.docs.rs]
 features = ["std", "flash", "heatshrink"]

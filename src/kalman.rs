@@ -87,7 +87,7 @@ pub(crate) fn real<T: Real>(value: f64) -> T {
 }
 
 /// What is known about a state of `N` numbers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "black-box",
@@ -146,7 +146,7 @@ impl<T: Real, const N: usize> Estimate<T, N> {
 }
 
 /// How a state changes over a time step. See [`Motion`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step<T, const N: usize> {
     /// The expected new state.
     pub state: SVector<T, N>,
@@ -169,7 +169,7 @@ pub trait Motion<T, const N: usize> {
 ///
 /// That covers drifting offsets, constant velocity, springs, and heat or charge
 /// leaking away. Steps of any length are solved exactly, up to rounding.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinearMotion<T, const N: usize> {
     rates: SMatrix<T, N, N>,
     drive: SVector<T, N>,
@@ -188,6 +188,7 @@ impl<T: Real, const N: usize> LinearMotion<T, N> {
     }
 
     /// Adds a constant known influence per second, such as gravity.
+    #[must_use]
     pub const fn with_drive(mut self, drive: SVector<T, N>) -> Self {
         self.drive = drive;
         self
@@ -250,7 +251,7 @@ impl<T: Real, const N: usize> Motion<T, N> for LinearMotion<T, N> {
             if f.iter()
                 .chain(q.iter())
                 .chain(d.iter())
-                .all(|x| x.is_zero())
+                .all(num_traits::Zero::is_zero)
             {
                 break;
             }
@@ -269,7 +270,7 @@ impl<T: Real, const N: usize> Motion<T, N> for LinearMotion<T, N> {
 }
 
 /// How well a reading fitted the prediction.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub struct Verdict<T> {
@@ -291,7 +292,7 @@ pub struct Verdict<T> {
 }
 
 /// The filter's output after a reading.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "black-box",
@@ -315,7 +316,7 @@ pub trait Shared<T, const N: usize>: Copy + core::fmt::Debug + Default {
 }
 
 /// The [`Shared`] error of a single sensor: its timing offset.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "black-box",
@@ -514,7 +515,7 @@ pub trait SensorModel<T, const N: usize> {
 }
 
 /// A sensor that reports one number: a weighted sum of the state, plus noise.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScalarSensor<T, const N: usize> {
     weights: RowSVector<T, N>,
     variance: T,
@@ -548,7 +549,7 @@ impl<T: Real, const N: usize> SensorModel<T, N> for ScalarSensor<T, N> {
 }
 
 /// A sensor that reports `M` numbers at once, each a weighted sum of the state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinearSensor<T, const N: usize, const M: usize> {
     weights: SMatrix<T, M, N>,
     noise: SMatrix<T, M, M>,
@@ -645,6 +646,7 @@ impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N
     /// but slowly: when it is off by `e`, only once the variance reaches about
     /// `(e / sigmas)²`. If you see a long run of rejections in [`Verdict::accepted`] and
     /// cannot wait, start a new filter. Without motion noise it never opens up.
+    #[must_use]
     pub const fn with_gate(mut self, sigmas: T) -> Self {
         self.gate = Some(sigmas);
         self

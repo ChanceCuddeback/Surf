@@ -19,6 +19,7 @@ impl TimeError {
     pub const NONE: Self = Self(0);
 
     /// The largest error, as a duration.
+    #[must_use]
     pub const fn as_duration(self) -> Duration {
         Duration::from_ticks(self.0 as u64)
     }
@@ -66,6 +67,7 @@ impl<T> Sample<T> {
     }
 
     /// States how far off the timestamp may be.
+    #[must_use]
     pub fn give_or_take(mut self, error: impl Into<TimeError>) -> Self {
         self.timing = error.into();
         self

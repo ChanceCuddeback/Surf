@@ -87,11 +87,13 @@ use embedded_io_async::{Read, Write};
 use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize};
 
+use crate::opaque::opaque;
 use crate::{
     Sample, Sink,
     black_box::CHECKSUM,
     codec::{Codec, Plain},
     def::{self, Definition},
+    narrow,
     ring::{FRAME as RING_FRAME, Ring, frame},
 };
 use inbox::Envelope;
@@ -172,7 +174,7 @@ const CLIENTS: usize = 4;
 /// A computer that has joined.
 #[derive(Clone, Copy)]
 struct Client {
-    client: u32,
+    id: u32,
     /// When it joined. After a restart of the device this is different, so that nothing from
     /// before is accepted.
     since: u64,
@@ -246,6 +248,8 @@ pub struct Link<
     version: u32,
 }
 
+opaque!([M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize] Link<M, BYTES, FRAME, CHANNELS> as "Link", version);
+
 impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     Link<M, BYTES, FRAME, CHANNELS>
 {
@@ -255,6 +259,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     const DATA: usize = Self::PLAIN - HEAD - RECORD_HEAD - CHECK;
 
     /// A link without channels. `version` is up to you and should change with the firmware.
+    #[must_use]
     pub const fn new(version: u32) -> Self {
         const {
             assert!(FRAME >= 64, "a frame needs some room");
@@ -301,10 +306,14 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         let channel = self.with(|state| {
             let known = state.channels.iter().any(|c| c.name == name);
             assert!(!known, "two channels have the same name");
-            let channel = state.channels.len() as u8;
+            let channel = narrow::to_u8(state.channels.len());
             let added = state.channels.push(Announcement { name, schema });
             added.is_ok().then_some(channel)
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
         let channel = channel.expect("more channels than this `Link` has");
         let description = Control::Channel {
             channel,
@@ -343,10 +352,14 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         let input = self.with(|state| {
             let known = state.inputs.iter().any(|input| input.name == name);
             assert!(!known, "two inputs have the same name");
-            let input = state.inputs.len() as u8;
+            let input = narrow::to_u8(state.inputs.len());
             let added = state.inputs.push(Entrance { name, inbox });
             added.is_ok().then_some(input)
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "a documented panic while the program starts"
+        )]
         let input = input.expect("more inputs than this `Link` has");
         let (a, b) = Self::invitation(input, name, inbox);
         for description in [a, b] {
@@ -389,8 +402,12 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     /// ```ignore
     /// select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// The error of `from`, which usually means that the connection is gone.
     pub async fn listen<R: Read>(&self, mut from: R, buffer: &mut [u8]) -> Result<(), R::Error> {
-        self.with(|state| state.room = buffer.len() as u32);
+        self.with(|state| state.room = narrow::to_u32(buffer.len()));
         let mut chunk = [0; 64];
         let (mut size, mut overlong) = (0, false);
         loop {
@@ -446,7 +463,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     fn join(&self, client: u32) {
         let heard = Instant::now();
         self.with(|state| {
-            let known = state.clients.iter_mut().find(|c| c.client == client);
+            let known = state.clients.iter_mut().find(|c| c.id == client);
             let since = if let Some(known) = known {
                 known.heard = heard;
                 known.since
@@ -459,7 +476,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 }
                 let since = heard.as_ticks();
                 let _ = state.clients.push(Client {
-                    client,
+                    id: client,
                     since,
                     heard,
                 });
@@ -472,7 +489,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     fn deliver(&self, input: u8, envelope: &Envelope, data: &[u8]) {
         let now = Instant::now();
         let (client, number) = (envelope.client, envelope.number);
-        let known = |c: &&mut Client| (c.client, c.since) == (client, envelope.since);
+        let known = |c: &&mut Client| (c.id, c.since) == (client, envelope.since);
         let entrance = self.with(|state| {
             let known = state.clients.iter_mut().find(known)?;
             known.heard = now;
@@ -522,7 +539,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             let Some(entrance) = self.with(|state| state.inputs.get(input).copied()) else {
                 break;
             };
-            let write = |to: &mut [u8]| entrance.inbox.answer(input as u8, to);
+            let write = |to: &mut [u8]| entrance.inbox.answer(narrow::to_u8(input), to);
             while entrance.inbox.due(None) && self.control_with(out, write).await? {}
         }
         Ok(())
@@ -568,7 +585,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 .filter(|n| *n <= to.len())
             {
                 *id = codec.id();
-                [*a, *b] = (size as u16).to_le_bytes();
+                [*a, *b] = narrow::to_u16(size).to_le_bytes();
                 record = &packed[..3 + n];
             }
         }
@@ -607,7 +624,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                         if size + RECORD_HEAD + length - 1 + CHECK > Self::PLAIN {
                             break;
                         }
-                        let [a, b] = (length as u16 - 1).to_le_bytes();
+                        let [a, b] = narrow::to_u16(length - 1).to_le_bytes();
                         state.ring.read(RING_FRAME, &mut record[1..2]);
                         (record[0], record[2], record[3]) = (channel, a, b);
                         state.ring.read(RING_FRAME + 1, &mut record[4..3 + length]);
@@ -678,7 +695,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
                 break;
             };
             let description = Control::Channel {
-                channel: channel as u8,
+                channel: narrow::to_u8(channel),
                 name,
                 schema,
             };
@@ -690,13 +707,13 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
             else {
                 break;
             };
-            let (answers, takes) = Self::invitation(input as u8, name, inbox);
+            let (answers, takes) = Self::invitation(narrow::to_u8(input), name, inbox);
             self.control(out, &answers).await?;
             self.control(out, &takes).await?;
         }
         let described = self.with(|state| Control::Described {
-            channels: state.channels.len() as u8,
-            inputs: state.inputs.len() as u8,
+            channels: narrow::to_u8(state.channels.len()),
+            inputs: narrow::to_u8(state.inputs.len()),
         });
         self.control(out, &described).await
     }
@@ -718,7 +735,7 @@ impl<M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
         let Some(size) = message(&mut plain[start..start + Self::DATA]) else {
             return Ok(false);
         };
-        let [a, b] = (size as u16).to_le_bytes();
+        let [a, b] = narrow::to_u16(size).to_le_bytes();
         plain[HEAD..start].copy_from_slice(&[CONTROL, 0, a, b]);
         self.write(out, &mut plain, start + size).await?;
         Ok(true)
@@ -767,6 +784,8 @@ pub struct LinkTx<
     // So that a channel for `Strip<'static>` also takes shorter ones.
     item: PhantomData<fn() -> T>,
 }
+
+opaque!([T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize] LinkTx<'_, T, C, M, BYTES, FRAME, CHANNELS> as "LinkTx", channel);
 
 impl<'a, T, C, M: RawMutex, const BYTES: usize, const FRAME: usize, const CHANNELS: usize>
     LinkTx<'a, T, C, M, BYTES, FRAME, CHANNELS>
@@ -840,7 +859,7 @@ mod tests {
         let link = Link::<NoopRawMutex, 512>::new(1);
         let since = |client: u32| {
             link.with(|state| {
-                let client = state.clients.iter().find(|c| c.client == client);
+                let client = state.clients.iter().find(|c| c.id == client);
                 client.map(|c| c.since)
             })
         };

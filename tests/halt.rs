@@ -154,7 +154,7 @@ struct Valve<'a> {
 }
 
 impl<'a> Valve<'a> {
-    fn new(log: &'a RefCell<Vec<String>>, name: &'static str) -> Self {
+    const fn new(log: &'a RefCell<Vec<String>>, name: &'static str) -> Self {
         Self {
             log,
             name,

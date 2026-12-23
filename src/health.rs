@@ -133,6 +133,7 @@ impl<T: Real, const S: usize> Health<T, S> {
     /// No sensor is perfectly free of offset, and with a long window even a harmless one
     /// gets noticed. Set this if you know of an offset, including one that comes from
     /// timing errors. 0.3 is a reasonable start.
+    #[must_use]
     pub const fn with_tolerance(mut self, tolerance: T) -> Self {
         self.tolerance = tolerance;
         self

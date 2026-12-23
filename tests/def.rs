@@ -34,11 +34,15 @@ surf::messages! {
     pub PUMP: Pump {
         /// In degrees Celsius.
         temperature: Stream<f32>,
+        /// With a name of its own.
         shape: Stream<Shape> = "pump/shape",
+        /// How strongly it reacts.
         gain: Setting<f32>,
-        // A setting and the stream that shows it can share a name.
+        /// A setting and the stream that shows it can share a name.
         gain_now: Stream<f32> = "gain",
+        /// Answers whether it could.
         turns: Command<u16, Option<bool>>,
+        /// Right away.
         stop: Command<()>,
     }
 }
@@ -242,34 +246,34 @@ fn small_changes_are_found() {
     }
     version! {
         old {
-            pub struct Point { pub x: u8, pub y: u8 }
-            pub struct Pair(pub u8, pub u8);
-            pub struct Wrapper(pub u8);
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub y: u8 }
+            pub(crate) struct Pair(pub u8, pub u8);
+            pub(crate) struct Wrapper(pub u8);
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, u8) }
         }
         renamed_field {
-            pub struct Point { pub x: u8, pub z: u8 }
-            pub enum Mode { A, B(u8), C { m: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub z: u8 }
+            pub(crate) enum Mode { A, B(u8), C { m: u8 }, D(u8, u8) }
         }
         more {
-            pub struct Point { pub x: u8, pub y: u8, pub z: () }
-            pub struct Pair(pub u8, pub u8, pub u8);
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, u8), E }
+            pub(crate) struct Point { pub x: u8, pub y: u8, pub z: () }
+            pub(crate) struct Pair(pub u8, pub u8, pub u8);
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, u8), E }
         }
         other_type {
-            pub struct Point { pub x: u8, pub y: i8 }
-            pub struct Pair(pub u8, pub bool);
-            pub struct Wrapper(pub i8);
-            pub enum Mode { A, B(i8), C { n: u8 }, D(u8, u8) }
+            pub(crate) struct Point { pub x: u8, pub y: i8 }
+            pub(crate) struct Pair(pub u8, pub bool);
+            pub(crate) struct Wrapper(pub i8);
+            pub(crate) enum Mode { A, B(i8), C { n: u8 }, D(u8, u8) }
         }
         other_shape {
-            pub enum Mode { A, B { n: u8 }, C { n: u8 }, D(u8, u8) }
+            pub(crate) enum Mode { A, B { n: u8 }, C { n: u8 }, D(u8, u8) }
         }
         other_order {
-            pub enum Mode { B(u8), A, C { n: u8 }, D(u8, u8) }
+            pub(crate) enum Mode { B(u8), A, C { n: u8 }, D(u8, u8) }
         }
         other_tuple {
-            pub enum Mode { A, B(u8), C { n: u8 }, D(u8, i8) }
+            pub(crate) enum Mode { A, B(u8), C { n: u8 }, D(u8, i8) }
         }
     }
 

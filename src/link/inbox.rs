@@ -11,6 +11,7 @@ use postcard_schema::{Schema, schema::NamedType};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Control;
+use crate::opaque::opaque;
 use crate::{
     Sample, Source,
     def::{self, Definition},
@@ -71,7 +72,7 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    fn deadline(&self) -> Instant {
+    const fn deadline(&self) -> Instant {
         Instant::from_ticks(self.deadline)
     }
 
@@ -116,15 +117,13 @@ impl Memory {
     /// if that is not certain. The computer then has to join again to be told apart from others.
     fn knows(&self, envelope: &Envelope) -> Option<bool> {
         let mut clients = self.clients.iter().flatten();
-        match clients.find(|c| c.client == envelope.client) {
-            Some(last) => Some(envelope.number <= last.number),
-            // Not if the computer joined after everything that was forgotten.
-            None => {
-                let since = Instant::from_ticks(envelope.since);
-                let doubt = self.forgotten.is_some_and(|at| at >= since);
-                (!doubt).then_some(false)
-            }
+        if let Some(last) = clients.find(|c| c.client == envelope.client) {
+            return Some(envelope.number <= last.number);
         }
+        // Not if the computer joined after everything that was forgotten.
+        let since = Instant::from_ticks(envelope.since);
+        let doubt = self.forgotten.is_some_and(|at| at >= since);
+        (!doubt).then_some(false)
     }
 
     fn accept(&mut self, envelope: &Envelope, at: Instant) {
@@ -189,7 +188,7 @@ where
 }
 
 #[doc(hidden)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Description {
     pub kind: Kind,
     pub schema: &'static NamedType,
@@ -222,6 +221,8 @@ pub struct Setting<M: RawMutex, T> {
     state: Mutex<M, RefCell<SettingState<T>>>,
     check: fn(&T) -> bool,
 }
+
+opaque!([M: RawMutex, T] Setting<M, T> as "Setting");
 
 struct SettingState<T> {
     current: Option<Sample<T>>,
@@ -366,6 +367,8 @@ pub struct Commands<M: RawMutex, T, R = (), const CAP: usize = 4> {
     state: Mutex<M, RefCell<CommandsState<T, R, CAP>>>,
 }
 
+opaque!([M: RawMutex, T, R, const CAP: usize] Commands<M, T, R, CAP> as "Commands");
+
 struct CommandsState<T, R, const CAP: usize> {
     slots: [Option<Slot<T, R>>; CAP],
     /// Counts what was accepted, to keep the order.
@@ -421,6 +424,7 @@ impl<T, R, const CAP: usize> CommandsState<T, R, CAP> {
 
 impl<M: RawMutex, T, R, const CAP: usize> Commands<M, T, R, CAP> {
     /// No commands yet.
+    #[must_use]
     pub const fn new() -> Self {
         const { assert!(CAP > 0, "there has to be room for a command") };
         Self {
@@ -494,6 +498,8 @@ pub struct Ticket<R: 'static> {
     client: u32,
     number: u32,
 }
+
+opaque!([R] Ticket<R> as "Ticket", client, number);
 
 impl<R> Ticket<R> {
     /// Tells the computer that the command was carried out, and with which result.
@@ -747,8 +753,8 @@ mod tests {
     fn commands_of_several_computers_keep_their_order() {
         let now = Instant::now();
         let commands = inbox::<3>();
-        for client in [7, 5, 6] {
-            let taken = commands.take(&envelope(client, 1, 5), &[client as u8], now);
+        for client in [7_u8, 5, 6] {
+            let taken = commands.take(&envelope(client.into(), 1, 5), &[client], now);
             assert_eq!(taken, Some(Outcome::Working));
         }
         let order = [(); 3].map(|()| next(commands).unwrap().value);

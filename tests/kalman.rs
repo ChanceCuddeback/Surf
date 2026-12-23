@@ -1,5 +1,11 @@
 //! The filter, checked against closed-form solutions and against simulated worlds.
 #![cfg(feature = "nalgebra")]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    reason = "test data is made to fit, and these numbers have to be exact"
+)]
 
 use std::f64::consts::{PI, TAU};
 
@@ -17,7 +23,7 @@ use surf::{
 struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    const fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
@@ -39,7 +45,7 @@ const fn ms(t: u64) -> Duration {
     Duration::from_millis(t)
 }
 
-fn us(t: u64) -> Instant {
+const fn us(t: u64) -> Instant {
     Instant::from_micros(t)
 }
 

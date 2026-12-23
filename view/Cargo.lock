@@ -755,6 +755,7 @@ dependencies = [
  "postcard",
  "postcard-schema",
  "serde",
+ "thiserror",
 ]
 
 [[package]]

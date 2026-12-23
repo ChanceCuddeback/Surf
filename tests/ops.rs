@@ -1,4 +1,5 @@
 //! Operators and history, called directly. No async needed.
+#![expect(clippy::float_cmp, reason = "these numbers have to be exact")]
 
 use embassy_time::{Duration, Instant};
 use surf::{
@@ -8,7 +9,7 @@ use surf::{
     },
 };
 
-fn at(ms: u64, value: f64) -> Sample<f64> {
+const fn at(ms: u64, value: f64) -> Sample<f64> {
     Sample::new(Instant::from_millis(ms), value)
 }
 

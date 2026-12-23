@@ -1,4 +1,10 @@
 //! Clock sync, checked against simulated clocks whose true time is always known.
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "test data is made to fit"
+)]
 
 use embassy_time::{Duration, Instant};
 use surf::{
@@ -59,7 +65,7 @@ impl World {
     fn pass(&mut self, micros: f64) {
         let change = self.rng.range(-1.0, 1.0).signum() * self.wander * micros;
         let next = (self.skew + change).clamp(-self.tolerance, self.tolerance);
-        self.local += micros * (1.0 + (self.skew + next) / 2.0);
+        self.local += micros * (1.0 + f64::midpoint(self.skew, next));
         self.counter += micros * self.hz / 1e6;
         self.skew = next;
     }
@@ -69,7 +75,7 @@ impl World {
         self.pass(micros);
     }
 
-    fn ticks(&self) -> u64 {
+    const fn ticks(&self) -> u64 {
         let ticks = self.counter as u64;
         if self.bits < 64 {
             ticks % (1 << self.bits)
@@ -79,7 +85,7 @@ impl World {
     }
 }
 
-fn stamp(local: f64) -> Instant {
+const fn stamp(local: f64) -> Instant {
     Instant::from_micros(local as u64)
 }
 
@@ -156,7 +162,7 @@ fn the_bound_always_holds() {
                     assert_eq!(sync.observe(fix), expected, "seed {seed}, message {i}");
                 }
                 Message::Reading(ticks, truth) => {
-                    let near = stamp(arrival - (shortest + longest) / 2.0);
+                    let near = stamp(arrival - f64::midpoint(shortest, longest));
                     let time = sync.local(*ticks, near).unwrap();
                     let error = (time.at.as_micros() as f64 - truth).abs();
                     assert!(

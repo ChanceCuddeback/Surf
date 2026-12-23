@@ -1,5 +1,11 @@
 //! Batches, blocks and the codec for sensors: exact, and as small as promised.
 #![cfg(all(feature = "std", feature = "stream"))]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    reason = "test data is made to fit, and these numbers have to be exact"
+)]
 
 use std::f64::consts::TAU;
 
@@ -286,11 +292,12 @@ fn batchers_keep_every_sample_and_its_exact_time() {
 
 #[test]
 fn quantizing_errs_by_half_a_step_at_most() {
-    let mut rng = Rng::new(4);
-    let mut quantize = Quantize::<i16>::new(0.25);
     fn at<T>(value: T) -> Sample<T> {
         Sample::new(Instant::from_ticks(1), value)
     }
+
+    let mut rng = Rng::new(4);
+    let mut quantize = Quantize::<i16>::new(0.25);
     for _ in 0..10_000 {
         let value = (1_000.0 * rng.normal()) as f32;
         let number = quantize.ride(at(value)).unwrap().value;
@@ -388,9 +395,9 @@ fn the_format_stays_the_same() {
         .collect();
     let mut to = [0; 100];
     let size = Rice::new(2, 1).encode(&numbers, &mut to).unwrap();
-    let hex: String = to[..size].iter().map(|b| format!("{b:02x}")).collect();
+    let hex: Vec<_> = to[..size].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
-        hex,
+        hex.concat(),
         "020100001700000102030405060708090a0b0c0d0e0f1011121314151600640af83f3fffffe4cb8004"
     );
     let mut restored = [0; 39];

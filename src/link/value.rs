@@ -1,3 +1,10 @@
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "this reads packed bits, whose width was checked"
+)]
+
 use std::{
     boxed::Box,
     string::{String, ToString},
@@ -29,7 +36,7 @@ pub enum Value {
     /// Nothing, such as `None` or `()`.
     Empty,
     /// An array, a tuple or a list.
-    List(Vec<Value>),
+    List(Vec<Self>),
     /// Raw bytes.
     Bytes(Vec<u8>),
     /// A struct.
@@ -37,14 +44,14 @@ pub enum Value {
         /// The name of the type, such as `Uncertain`.
         name: String,
         /// Its fields in order.
-        fields: Vec<(String, Value)>,
+        fields: Vec<(String, Self)>,
     },
     /// One of the choices of an enum.
     Choice {
         /// Which one.
         name: String,
         /// What it holds. [`Value::Empty`] if nothing.
-        value: Box<Value>,
+        value: Box<Self>,
     },
 }
 
@@ -97,6 +104,7 @@ fn unpack(name: &str, bytes: &[u8]) -> Option<Vec<f64>> {
 
 impl Value {
     /// Reads a value in the `postcard` format. `None` if it does not match the description.
+    #[must_use]
     pub fn read(schema: &OwnedNamedType, mut data: &[u8]) -> Option<Self> {
         let value = Self::take(schema, &mut data)?;
         data.is_empty().then_some(value)

@@ -18,6 +18,7 @@ pub struct LowPass<T> {
 
 impl<T> LowPass<T> {
     /// A longer `tau` smooths more and responds more slowly.
+    #[must_use]
     pub const fn new(tau: Duration) -> Self {
         Self { tau, last: None }
     }
@@ -65,6 +66,7 @@ pub struct Latency {
 
 impl Latency {
     /// Moves timestamps `delay` into the past.
+    #[must_use]
     pub const fn new(delay: Duration) -> Self {
         Self {
             delay,
@@ -74,6 +76,7 @@ impl Latency {
 
     /// States that the delay itself is only known to within `spread`. It is added to each
     /// sample's timing error.
+    #[must_use]
     pub const fn give_or_take(mut self, spread: Duration) -> Self {
         self.spread = spread;
         self
@@ -101,6 +104,7 @@ pub struct Rate<T> {
 
 impl<T> Rate<T> {
     /// Starts with no previous sample.
+    #[must_use]
     pub const fn new() -> Self {
         Self { last: None }
     }
@@ -135,6 +139,7 @@ pub struct Decimate {
 
 impl Decimate {
     /// Keeps one item in `n`. Zero is treated as one.
+    #[must_use]
     pub const fn new(n: u32) -> Self {
         Self { n, seen: 0 }
     }
