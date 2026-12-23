@@ -38,9 +38,9 @@ pub trait Sink<T> {
 
 /// A node: an input, some logic and an output, all injected.
 pub struct Rider<I, R, O> {
-    input: I,
-    logic: R,
-    output: O,
+    pub(crate) input: I,
+    pub(crate) logic: R,
+    pub(crate) output: O,
 }
 
 impl<I, R, O> Rider<I, R, O>

@@ -5,7 +5,9 @@
 
 use embassy_futures::yield_now;
 
-use crate::{Sink, Source};
+use embassy_time::Timer;
+
+use crate::{Sample, Sink, Source};
 
 /// A source that plays back an iterator, then waits forever.
 ///
@@ -28,6 +30,44 @@ impl<I: Iterator> Source for Replay<I> {
         yield_now().await;
         match self.0.next() {
             Some(item) => item,
+            None => core::future::pending().await,
+        }
+    }
+}
+
+/// A source that plays back samples at the times they were taken, by the clock.
+///
+/// Use it with a mock clock and [`run_for`] to test logic that depends on time itself, such as
+/// a [`Watchdog`](crate::time::Watchdog) or a [time limit](crate::halt::Guarded::within).
+/// Samples from the past come at once.
+#[derive(Clone, Debug)]
+pub struct OnTime<I: Iterator> {
+    samples: I,
+    next: Option<I::Item>,
+}
+
+impl<T, I: Iterator<Item = Sample<T>>> OnTime<I> {
+    /// Plays back `samples`, which must be in time order.
+    pub fn new(samples: impl IntoIterator<IntoIter = I>) -> Self {
+        Self {
+            samples: samples.into_iter(),
+            next: None,
+        }
+    }
+}
+
+impl<T, I: Iterator<Item = Sample<T>>> Source for OnTime<I> {
+    type Item = Sample<T>;
+
+    async fn next(&mut self) -> Sample<T> {
+        if self.next.is_none() {
+            self.next = self.samples.next();
+        }
+        if let Some(sample) = &self.next {
+            Timer::at(sample.at).await;
+        }
+        match self.next.take() {
+            Some(sample) => sample,
             None => core::future::pending().await,
         }
     }
@@ -74,4 +114,27 @@ pub fn run_until_stalled<F: Future>(
         }
     }
     Poll::Pending
+}
+
+/// Runs `future` while a mock clock moves forward by `time`, in steps of `step`.
+///
+/// `advance` moves the clock. With `embassy-time`'s `mock-driver` feature, pass
+/// `|step| MockDriver::get().advance(step)`. That clock is shared by the whole program, so
+/// do not let tests that use it run at the same time.
+#[cfg(feature = "std")]
+pub fn run_for<F: Future>(
+    mut future: core::pin::Pin<&mut F>,
+    time: embassy_time::Duration,
+    step: embassy_time::Duration,
+    mut advance: impl FnMut(embassy_time::Duration),
+) -> core::task::Poll<F::Output> {
+    let steps = time.as_ticks().div_ceil(step.as_ticks());
+    for _ in 0..steps {
+        let state = run_until_stalled(future.as_mut());
+        if state.is_ready() {
+            return state;
+        }
+        advance(step);
+    }
+    run_until_stalled(future)
 }
