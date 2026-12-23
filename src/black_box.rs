@@ -60,7 +60,10 @@ use embassy_sync::blocking_mutex::{Mutex, raw::RawMutex};
 use embassy_time::TICK_HZ;
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Ride, Sink};
+use crate::{
+    Ride, Sink,
+    ring::{CHECKPOINT, FRAME, Ring, frame, unframe},
+};
 
 /// Writes an `Instant` as a number of ticks.
 pub(crate) mod instant {
@@ -112,71 +115,7 @@ const MAGIC: [u8; 4] = *b"SURF";
 const FORMAT: u8 = 1;
 /// Flag: nothing was overwritten yet.
 const FROM_START: u8 = 1;
-const CHECKSUM: Crc<u32, Table<1>> = Crc::<u32, Table<1>>::new(&CRC_32_ISO_HDLC);
-
-/// Each record starts with its channel, and its length with the kind in the lowest bit.
-const FRAME: usize = 3;
-const CHECKPOINT: u16 = 1;
-
-fn frame(channel: u8, kind: u16, length: usize) -> Option<[u8; FRAME]> {
-    let length = u16::try_from(length).ok().filter(|l| *l < 1 << 15)?;
-    let [a, b] = (length << 1 | kind).to_le_bytes();
-    Some([channel, a, b])
-}
-
-/// The channel, kind and length that a frame states.
-const fn unframe(frame: [u8; FRAME]) -> (u8, u16, usize) {
-    let [channel, a, b] = frame;
-    let word = u16::from_le_bytes([a, b]);
-    (channel, word & 1, (word >> 1) as usize)
-}
-
-struct Ring<const BYTES: usize> {
-    bytes: [u8; BYTES],
-    start: usize,
-    length: usize,
-    lost: u32,
-    from_start: bool,
-    frozen: bool,
-}
-
-impl<const BYTES: usize> Ring<BYTES> {
-    /// Copies out of the ring, starting `offset` bytes after the oldest one.
-    fn read(&self, offset: usize, to: &mut [u8]) {
-        let from = (self.start + offset) % BYTES;
-        let first = to.len().min(BYTES - from);
-        let (a, b) = to.split_at_mut(first);
-        a.copy_from_slice(&self.bytes[from..from + first]);
-        b.copy_from_slice(&self.bytes[..b.len()]);
-    }
-
-    fn append(&mut self, data: &[u8]) {
-        let to = (self.start + self.length) % BYTES;
-        let (a, b) = data.split_at(data.len().min(BYTES - to));
-        self.bytes[to..to + a.len()].copy_from_slice(a);
-        self.bytes[..b.len()].copy_from_slice(b);
-        self.length += data.len();
-    }
-
-    fn push(&mut self, frame: [u8; FRAME], data: &[u8]) -> bool {
-        let needed = FRAME + data.len();
-        if self.frozen || needed > BYTES {
-            return false;
-        }
-        // Whole records make room, so that the oldest byte always starts one.
-        while BYTES - self.length < needed {
-            let mut oldest = [0; FRAME];
-            self.read(0, &mut oldest);
-            let size = FRAME + unframe(oldest).2;
-            self.start = (self.start + size) % BYTES;
-            self.length -= size;
-            self.from_start = false;
-        }
-        self.append(&frame);
-        self.append(data);
-        true
-    }
-}
+pub(crate) const CHECKSUM: Crc<u32, Table<1>> = Crc::<u32, Table<1>>::new(&CRC_32_ISO_HDLC);
 
 /// A buffer of `BYTES` bytes that always holds the latest records. See the
 /// [module docs](self).
@@ -200,14 +139,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
             )
         };
         Self {
-            ring: Mutex::new(RefCell::new(Ring {
-                bytes: [0; BYTES],
-                start: 0,
-                length: 0,
-                lost: 0,
-                from_start: true,
-                frozen: false,
-            })),
+            ring: Mutex::new(RefCell::new(Ring::new())),
             version,
         }
     }
@@ -284,10 +216,7 @@ impl<M: RawMutex, const BYTES: usize, const RECORD: usize> BlackBox<M, BYTES, RE
 
     /// Forgets everything and starts again. Do this only after the recording is saved.
     pub fn restart(&self) {
-        self.with(|ring| {
-            (ring.start, ring.length, ring.lost) = (0, 0, 0);
-            (ring.from_start, ring.frozen) = (true, false);
-        });
+        self.with(|ring| *ring = Ring::new());
     }
 
     /// Records that did not fit.

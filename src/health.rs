@@ -49,6 +49,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub enum Status {
     /// The readings are what the noise figure and the other sensors lead to expect.
     Healthy,
@@ -216,4 +217,26 @@ where
             *tally = saved;
         }
     }
+}
+
+#[cfg(feature = "stream")]
+impl postcard_schema::Schema for Report {
+    const SCHEMA: &'static postcard_schema::schema::NamedType = {
+        use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
+
+        &NamedType {
+            name: "Report",
+            ty: &DataModelType::Struct(&[
+                &NamedValue {
+                    name: "sensor",
+                    // `postcard` writes `usize` like this.
+                    ty: u64::SCHEMA,
+                },
+                &NamedValue {
+                    name: "status",
+                    ty: Status::SCHEMA,
+                },
+            ]),
+        }
+    };
 }

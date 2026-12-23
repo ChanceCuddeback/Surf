@@ -7,6 +7,7 @@ use crate::{Sample, Source};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub enum Either<A, B> {
     /// From the first one.
     First(A),

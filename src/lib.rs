@@ -12,6 +12,8 @@ pub mod align;
 #[cfg(feature = "black-box")]
 pub mod black_box;
 pub mod clock;
+#[cfg(feature = "stream")]
+pub mod codec;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod halt;
@@ -21,10 +23,14 @@ mod interpolate;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
 mod launch;
+#[cfg(feature = "stream")]
+pub mod link;
 mod merge;
 pub mod ops;
 pub mod replay;
 mod rider;
+#[cfg(feature = "black-box")]
+mod ring;
 mod sample;
 #[cfg(feature = "std")]
 pub mod stress;

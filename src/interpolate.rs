@@ -90,6 +90,7 @@ impl<T: Linear, const N: usize> Linear for [T; N] {}
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub struct Angle<T>(pub T);
 
 /// Wraps an angle into `[-π, π]`.
@@ -117,6 +118,7 @@ impl<T: FloatCore + FloatConst> Interpolate for Angle<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub struct Held<T>(pub T);
 
 impl<T: Clone> Interpolate for Held<T> {

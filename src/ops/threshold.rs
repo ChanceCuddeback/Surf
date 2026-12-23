@@ -6,6 +6,7 @@ use crate::{Ride, Sample, Uncertain};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
 pub enum Crossing {
     /// The signal reached the high limit.
     Rising,

@@ -1,0 +1,266 @@
+use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
+
+use postcard_schema::schema::owned::OwnedNamedType;
+use serde::Deserialize;
+
+use super::{CHECK, CONTROL, FORMAT, HEAD, RECORD_HEAD, Value};
+use crate::{black_box::CHECKSUM, codec::Codec};
+
+/// The receiving side of the messages in the parent module.
+#[derive(Deserialize)]
+enum Control {
+    Hello {
+        version: u32,
+        hz: u64,
+        now: u64,
+    },
+    Channel {
+        channel: u8,
+        name: String,
+        schema: OwnedNamedType,
+    },
+    Lost(u32),
+}
+
+/// What a device said about one of its channels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Channel {
+    /// The name given to [`Link::tx`](super::Link::tx).
+    pub name: String,
+    /// The type of its values.
+    pub schema: OwnedNamedType,
+}
+
+/// Something that came in. See [`Receiver`].
+#[derive(Debug)]
+pub enum Event<'a> {
+    /// A device started talking, or restarted. What was known about channels is void.
+    Started {
+        /// The version of its firmware.
+        version: u32,
+    },
+    /// A channel was described for the first time.
+    Opened(&'a Channel),
+    /// A sample arrived.
+    Sample {
+        /// Where it came from.
+        channel: &'a Channel,
+        /// When it was taken, in seconds since the device started.
+        at: f64,
+        /// How far off that may be, in seconds.
+        timing: f64,
+        /// The value in the `postcard` format. Read it with [`Value::read`], or with
+        /// `postcard` if you know its type.
+        value: &'a [u8],
+    },
+    /// The device dropped this many records, because the connection was too slow.
+    Dropped(u32),
+    /// This many frames got lost on the way.
+    Missing(u16),
+    /// Bytes arrived that are not a valid frame. The rest of the stream is not affected. One
+    /// is normal when joining in the middle.
+    Damaged,
+}
+
+/// Makes sense of the bytes from a [`Link`](super::Link).
+pub struct Receiver {
+    codecs: Vec<Box<dyn Codec + Send>>,
+    buffer: Vec<u8>,
+    /// The current frame is too long to be one.
+    overlong: bool,
+    sequence: Option<u16>,
+    /// The sequence jumped backwards, so what comes next is from a device that restarted.
+    restarted: bool,
+    device: Option<Device>,
+    channels: BTreeMap<u8, Channel>,
+}
+
+struct Device {
+    hz: u64,
+    now: u64,
+    lost: u32,
+}
+
+/// Longer than any frame that a `Link` can send.
+const LONGEST: usize = 40_000;
+
+impl Default for Receiver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Receiver {
+    /// Knows the codecs of this crate that are enabled.
+    pub fn new() -> Self {
+        let receiver = Self {
+            codecs: Vec::new(),
+            buffer: Vec::new(),
+            overlong: false,
+            sequence: None,
+            restarted: false,
+            device: None,
+            channels: BTreeMap::new(),
+        };
+        #[cfg(feature = "heatshrink")]
+        let receiver = receiver.with(crate::codec::Heatshrink);
+        receiver
+    }
+
+    /// Adds a codec.
+    pub fn with(mut self, codec: impl Codec + Send + 'static) -> Self {
+        self.codecs.push(Box::new(codec));
+        self
+    }
+
+    /// Takes in bytes as they arrive, in pieces of any size, and reports what they meant.
+    ///
+    /// Samples of channels that have not been described yet are skipped. That lasts for up
+    /// to a second after joining.
+    pub fn feed(&mut self, mut bytes: &[u8], mut each: impl FnMut(Event<'_>)) {
+        while let Some(end) = bytes.iter().position(|b| *b == 0) {
+            self.gather(&bytes[..end]);
+            bytes = &bytes[end + 1..];
+            let mut frame = core::mem::take(&mut self.buffer);
+            let overlong = core::mem::take(&mut self.overlong);
+            if (!frame.is_empty() || overlong)
+                && (overlong || self.frame(&mut frame, &mut each).is_none())
+            {
+                each(Event::Damaged);
+            }
+            frame.clear();
+            self.buffer = frame;
+        }
+        self.gather(bytes);
+    }
+
+    fn gather(&mut self, bytes: &[u8]) {
+        if self.overlong || self.buffer.len() + bytes.len() > LONGEST {
+            self.overlong = true;
+            self.buffer.clear();
+        } else {
+            self.buffer.extend(bytes);
+        }
+    }
+
+    /// Returns `None` if the frame is damaged.
+    fn frame(&mut self, encoded: &mut [u8], each: &mut impl FnMut(Event<'_>)) -> Option<()> {
+        let size = cobs::decode_in_place(encoded).ok()?;
+        let (frame, sum) = encoded.get(..size)?.split_last_chunk::<CHECK>()?;
+        if CHECKSUM.checksum(frame) != u32::from_le_bytes(*sum) {
+            return None;
+        }
+        let (&[format, a, b], mut records) = frame.split_first_chunk::<HEAD>()?;
+        if format != FORMAT {
+            return None;
+        }
+        let sequence = u16::from_le_bytes([a, b]);
+        let skipped = self
+            .sequence
+            .map_or(0, |last| sequence.wrapping_sub(last).wrapping_sub(1));
+        self.sequence = Some(sequence);
+        if skipped >= 1 << 15 {
+            self.restarted = true;
+        } else if skipped > 0 {
+            each(Event::Missing(skipped));
+        }
+        while let Some((&[channel, codec, a, b], rest)) = records.split_first_chunk::<RECORD_HEAD>()
+        {
+            let size = usize::from(u16::from_le_bytes([a, b]));
+            let (data, rest) = rest.split_at_checked(size)?;
+            records = rest;
+            // A record that nobody understands does not harm the others.
+            let _ = self.record(channel, codec, data, each);
+        }
+        Some(())
+    }
+
+    fn record(
+        &mut self,
+        channel: u8,
+        codec: u8,
+        data: &[u8],
+        each: &mut impl FnMut(Event<'_>),
+    ) -> Option<()> {
+        let restored;
+        let data = if codec == 0 {
+            data
+        } else {
+            let codec = self.codecs.iter().find(|c| c.id() == codec)?;
+            let (size, block) = data.split_first_chunk()?;
+            let mut to = vec![0; usize::from(u16::from_le_bytes(*size))];
+            codec.decode(block, &mut to)?;
+            restored = to;
+            &restored
+        };
+        if channel == CONTROL {
+            self.control(postcard::from_bytes(data).ok()?, each);
+            return Some(());
+        }
+        // Until a restarted device has introduced itself, its channels are unknown.
+        let device = self.device.as_ref().filter(|_| !self.restarted)?;
+        let channel = self.channels.get(&channel)?;
+        let (at, rest) = postcard::take_from_bytes::<u64>(data).ok()?;
+        let (timing, value) = postcard::take_from_bytes::<u32>(rest).ok()?;
+        let seconds = |ticks: u64| ticks as f64 / device.hz as f64;
+        each(Event::Sample {
+            channel,
+            at: seconds(at),
+            timing: seconds(timing.into()),
+            value,
+        });
+        Some(())
+    }
+
+    fn control(&mut self, message: Control, each: &mut impl FnMut(Event<'_>)) {
+        match message {
+            Control::Hello { version, hz, now } => {
+                // Neither is enough. A device in a boot loop always has the same uptime, and one
+                // that lost its first frames can have any sequence number.
+                let restarted = core::mem::take(&mut self.restarted);
+                let same = |device: &Device| device.hz == hz && device.now <= now;
+                if restarted || !self.device.as_ref().is_some_and(same) {
+                    self.channels.clear();
+                    self.device = Some(Device {
+                        hz: hz.max(1),
+                        now,
+                        lost: 0,
+                    });
+                    each(Event::Started { version });
+                } else if let Some(device) = &mut self.device {
+                    device.now = now;
+                }
+            }
+            Control::Channel {
+                channel,
+                name,
+                schema,
+            } => {
+                let described = Channel { name, schema };
+                if self.channels.get(&channel) != Some(&described) {
+                    self.channels.insert(channel, described);
+                    each(Event::Opened(&self.channels[&channel]));
+                }
+            }
+            Control::Lost(total) => {
+                if let Some(device) = &mut self.device {
+                    let new = total.saturating_sub(device.lost);
+                    device.lost = total;
+                    if new > 0 {
+                        each(Event::Dropped(new));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Event<'_> {
+    /// The value of a sample, taken apart according to its type.
+    pub fn value(&self) -> Option<Value> {
+        match self {
+            Self::Sample { channel, value, .. } => Value::read(&channel.schema, value),
+            _ => None,
+        }
+    }
+}
