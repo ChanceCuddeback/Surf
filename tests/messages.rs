@@ -1,10 +1,5 @@
 //! Messages to a device: carried out at most once, whatever the connection and the device do.
 #![cfg(all(feature = "std", feature = "stream"))]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::float_cmp,
-    reason = "test data is made to fit, and these numbers have to be exact"
-)]
 
 use std::{
     cell::RefCell,

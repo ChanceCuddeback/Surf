@@ -1,11 +1,5 @@
 //! Scans of a known room by a scanner that moves: every point has to be on a wall.
 #![cfg(all(feature = "std", feature = "stream", feature = "nalgebra"))]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::float_cmp,
-    reason = "test data is made to fit, and these numbers have to be exact"
-)]
 
 use std::f64::consts::{PI, TAU};
 

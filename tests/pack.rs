@@ -1,11 +1,5 @@
 //! Batches, blocks and the codec for sensors: exact, and as small as promised.
 #![cfg(all(feature = "std", feature = "stream"))]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::float_cmp,
-    reason = "test data is made to fit, and these numbers have to be exact"
-)]
 
 use std::f64::consts::TAU;
 

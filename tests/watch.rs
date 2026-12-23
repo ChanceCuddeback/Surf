@@ -1,10 +1,5 @@
 //! Checks on the output of a rider: they find what they should, and stay quiet otherwise.
 #![cfg(feature = "std")]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::float_cmp,
-    reason = "test data is made to fit, and these numbers have to be exact"
-)]
 
 use std::{cell::RefCell, pin::pin, rc::Rc};
 

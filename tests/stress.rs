@@ -1,6 +1,5 @@
 //! The stress tester, checked on pipelines whose margins can be worked out by hand.
 #![cfg(feature = "std")]
-#![expect(clippy::float_cmp, reason = "these numbers have to be exact")]
 
 use std::pin::pin;
 
@@ -191,7 +190,7 @@ fn disturbances_do_what_they_say() {
     // Losses and glitches: the right share of samples.
     let data = disturbed(&mut |d| stress::drop_some(d, 0.3, rng));
     assert!((data.len() as f64 / n as f64 - 0.7).abs() < 0.015);
-    assert!(disturbed(&mut |d| stress::drop_some(d, 1.0, rng)).is_empty());
+    assert_eq!(disturbed(&mut |d| stress::drop_some(d, 1.0, rng)), []);
     assert_eq!(disturbed(&mut |d| stress::drop_some(d, 0.0, rng)), clean);
     let data = disturbed(&mut |d| stress::glitch(d, 0.1, 7.0, rng));
     let hits: Vec<_> = clean
@@ -253,5 +252,5 @@ fn empty_recordings_are_fine() {
     stress::gap(&mut none, ms(5), rng);
     stress::stick(&mut none, ms(5), rng);
     stress::reorder(&mut none, ms(5), rng);
-    assert!(none.is_empty());
+    assert_eq!(none, []);
 }

@@ -1,7 +1,17 @@
 #![doc = include_str!("../README.md")]
 #![no_std]
-// Tests may use them, so this cannot be in `Cargo.toml`.
-#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
+// Tests may do all this, so it cannot be in `Cargo.toml`.
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::expect_used,
+        clippy::float_cmp,
+        clippy::unwrap_used
+    )
+)]
 #![expect(
     async_fn_in_trait,
     reason = "riders run on one Embassy executor, so their futures need not be `Send`"

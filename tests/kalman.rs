@@ -1,11 +1,5 @@
 //! The filter, checked against closed-form solutions and against simulated worlds.
 #![cfg(feature = "nalgebra")]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::float_cmp,
-    reason = "test data is made to fit, and these numbers have to be exact"
-)]
 
 use std::f64::consts::{PI, TAU};
 

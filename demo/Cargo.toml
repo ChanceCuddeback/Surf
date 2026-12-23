@@ -24,6 +24,8 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 unreachable_pub = "warn"
 unsafe_code = "forbid"
+# Newer versions of Clippy know more lints than older ones.
+unknown_lints = { level = "allow", priority = -2 }
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
@@ -49,6 +51,8 @@ cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 # Two versions of a crate are up to the dependencies.
 multiple_crate_versions = "allow"
+# An input or output that never has to wait is fine.
+unused_async_trait_impl = "allow"
 
 [workspace.package]
 version = "0.0.0"

@@ -1,10 +1,4 @@
 //! Clock sync, checked against simulated clocks whose true time is always known.
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "test data is made to fit"
-)]
 
 use embassy_time::{Duration, Instant};
 use surf::{

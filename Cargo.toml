@@ -69,6 +69,8 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 unreachable_pub = "warn"
 unsafe_code = "forbid"
+# Newer versions of Clippy know more lints than older ones.
+unknown_lints = { level = "allow", priority = -2 }
 unused_qualifications = "warn"
 
 [lints.clippy]
@@ -90,8 +92,15 @@ many_single_char_names = "allow"
 similar_names = "allow"
 # Statistics turn counts and times into floats all the time.
 cast_precision_loss = "allow"
+# `src/lib.rs` turns these on for the library itself. Tests need them for their data.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+float_cmp = "allow"
 # Two versions of a crate are up to the dependencies.
 multiple_crate_versions = "allow"
+# An input or output that never has to wait is fine.
+unused_async_trait_impl = "allow"
 
 [package.metadata.docs.rs]
 features = ["std", "flash", "heatshrink"]

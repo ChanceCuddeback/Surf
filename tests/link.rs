@@ -1,10 +1,5 @@
 //! Streaming: what goes in comes out, whatever the connection does.
 #![cfg(all(feature = "std", feature = "stream"))]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "test data is made to fit"
-)]
 
 use std::{
     cell::{Cell, RefCell},
@@ -533,7 +528,7 @@ fn damage_is_noticed_and_never_shown_as_data() {
     let mut receiver = Receiver::new();
     for _ in 0..200 {
         let noise: Vec<u8> = (0..rng.bits() % 1_000).map(|_| rng.bits() as u8).collect();
-        assert!(numbers(&receive(&mut receiver, &noise)).is_empty());
+        assert_eq!(numbers(&receive(&mut receiver, &noise)), []);
     }
     receive(&mut receiver, &vec![7; 200_000]);
     assert_eq!(receive(&mut receiver, &[0]), [Seen::Damaged]);

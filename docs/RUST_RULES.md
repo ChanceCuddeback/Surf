@@ -18,6 +18,11 @@ Turned off everywhere:
 | `cast_precision_loss` | statistics turn counts and times into floats all the time |
 | `many_single_char_names`, `similar_names` | formulas are easier to compare with the literature |
 | `multiple_crate_versions` | up to the dependencies |
+| `unused_async_trait_impl` | an input or output that never has to wait is fine |
+| `unknown_lints` | newer versions of Clippy know more lints than older ones |
+
+Unchecked casts and exact comparisons of floats are only allowed in tests, where they are needed
+for made up data. `src/lib.rs` turns their lints on.
 
 `view` and `demo` also allow casts from floats to small integers. They draw pictures and simulate
 sensors, where a number that is limited to what fits is right.

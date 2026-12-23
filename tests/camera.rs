@@ -1,10 +1,5 @@
 //! Images in strips: nothing lost, nothing pushed out, and as small as promised.
 #![cfg(all(feature = "std", feature = "stream"))]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "test data is made to fit"
-)]
 
 use std::{
     convert::Infallible,
