@@ -166,5 +166,8 @@ We should measure this on real chips.
 - Two faults in a row, a silent input, logic that takes too long, and a `make_safe` that hangs.
 - Time limits, with the stress tester on a mock clock.
 
-**Not tested:** real chips, real interrupts and real reaction times. A HAL's driver may react
+**On an emulated chip**, an interrupt that trips a `Halt` stops an actuator right away, see
+`boards/emulated`.
+
+**Not tested:** real chips and real reaction times. A HAL's driver may react
 badly when a write is dropped halfway, so test that with yours.

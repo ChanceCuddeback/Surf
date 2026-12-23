@@ -148,7 +148,7 @@ pub struct Attitude<T> {
 
 /// What most riders need of an [`Attitude`], for waves on small chips.
 ///
-/// With `f32`, a [`Sample`] of it has 56 bytes instead of 232. Shorten it in the filter's own rider,
+/// With `f32`, a [`Sample`] of it has 56 bytes instead of 216 on a 32-bit chip. Shorten it in the filter's own rider,
 /// so that the large one never gets into a wave:
 ///
 /// ```
