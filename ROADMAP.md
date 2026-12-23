@@ -19,8 +19,8 @@ Rules that apply to every step:
 ## Where we are
 
 Done: riders, waves, timing events, history, operators, replay, alignment, clock sync, a
-Kalman filter, and steps 1 to 5 below. Everything builds for four chip families in CI. Nothing has run on
-real hardware yet.
+Kalman filter, and steps 1 to 5 below. Everything builds for four chip families in CI, and runs on an emulated
+one. Nothing has run on real hardware yet.
 
 ## Step 1: uncertainty that travels with the data (done)
 
@@ -217,14 +217,16 @@ of it came later:
   tracks of `Align`. **Done.**
 - **Warnings in a full queue.** Harmless ones could push out the one that should trip a `Halt`.
   `put_into` puts the decision in front of the queue. **Done.**
-- **Smaller outputs.** `Attitude::brief` has 56 bytes with its timestamp instead of 232. **Done.**
-- **Tests on a chip.** CI only compiles for chips. Nothing runs there, not even emulated.
-- **The motion sensor's data lock.** A reading can fall into the moment in which the sensor updates it.
+- **Smaller outputs.** `Attitude::brief` has 56 bytes with its timestamp instead of 216. **Done.**
+- **Tests on a chip.** CI runs riders on an emulated Cortex-M4F: interrupts at any instruction, a real
+  timer, shutdown, and filters that have to give the same numbers as on a computer. It also counts
+  instructions and bytes. **Done**, see `boards/emulated`.
+- **The motion sensor's data lock. Open.** A reading can fall into the moment in which the sensor updates it.
   The filter copes with a single odd one, but we should look on the board whether it happens.
 
 ## Later
 
-- Measure speed and memory on real chips. This may change the filter and clock sync.
+- Measure time on real chips. So far, there are only counted instructions.
 - A constant bias per sensor as part of the filter's uncertainty. Step 1 lays the
   groundwork.
 - Fixed-point operators.

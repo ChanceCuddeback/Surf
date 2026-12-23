@@ -466,6 +466,9 @@ These run on a computer without any hardware, in the `demo` folder:
 The horizon also has firmware for a real board with a motion sensor and a round screen, the
 [Waveshare ESP32-S3-LCD-1.28](boards/esp32-s3-lcd-1.28/README.md).
 
+Without a board, [an emulated Cortex-M4F](boards/emulated/README.md) runs riders, and shows how many
+instructions and bytes they take.
+
 ## License
 
 Use it freely, including in commercial and closed-source products, under either

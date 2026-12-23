@@ -750,7 +750,7 @@ fn the_brief_version_says_the_same_in_less_memory() {
         [full.value.tilt_sigma(), full.value.yaw_sigma()]
     );
     assert_eq!((brief.rate, brief.accepted), (full.value.rate, true));
-    // The docs promise this.
+    // The docs promise 56. The full one has 216 where addresses have 32 bits.
     assert_eq!(size_of::<Sample<Attitude<f32>>>(), 232);
     assert_eq!(size_of::<Sample<Brief<f32>>>(), 56);
 }

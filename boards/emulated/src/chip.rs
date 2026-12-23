@@ -13,7 +13,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use numbers::Rng;
 use surf::{
     Counter, Pass, Ride, Rider, Sample, Sink, Source,
-    attitude::{Attitude, AttitudeFilter, Noise},
+    attitude::{Attitude, AttitudeFilter, Brief, Noise},
     halt::{Halt, SafeState},
     launch,
     ops::RollingMean,
@@ -333,6 +333,7 @@ fn measure() {
     for (what, bytes) in [
         ("AttitudeFilter", size_of_val(&attitude)),
         ("Sample<Attitude>", size_of::<Sample<Attitude<f32>>>()),
+        ("Sample<Brief>", size_of::<Sample<Brief<f32>>>()),
         ("Kalman with 2 states", size_of_val(&kalman)),
         ("checks with a window of 64", size_of_val(&monitor)),
         ("a wave of 4 readings", size_of_val(&HOP)),
