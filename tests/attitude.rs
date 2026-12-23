@@ -700,6 +700,27 @@ fn two_readings_at_the_same_time_are_fine() {
 }
 
 #[test]
+fn one_wrong_timestamp_does_not_stop_it() {
+    // From the future, and from long ago.
+    for (wrong, most) in [(3_600_000_000, 7), (1_000, 1)] {
+        let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001);
+        let mut lost = 0;
+        let mut last = None;
+        for i in 0..4_000_u64 {
+            let micros = if i == 1_000 { wrong } else { i * 5_000 };
+            let sample = Sample::new(at(micros), reading([0.0; 3], [0.0, 0.0, GRAVITY]));
+            let seen = filter.ride(sample);
+            lost += u32::from(seen.is_none());
+            last = seen.or(last);
+        }
+        assert_eq!(lost, most, "{wrong}");
+        // Nobody knows what happened in an hour. An old one means nothing.
+        let yaw = last.unwrap().value.yaw_sigma();
+        assert_eq!(yaw > 1.7, wrong > 1_000_000, "{wrong}: {yaw}");
+    }
+}
+
+#[test]
 fn it_keeps_what_is_known_about_the_timing() {
     let mut filter = AttitudeFilter::new(Noise::default());
     for micros in [0, 5_000] {

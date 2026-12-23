@@ -208,6 +208,21 @@ latter only if there are more than the six positions that are necessary.
 **Still to do.** Try it on the board, and record real movements to test against. The gyroscope's scale: between two positions, the direction of
 gravity tells how far it really turned. Changes with temperature.
 
+## Open from the review
+
+An independent review in December 2026 found the problems that led to steps in between. These points
+of it are still open:
+
+- **Counting what is dropped.** `Kalman`, `AttitudeFilter`, `InOrder`, `Align` and `Synced` drop late or
+  uncertain readings without a counter. That breaks our own rule.
+- **Warnings in a full queue.** With `DropOldest`, many harmless warnings can push out the one that
+  should trip a `Halt`.
+- **Smaller outputs.** `Sample<Attitude<f32>>` has 232 bytes, mostly for the covariance. That is a lot
+  for a small chip.
+- **Tests on a chip.** CI only compiles for chips. Nothing runs there, not even emulated.
+- **The motion sensor's data lock.** A reading can fall into the moment in which the sensor updates it.
+  The filter copes with a single odd one, but we should look on the board whether it happens.
+
 ## Later
 
 - Measure speed and memory on real chips. This may change the filter and clock sync.

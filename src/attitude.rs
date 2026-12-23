@@ -81,7 +81,7 @@ use crate::{
     Either, Ride, Sample,
     imu::{Calibration, GRAVITY, Imu, still::Window},
     kalman::{Estimate, Offset, Prediction, Real, Verdict, real, symmetric},
-    sample::seconds,
+    sample::{Late, seconds},
 };
 
 /// How far the sensors can be trusted.
@@ -268,7 +268,8 @@ struct Known<T> {
 /// first one also decides where up is, so it settles faster if the device is held still then.
 ///
 /// Nothing comes out for a reading without a valid turning rate, such as NaN, or for one that is
-/// older than the last. If the gyroscope fails for good, the output stops, so watch it with a
+/// older than the last. After 8 of those in a row, it takes the last timestamp for wrong and starts
+/// over, as after a gap. If the gyroscope fails for good, the output stops, so watch it with a
 /// [`Timeout`](crate::time::Timeout) or `trip_if_idle`.
 #[derive(Clone, Copy, Debug)]
 pub struct AttitudeFilter<T> {
@@ -277,6 +278,7 @@ pub struct AttitudeFilter<T> {
     bias_sigma: T,
     longest_gap: Duration,
     known: Option<Known<T>>,
+    late: Late,
 }
 
 impl<T: Real> AttitudeFilter<T> {
@@ -288,6 +290,7 @@ impl<T: Real> AttitudeFilter<T> {
             bias_sigma: real(0.1),
             longest_gap: Duration::from_millis(200),
             known: None,
+            late: Late::default(),
         }
     }
 
@@ -437,6 +440,31 @@ impl<T: Real> AttitudeFilter<T> {
         known.window.lasts() >= CALM && !turns && !jumps
     }
 
+    /// Remembers what is known now, and puts it into words.
+    fn finish(
+        &mut self,
+        input: Sample<Imu<T>>,
+        known: Known<T>,
+        verdict: Option<Verdict<T>>,
+    ) -> Sample<Attitude<T>> {
+        self.known = Some(known);
+        // There was nothing to compare the first reading with, so it is as expected.
+        let verdict = verdict.unwrap_or_else(|| Verdict {
+            sensor: 0,
+            accepted: true,
+            surprise: T::zero(),
+            lean: T::zero(),
+            values: 0,
+        });
+        input.map(|_| Attitude {
+            orientation: known.orientation,
+            rate: known.gyro - known.bias,
+            bias: known.bias,
+            covariance: known.covariance,
+            verdict,
+        })
+    }
+
     /// Corrects the tilt with the direction in which gravity is felt, `dt` seconds after the last
     /// time.
     ///
@@ -546,37 +574,24 @@ impl<T: Real> Ride<Sample<Imu<T>>> for AttitudeFilter<T> {
         if !value.gyro.iter().all(|rate| FloatCore::is_finite(*rate)) {
             return None;
         }
-        let (known, verdict) = if let Some(last) = &self.known {
-            let gap = at.checked_duration_since(last.at)?;
-            if gap > self.longest_gap {
-                (self.level(input, last, anywhere())?, None)
-            } else {
-                let dt = seconds(gap)?;
-                let mut known = self.turn(last, input, dt);
-                let verdict = self.correct(&mut known, &value.accel, dt);
-                (known, Some(verdict))
-            }
-        } else {
+        let Some(last) = &self.known else {
             // The yaw is 0 by definition.
-            let nothing = self.nothing(input);
-            (self.level(input, &nothing, T::zero())?, None)
+            let known = self.level(input, &self.nothing(input), T::zero())?;
+            return Some(self.finish(input, known, None));
         };
-        self.known = Some(known);
-        // There was nothing to compare the first reading with, so it is as expected.
-        let verdict = verdict.unwrap_or_else(|| Verdict {
-            sensor: 0,
-            accepted: true,
-            surprise: T::zero(),
-            lean: T::zero(),
-            values: 0,
-        });
-        Some(input.map(|_| Attitude {
-            orientation: known.orientation,
-            rate: known.gyro - known.bias,
-            bias: known.bias,
-            covariance: known.covariance,
-            verdict,
-        }))
+        if self.late.drops(at, last.at) {
+            return None;
+        }
+        // If the clock went back, nobody knows how long the gap was.
+        let gap = at.checked_duration_since(last.at);
+        let Some(gap) = gap.filter(|gap| *gap <= self.longest_gap) else {
+            let known = self.level(input, last, anywhere())?;
+            return Some(self.finish(input, known, None));
+        };
+        let dt = seconds(gap)?;
+        let mut known = self.turn(last, input, dt);
+        let verdict = self.correct(&mut known, &value.accel, dt);
+        Some(self.finish(input, known, Some(verdict)))
     }
 }
 
@@ -591,6 +606,7 @@ impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for AttitudeF
             Either::First(reading) => self.ride(reading),
             Either::Second(_) => {
                 self.known = None;
+                self.late = Late::default();
                 None
             }
         }
@@ -604,7 +620,7 @@ impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for AttitudeF
     serialize = "T: nalgebra::Scalar + serde::Serialize",
     deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
 ))]
-pub struct AttitudeState<T>(Option<Known<T>>);
+pub struct AttitudeState<T>(Option<Known<T>>, Late);
 
 #[cfg(feature = "black-box")]
 impl<T> crate::black_box::Memory for AttitudeFilter<T>
@@ -614,11 +630,12 @@ where
     type State = AttitudeState<T>;
 
     fn state(&self) -> Self::State {
-        AttitudeState(self.known)
+        AttitudeState(self.known, self.late)
     }
 
     fn restore(&mut self, state: Self::State) {
         self.known = state.0;
+        self.late = state.1;
     }
 }
 

@@ -75,7 +75,10 @@ use embassy_time::Instant;
 use nalgebra::{RealField, RowSVector, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
-use crate::{Either, Ride, Sample, TimeError, Uncertain, sample::seconds};
+use crate::{
+    Either, Ride, Sample, TimeError, Uncertain,
+    sample::{Late, seconds},
+};
 
 /// A float the filter can compute with: `f32` or `f64`.
 pub trait Real: RealField + FloatCore {}
@@ -636,7 +639,8 @@ impl<T, const N: usize, A: SensorModel<T, N>, B: SensorModel<T, N>> SensorModel<
 /// A Kalman filter, as logic for a rider. See the [module docs](self).
 ///
 /// Emits an updated estimate for every reading. Readings must come in time order. One
-/// that is older than the last is dropped, because the state has already moved on.
+/// that is older than the last is dropped, because the state has already moved on. After 8 of
+/// them in a row, it takes the last timestamp for wrong and goes on from the new time.
 #[derive(Clone, Copy, Debug)]
 pub struct Kalman<T, const N: usize, P, S: SensorModel<T, N>> {
     motion: P,
@@ -645,6 +649,7 @@ pub struct Kalman<T, const N: usize, P, S: SensorModel<T, N>> {
     shared: S::Shared,
     /// When `estimate` is valid. `None` until the first reading.
     at: Option<Instant>,
+    late: Late,
     gate: Option<T>,
 }
 
@@ -657,6 +662,7 @@ impl<T: Real, const N: usize, P: Motion<T, N>, S: SensorModel<T, N>> Kalman<T, N
             estimate: start,
             shared: S::Shared::default(),
             at: None,
+            late: Late::default(),
             gate: None,
         }
     }
@@ -730,7 +736,12 @@ where
     type Out = Sample<Fused<T, N>>;
 
     fn ride(&mut self, input: Sample<S::Value>) -> Option<Self::Out> {
-        self.at.get_or_insert(input.at);
+        let last = *self.at.get_or_insert(input.at);
+        if self.late.drops(input.at, last) {
+            return None;
+        }
+        // Only earlier if the clock went back. What is known stays, as if no time had passed.
+        self.at = Some(last.min(input.at));
         let (estimate, transition) = self.advance(input.at)?;
         let prediction = Prediction {
             estimate: &estimate,
@@ -749,6 +760,16 @@ where
     }
 }
 
+/// What a [`Kalman`] remembers, for a recording.
+#[cfg(feature = "black-box")]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct KalmanState<E, S> {
+    estimate: E,
+    shared: S,
+    at: Option<u64>,
+    late: Late,
+}
+
 #[cfg(feature = "black-box")]
 impl<T, const N: usize, P, S> crate::black_box::Memory for Kalman<T, N, P, S>
 where
@@ -756,17 +777,24 @@ where
     S: SensorModel<T, N>,
     S::Shared: serde::Serialize + serde::de::DeserializeOwned,
 {
-    /// The estimate, the errors it shares with the sensors, and its time in ticks.
-    type State = (Estimate<T, N>, S::Shared, Option<u64>);
+    /// The estimate, the errors it shares with the sensors, its time in ticks, and how many late
+    /// readings came since then.
+    type State = KalmanState<Estimate<T, N>, S::Shared>;
 
     fn state(&self) -> Self::State {
-        (self.estimate, self.shared, self.at.map(|at| at.as_ticks()))
+        KalmanState {
+            estimate: self.estimate,
+            shared: self.shared,
+            at: self.at.map(|at| at.as_ticks()),
+            late: self.late,
+        }
     }
 
-    fn restore(&mut self, (estimate, shared, at): Self::State) {
-        self.estimate = estimate;
-        self.shared = shared;
-        self.at = at.map(Instant::from_ticks);
+    fn restore(&mut self, state: Self::State) {
+        self.estimate = state.estimate;
+        self.shared = state.shared;
+        self.at = state.at.map(Instant::from_ticks);
+        self.late = state.late;
     }
 }
 

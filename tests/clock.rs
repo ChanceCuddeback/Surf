@@ -46,7 +46,12 @@ impl World {
         Self {
             local: rng.range(1e6, 1e9),
             counter: rng.range(0.0, 1e9),
-            skew: rng.range(-tolerance, tolerance),
+            // One in three is as far off as it may be.
+            skew: match rng.range(0.0, 6.0) as u32 {
+                0 => -tolerance,
+                1 => tolerance,
+                _ => rng.range(-tolerance, tolerance),
+            },
             wander: f64::from(wander_ppb) * 1e-15,
             hz: f64::from(hz),
             bits,
@@ -59,8 +64,9 @@ impl World {
     fn pass(&mut self, micros: f64) {
         let change = self.rng.range(-1.0, 1.0).signum() * self.wander * micros;
         let next = (self.skew + change).clamp(-self.tolerance, self.tolerance);
-        self.local += micros * (1.0 + f64::midpoint(self.skew, next));
-        self.counter += micros * self.hz / 1e6;
+        self.local += micros;
+        // As in a datasheet: the frequency is off by this much, not the length of a tick.
+        self.counter += micros * self.hz / 1e6 * (1.0 + f64::midpoint(self.skew, next));
         self.skew = next;
     }
 
@@ -183,6 +189,32 @@ fn pulses(world: &mut World, sync: &mut ClockSync, seconds: u32) {
 }
 
 #[test]
+fn a_slow_clock_that_warms_up_stays_within_the_bound() {
+    // 5 % slow at first, and its frequency rises as fast as promised all the time. The length of its
+    // ticks then changes 11 % faster than the frequency.
+    let mut world = World::new(5, 1_000_000, 32, 50_000, 0);
+    world.skew = -0.05;
+    let rate = 100_000;
+    let warm_up = |world: &mut World, micros: u32| {
+        for _ in 0..micros / 1_000 {
+            world.pass(1_000.0);
+            world.skew += f64::from(rate) * 1e-12;
+        }
+    };
+    let mut sync = ClockSync::new(ClockSpec::new(1_000_000, 32, 50_000).with_wander(rate));
+    for _ in 0..20 {
+        warm_up(&mut world, 1_000_000);
+        let fix = Fix::one_way(world.ticks(), stamp(world.local), us(0)..=us(1));
+        assert_ne!(sync.observe(&fix), FixOutcome::Restarted);
+    }
+    warm_up(&mut world, 30_000_000);
+    let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
+    let error = (time.at.as_micros() as f64 - world.local).abs();
+    let promised = time.error.as_micros() as f64;
+    assert!(error <= promised, "off by {error}, promised {promised}");
+}
+
+#[test]
 fn learning_the_rate_keeps_time_between_fixes() {
     // Two 50 ppm crystals at a steady temperature, then ten seconds without pulses.
     let holdover = |spec: ClockSpec| {
@@ -190,7 +222,9 @@ fn learning_the_rate_keeps_time_between_fixes() {
         let mut sync = ClockSync::new(spec);
         pulses(&mut world, &mut sync, 120);
         let skew = sync.skew_ppm().unwrap();
-        assert!(skew.contains(&(world.skew * 1e6)), "{skew:?}");
+        // A clock that is too fast has ticks that are too short.
+        let longer = 1.0 / (1.0 + world.skew) - 1.0;
+        assert!(skew.contains(&(longer * 1e6)), "{skew:?}");
         world.pass(10e6);
         let time = sync.local(world.ticks(), stamp(world.local)).unwrap();
         assert!((time.at.as_micros() as f64 - world.local).abs() <= time.error.as_micros() as f64);

@@ -91,8 +91,8 @@ Cheap sensors can show a tilt of several degrees on a level table. To correct th
 It gives up after a minute without a new side, and then the calibration from before stays. Press BOOT
 again to start over.
 
-In simulations, a typical cheap sensor is less than 1.4° off after this, and less than 0.8° with 12
-positions. For that, change `Calibrator::new()` in `src/main.rs` to
+In simulations, a typical cheap sensor is less than 1.4° off after this, and less than 1.2° with 12
+positions. For those, change `Calibrator::new()` in `src/main.rs` to
 `Calibrator::new().with_poses(12)`, and also hold the board at angles in between. That also reveals a
 bad measurement, which six positions cannot do.
 

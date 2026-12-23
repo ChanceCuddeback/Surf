@@ -256,6 +256,52 @@ fn the_types_of_this_crate_can_be_streamed() {
     );
 }
 
+/// A frame as a device sends it, with one message about the stream itself.
+fn frame(sequence: u16, message: &[u8]) -> Vec<u8> {
+    let mut plain = vec![1];
+    plain.extend(sequence.to_le_bytes());
+    plain.extend([255, 0]);
+    plain.extend(u16::try_from(message.len()).unwrap().to_le_bytes());
+    plain.extend(message);
+    let mut crc = !0_u32;
+    for byte in &plain {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 * (crc & 1));
+        }
+    }
+    plain.extend((!crc).to_le_bytes());
+    let mut frame = cobs::encode_vec(&plain);
+    frame.push(0);
+    frame
+}
+
+#[test]
+fn a_type_that_is_nested_too_deeply_is_ignored() {
+    // Reading such a description takes stack for each level. A device that is broken or malicious
+    // could bring down the program that listens to it.
+    // Version 1, a million ticks per second, and 5 ticks since the start.
+    let hello = [0, 1, 0xC0, 0x84, 0x3D, 5];
+    let opened = |depth: usize| {
+        let mut receiver = Receiver::new();
+        receiver.feed(&frame(1, &hello), |_| ());
+        // A channel with the number 0, no name, and `Option<Option<...bool>>`. A type is its name,
+        // which is empty, and its kind: 18 for `Option` and 0 for `bool`.
+        let mut channel = vec![1, 0, 0];
+        channel.extend([0, 18].repeat(depth));
+        channel.extend([0, 0]);
+        let mut opened = false;
+        receiver.feed(&frame(2, &channel), |event| {
+            opened |= matches!(event, Event::Opened(_));
+        });
+        opened
+    };
+    assert!(opened(1));
+    assert!(opened(60));
+    assert!(!opened(70));
+    assert!(!opened(18_000));
+}
+
 #[cfg(feature = "nalgebra")]
 #[test]
 fn motion_and_attitude_can_be_streamed() {

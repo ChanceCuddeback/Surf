@@ -447,15 +447,16 @@ where
     M: RawMutex,
     F: Clone,
 {
-    /// Trips the latch with `cause` if this rider goes longer than `limit` without finishing
-    /// an item. Recommended for anything that heats, moves or charges.
+    /// Trips the latch with `cause` if this rider goes longer than `limit` without delivering
+    /// anything to its output. Recommended for anything that heats, moves or charges.
     ///
-    /// It catches an input that has gone silent as well as an output that is stuck. Nothing is
-    /// counted until the first item arrives, because the output has not been switched on
-    /// before that.
+    /// It catches an input that has gone silent, one that sends nothing useful, such as NaN, and an
+    /// output that is stuck. Nothing is counted until the first delivery, because the output has
+    /// not been switched on before that.
     ///
-    /// The input has to come regularly for this to work. A decision that only reports changes
-    /// can be silent for hours, so send its state periodically. And let the commands come
+    /// The rider has to deliver regularly for this to work, also if nothing changes. A
+    /// [`Threshold`](crate::ops::Threshold) that only reports changes can be silent for hours, so
+    /// make it [`repeating`](crate::ops::Threshold::repeating). And let the commands come
     /// through a [`Latest`](crate::wave::Latest), so that an old one is never carried out
     /// after a newer one exists.
     #[must_use]
@@ -467,55 +468,46 @@ where
     /// Rides until the latch is tripped, makes the output safe and then rests forever.
     ///
     /// It never returns and never drops the output, since dropping a pin can change its
-    /// level.
-    pub async fn run(mut self) -> ! {
-        if let Stop::TooLate = self.ride().await
-            && let Some((_, cause)) = &self.limit
-        {
-            self.halt.trip(cause.clone());
-        }
-        self.rider.output.make_safe().await;
-        self.halt.report_safe(self.seat);
-        pending().await
-    }
-
-    async fn ride(&mut self) -> Stop {
+    /// level. It does give up its input, so that a wave does not have to wait for it any more and
+    /// the riders that listen to the same wave go on.
+    pub async fn run(self) -> ! {
         let Self {
             rider:
                 Rider {
-                    input,
-                    logic,
-                    output,
+                    mut input,
+                    mut logic,
+                    mut output,
                 },
             halt,
             seat,
             limit,
         } = self;
-        let mut deadline = None;
-        loop {
-            let watch = Watch {
-                halt,
-                seat: *seat,
-                deadline,
-            };
-            let item = match watch.during(input.next()).await {
-                Ok(item) => item,
-                Err(stop) => return stop,
-            };
-            // The first item starts the clock.
-            let limit = limit.as_ref().map(|(limit, _)| *limit);
-            let deadline_now = deadline.or_else(|| limit.map(|limit| Instant::now() + limit));
-            let watch = Watch {
-                deadline: deadline_now,
-                ..watch
-            };
-            if let Some(out) = logic.ride(item)
-                && let Err(stop) = watch.during(output.put(out)).await
-            {
-                return stop;
-            }
-            deadline = limit.map(|limit| Instant::now() + limit);
+        let watch = Watch {
+            halt,
+            seat,
+            deadline: None,
+        };
+        let limit_only = limit.as_ref().map(|(limit, _)| *limit);
+        let stop = watch
+            .ride(&mut input, &mut logic, &mut output, limit_only)
+            .await;
+        if let Stop::TooLate = stop
+            && let Some((_, cause)) = limit
+        {
+            halt.trip(cause);
         }
+        // Being safe comes first, but it may take long or never succeed. So do not wait for it
+        // before giving up the input.
+        let make_safe = async {
+            output.make_safe().await;
+            halt.report_safe(seat);
+        };
+        join(make_safe, async {
+            drop(input);
+            drop(logic);
+        })
+        .await;
+        pending().await
     }
 }
 
@@ -527,6 +519,38 @@ struct Watch<'a, F, const RIDERS: usize, M: RawMutex> {
 }
 
 impl<F: Clone, const RIDERS: usize, M: RawMutex> Watch<'_, F, RIDERS, M> {
+    /// Does the work of a rider, until there is a reason to stop.
+    async fn ride<I, R, O>(
+        mut self,
+        input: &mut I,
+        logic: &mut R,
+        output: &mut O,
+        limit: Option<Duration>,
+    ) -> Stop
+    where
+        I: Source,
+        R: Ride<I::Item>,
+        O: Sink<R::Out>,
+    {
+        loop {
+            let item = match self.during(input.next()).await {
+                Ok(item) => item,
+                Err(stop) => return stop,
+            };
+            // The first delivery starts the clock.
+            let first = limit.map(|limit| Instant::now() + limit);
+            let Some(out) = logic.ride(item) else {
+                // The output has heard nothing, so for it this is silence.
+                continue;
+            };
+            self.deadline = self.deadline.or(first);
+            if let Err(stop) = self.during(output.put(out)).await {
+                return stop;
+            }
+            self.deadline = limit.map(|limit| Instant::now() + limit);
+        }
+    }
+
     /// Runs `work`, unless there is a reason to stop. The reasons are checked first, so work
     /// that is ready at the same moment does not get through.
     async fn during<T>(&self, work: impl Future<Output = T>) -> Result<T, Stop> {

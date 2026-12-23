@@ -3,11 +3,13 @@ use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use postcard_schema::schema::owned::OwnedNamedType;
 use serde::Deserialize;
 
-use super::{CHECK, CONTROL, FORMAT, HEAD, InputKind, Outcome, RECORD_HEAD, Value};
+use super::{CHECK, CONTROL, FORMAT, HEAD, InputKind, Outcome, RECORD_HEAD, Value, shape};
 use crate::opaque::opaque;
 use crate::{black_box::CHECKSUM, codec::Codec};
 
 /// The receiving side of the messages in the parent module.
+///
+/// Descriptions of types always come last, so they are left out here and read by [`shape::read`].
 #[derive(Deserialize)]
 enum Control {
     Hello {
@@ -18,18 +20,15 @@ enum Control {
     Channel {
         channel: u8,
         name: String,
-        schema: OwnedNamedType,
     },
     Lost(u32),
     Answers {
         input: u8,
-        schema: OwnedNamedType,
     },
     Input {
         input: u8,
         name: String,
         kind: InputKind,
-        schema: OwnedNamedType,
     },
     Welcome {
         client: u32,
@@ -368,8 +367,7 @@ impl Receiver {
         };
         if channel == CONTROL {
             let (message, rest) = postcard::take_from_bytes(data).ok()?;
-            self.control(message, rest, each);
-            return Some(());
+            return self.control(message, rest, each);
         }
         // Until a restarted device has introduced itself, its channels are unknown.
         let device = self.device.as_ref().filter(|_| !self.restarted)?;
@@ -452,14 +450,17 @@ impl Receiver {
         each(Event::Clock { now, hz: hz.max(1) });
     }
 
-    fn control(&mut self, message: Control, rest: &[u8], each: &mut impl FnMut(Event<'_>)) {
+    /// `None` if something is missing or makes no sense, which harms nothing else.
+    fn control(
+        &mut self,
+        message: Control,
+        rest: &[u8],
+        each: &mut impl FnMut(Event<'_>),
+    ) -> Option<()> {
         match message {
             Control::Hello { version, hz, now } => self.hello(version, hz, now, each),
-            Control::Channel {
-                channel,
-                name,
-                schema,
-            } => {
+            Control::Channel { channel, name } => {
+                let schema = shape::read(rest)?;
                 let described = Channel { name, schema };
                 if self.channels.get(&channel) != Some(&described) {
                     self.channels.insert(channel, described);
@@ -468,19 +469,13 @@ impl Receiver {
             }
             // Until a restarted device has introduced itself, this could be about the last run.
             _ if self.restarted => {}
-            Control::Answers { input, schema } => {
-                self.answers.insert(input, schema);
+            Control::Answers { input } => {
+                self.answers.insert(input, shape::read(rest)?);
             }
-            Control::Input {
-                input,
-                name,
-                kind,
-                schema,
-            } => {
+            Control::Input { input, name, kind } => {
+                let schema = shape::read(rest)?;
                 // Without the first half, wait for the next time.
-                let Some(answer) = self.answers.get(&input).cloned() else {
-                    return;
-                };
+                let answer = self.answers.get(&input).cloned()?;
                 let described = Input {
                     name,
                     kind,
@@ -529,10 +524,10 @@ impl Receiver {
             }
             // Without its description, wait for the next time.
             Control::State { channel } => {
-                let _ = self.state(channel, rest, each);
+                self.state(channel, rest, each)?;
             }
             Control::Setting { input } => {
-                let _ = self.setting(input, rest, each);
+                self.setting(input, rest, each)?;
             }
             Control::Lost(total) => {
                 if let Some(device) = &mut self.device {
@@ -544,6 +539,7 @@ impl Receiver {
                 }
             }
         }
+        Some(())
     }
 }
 

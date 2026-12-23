@@ -141,6 +141,36 @@ fn timing_errors_travel_through_operators() {
 }
 
 #[test]
+fn a_repeating_threshold_says_where_it_stands() {
+    let mut t = Threshold::new(1.0, 2.0).repeating();
+    let mut ride = |value: f32| {
+        t.ride(Sample::new(Instant::from_millis(7), value))
+            .map(|c| c.value)
+    };
+    // In between, and nothing is known yet.
+    assert_eq!(ride(1.5), None);
+    assert_eq!(ride(2.5), Some(Crossing::Rising));
+    assert_eq!(ride(2.6), Some(Crossing::Rising));
+    assert_eq!(ride(1.5), Some(Crossing::Rising));
+    assert_eq!(ride(0.5), Some(Crossing::Falling));
+    assert_eq!(ride(1.9), Some(Crossing::Falling));
+    // Not a reading.
+    assert_eq!(ride(f32::NAN), None);
+    assert_eq!(ride(2.0), Some(Crossing::Rising));
+
+    let mut sure = Threshold::new(10.0, 10.0).repeating().when_sure(2.0);
+    let mut ride = |value: f32, sigma| {
+        let sample = Sample::new(Instant::from_millis(7), Uncertain { value, sigma });
+        sure.ride(sample).map(|c| c.value)
+    };
+    assert_eq!(ride(12.0, 0.5), Some(Crossing::Rising));
+    assert_eq!(ride(9.0, 5.0), Some(Crossing::Rising));
+    // Nobody knows anything.
+    assert_eq!(ride(9.0, f32::NAN), None);
+    assert_eq!(ride(9.0, f32::INFINITY), None);
+}
+
+#[test]
 fn sure_thresholds_wait_for_certainty() {
     let mut sure = Threshold::new(10.0, 10.0).when_sure(2.0);
     let mut go = |value, sigma| {
