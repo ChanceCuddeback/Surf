@@ -59,11 +59,10 @@
 //! # Messages to the device
 //!
 //! A computer can change a [`Setting`] or give [`Commands`]. Both arrive as a source for a
-//! rider. The computer sends them with `Remote`, which needs the
-//! `std` feature, or with the viewer.
+//! rider. The computer sends them with the viewer, or with a program that uses `Client`. That needs
+//! the `std` feature.
 //!
 //! ```no_run
-//! # use embassy_futures::select::select;
 //! # use embedded_io_async::{Read, Write};
 //! # use surf::{Pass, Rider, Sample, Sink, launch, link::{Commands, Link, Order}, postcard_schema::Schema, serde::Deserialize};
 //! # static LINK: Link<8_192> = Link::new(7);
@@ -77,7 +76,7 @@
 //! launch!(spawner, valve[pins: Pins] = Rider::new(LINK.rx("valve", &VALVE), Pass, pins));
 //! # }
 //! # async fn connect(mut usb_tx: impl Write, mut usb_rx: impl Read) {
-//! select(LINK.run(&mut usb_tx), LINK.listen(&mut usb_rx, &mut [0; 128])).await;
+//! LINK.connect(&mut usb_tx, &mut usb_rx).await; // both directions
 //! # }
 //! ```
 //!
@@ -103,6 +102,8 @@
 //! Channel 255 carries messages about the stream itself. Receivers skip those that they do not
 //! know, which leaves room for more kinds.
 
+#[cfg(feature = "std")]
+mod client;
 mod inbox;
 #[cfg(feature = "std")]
 mod receiver;
@@ -141,6 +142,8 @@ use crate::{
     narrow,
     ring::{FRAME as RING_FRAME, Ring, frame},
 };
+#[cfg(feature = "std")]
+pub use client::{Client, ClientError};
 use inbox::Envelope;
 pub use inbox::{Commands, Defined, Inbox, Kind, Order, Outcome, Setting, Ticket};
 #[cfg(feature = "std")]
@@ -232,7 +235,7 @@ const CLIENTS: usize = 4;
 
 /// A computer that has joined.
 #[derive(Clone, Copy)]
-struct Client {
+struct Guest {
     id: u32,
     /// When it joined. After a restart of the device this is different, so that nothing from
     /// before is accepted.
@@ -279,7 +282,7 @@ struct Buffers<const BYTES: usize, const CHANNELS: usize> {
     lost: u32,
     sequence: u16,
     inputs: heapless::Vec<Entrance, CHANNELS>,
-    clients: heapless::Vec<Client, CLIENTS>,
+    clients: heapless::Vec<Guest, CLIENTS>,
     /// If it is full, the computers have to ask again.
     notes: heapless::Deque<Note, 8>,
     /// The longest frame that can be received.
@@ -502,10 +505,42 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
         (answers, takes)
     }
 
+    /// Talks to a computer in both directions until the connection ends, and says why it did.
+    ///
+    /// Call it again after reconnecting. Only one task may run it at a time.
+    ///
+    /// ```no_run
+    /// # use embedded_io_async::{Read, Write};
+    /// # use surf::link::Link;
+    /// # static LINK: Link<8_192> = Link::new(7);
+    /// # async fn stream(mut usb_tx: impl Write, mut usb_rx: impl Read) {
+    /// loop {
+    ///     // Wait here until somebody is connected, if your port can tell.
+    ///     LINK.connect(&mut usb_tx, &mut usb_rx).await;
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// Messages can be as large as a frame, and this needs `FRAME` bytes of memory for them. To
+    /// save memory, or if there are no inputs, use [`run`](Self::run) and [`listen`](Self::listen).
+    pub async fn connect<W: Write, R: Read>(
+        &self,
+        to: W,
+        from: R,
+    ) -> Disconnected<W::Error, R::Error> {
+        let mut buffer = [0; FRAME];
+        match select(self.run(to), self.listen(from, &mut buffer)).await {
+            Either::First(error) => Disconnected::Sending(error),
+            Either::Second(Err(error)) => Disconnected::Receiving(error),
+            Either::Second(Ok(())) => Disconnected::Closed,
+        }
+    }
+
     /// Receives messages for all inputs, until the connection ends or fails.
     ///
-    /// Let it run next to [`run`](Self::run), which sends the answers. `buffer` has to be as
-    /// large as the largest message, plus 48 bytes.
+    /// Let it run next to [`run`](Self::run), which sends the answers, or use
+    /// [`connect`](Self::connect) for both. `buffer` has to be as large as the largest message,
+    /// plus 48 bytes.
     ///
     /// ```no_run
     /// # use embassy_futures::select::select;
@@ -590,7 +625,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
                 }
                 let since = heard.as_ticks();
                 // Cannot fail: there is room now.
-                let _ = state.clients.push(Client {
+                let _ = state.clients.push(Guest {
                     id: client,
                     since,
                     heard,
@@ -604,7 +639,7 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
     fn deliver(&self, input: u8, envelope: &Envelope, data: &[u8]) {
         let now = Instant::now();
         let (client, number) = (envelope.client, envelope.number);
-        let known = |c: &&mut Client| (c.id, c.since) == (client, envelope.since);
+        let known = |c: &&mut Guest| (c.id, c.since) == (client, envelope.since);
         let entrance = self.with(|state| {
             let known = state.clients.iter_mut().find(known)?;
             known.heard = now;
@@ -880,6 +915,17 @@ impl<const BYTES: usize, const FRAME: usize, const CHANNELS: usize, M: RawMutex>
         out.write_all(&encoded[..=length]).await?;
         out.flush().await
     }
+}
+
+/// Why [`Link::connect`] has ended. `W` and `R` are the errors of the port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disconnected<W, R> {
+    /// Writing to the port failed.
+    Sending(W),
+    /// Reading from the port failed.
+    Receiving(R),
+    /// The other side has closed the connection.
+    Closed,
 }
 
 /// What a [`LinkTx`] needs from its [`Link`], whatever the sizes of that are.

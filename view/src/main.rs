@@ -6,7 +6,7 @@ mod mail;
 
 use std::{
     fs::File,
-    io::{BufRead, Write},
+    io::{BufRead, ErrorKind},
     process::ExitCode,
     sync::mpsc::{Receiver as Lines, channel},
     thread::{self, sleep},
@@ -15,12 +15,12 @@ use std::{
 
 use anyhow::bail;
 use crabsurf_view::{Painter, RerunCanvas, Target, describe_input};
-use surf::link::{Event, Receiver};
+use surf::link::{Client, Event};
 
 use crate::{
     args::Args,
-    connection::{Source, read},
-    mail::Mail,
+    connection::{Cable, Source},
+    mail::{Mail, inputs},
 };
 
 /// How long to wait for a device to introduce itself.
@@ -41,27 +41,24 @@ fn main() -> anyhow::Result<ExitCode> {
 
 /// Sends messages one after the other and waits for the answers.
 fn send(source: &Source, messages: &[String], mut mail: Mail) -> anyhow::Result<ExitCode> {
-    let (mut from, Some(mut to)) = source.open()? else {
+    if matches!(source, Source::File(_)) {
         bail!("a file does not take messages");
-    };
-    let mut receiver = Receiver::new();
-    let mut buffer = vec![0; 64 * 1024];
+    }
+    let mut cable = Cable::default();
+    cable.plug(source)?;
+    let mut device = Client::new(cable);
     let start = Instant::now();
     for message in messages {
         let name = message.split_whitespace().next().unwrap_or_default();
         let mut sent = false;
-        while !sent || mail.remote.is_waiting() {
-            let Some(size) = read(&mut *from, &mut buffer)? else {
-                bail!("the device hung up");
-            };
-            let now = Instant::now();
-            receiver.feed(&buffer[..size], |event| mail.remote.hear(&event, now));
-            let known = mail.remote.inputs().any(|input| input.name == name);
+        while !sent || device.remote().is_waiting() {
+            device.poll(|_| {})?;
+            let known = device.remote().inputs().any(|input| input.name == name);
             if !sent && (known || start.elapsed() > INTRODUCTION) {
-                mail.send(message)?;
+                mail.send(message, device.remote_mut())?;
                 sent = true;
             }
-            mail.exchange(&mut to)?;
+            mail.answers(device.remote_mut());
         }
         // The next one may depend on this one.
         if mail.failed {
@@ -87,7 +84,7 @@ fn typed() -> Lines<String> {
 fn show(
     source: &Source,
     target: Target,
-    mut record: Option<File>,
+    record: Option<File>,
     mut mail: Mail,
 ) -> anyhow::Result<()> {
     if let Source::File(path) = source
@@ -96,60 +93,52 @@ fn show(
         bail!("there is no file {}", path.display());
     }
     let mut painter = Painter::new(RerunCanvas::new("crabsurf", target)?);
-    let mut receiver = Receiver::new();
-    let mut buffer = vec![0; 64 * 1024];
+    // One for all connections, so that it notices whether the device has restarted.
+    let mut device = Client::new(Cable::new(record));
     let mut waiting = false;
     let lines = typed();
     loop {
         // Devices come and go, so keep trying.
-        let (mut from, mut to) = match source.open() {
-            Ok(connection) => connection,
-            Err(error) => {
-                if !waiting {
-                    eprintln!("waiting for the device ({error})");
-                    waiting = true;
-                }
-                sleep(Duration::from_secs(1));
-                for line in lines.try_iter().filter(|line| !line.trim().is_empty()) {
-                    eprintln!("{line}: not sent, because the device is not connected");
-                }
-                continue;
+        if let Err(error) = device.port_mut().plug(source) {
+            if !waiting {
+                eprintln!("waiting for the device ({error})");
+                waiting = true;
             }
-        };
+            sleep(Duration::from_secs(1));
+            for line in lines.try_iter().filter(|line| !line.trim().is_empty()) {
+                eprintln!("{line}: not sent, because the device is not connected");
+            }
+            continue;
+        }
         eprintln!("connected");
         waiting = false;
         loop {
-            let size = match read(&mut *from, &mut buffer) {
-                Ok(Some(size)) => size,
-                Ok(None) => break,
+            let result = device.poll(|event| {
+                if let Event::Accepts(input) = event {
+                    eprintln!("the device takes {}", describe_input(input));
+                }
+                painter.event(event);
+            });
+            device.port_mut().recorded()?;
+            match result {
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
                 Err(error) => {
                     eprintln!("the connection broke ({error})");
                     break;
                 }
-            };
-            if let Some(file) = &mut record {
-                file.write_all(&buffer[..size])?;
+                Ok(()) => {}
             }
-            let now = Instant::now();
-            receiver.feed(&buffer[..size], |event| {
-                if let Event::Accepts(input) = &event {
-                    eprintln!("the device takes {}", describe_input(input));
-                }
-                mail.remote.hear(&event, now);
-                painter.event(&event);
-            });
-            let Some(to) = &mut to else { continue };
+            if matches!(source, Source::File(_)) {
+                continue;
+            }
             for line in lines.try_iter() {
                 if line.trim().is_empty() {
-                    eprint!("{}", mail.inputs());
-                } else if let Err(error) = mail.send(&line) {
+                    eprint!("{}", inputs(device.remote()));
+                } else if let Err(error) = mail.send(&line, device.remote_mut()) {
                     eprintln!("{error:#}");
                 }
             }
-            if let Err(error) = mail.exchange(to) {
-                eprintln!("the connection broke ({error})");
-                break;
-            }
+            mail.answers(device.remote_mut());
         }
         if matches!(source, Source::File(_)) {
             return painter.finish().flush();

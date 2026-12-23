@@ -16,7 +16,6 @@
 //! change.
 
 use embassy_executor::Spawner;
-use embassy_futures::select::select;
 use embassy_time::{Duration, Instant};
 use fan_messages::{FAN, Fault};
 use port::{Ear, Port};
@@ -253,6 +252,6 @@ async fn main(spawner: Spawner) {
 
 #[embassy_executor::task]
 async fn stream(ends: (Port, Ear)) {
-    let (mut port, mut ear) = ends;
-    select(LINK.run(&mut port), LINK.listen(&mut ear, &mut [0; 128])).await;
+    // On a chip, this would be in a loop, because cables get unplugged.
+    LINK.connect(ends.0, ends.1).await;
 }

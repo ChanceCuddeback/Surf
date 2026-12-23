@@ -48,7 +48,8 @@ const ANSWERS: usize = 1_000;
 
 /// Sends messages to a device.
 ///
-/// It does no input or output by itself, so it works with any kind of connection:
+/// A [`Client`](super::Client) does all of this for you. This is for programs that cannot use
+/// `Read` and `Write`: it does no input or output by itself, so it works with any connection.
 ///
 /// ```no_run
 /// # use std::{io::{Read, Write}, time::{Duration, Instant}};
