@@ -161,6 +161,18 @@ impl Sink<Temperature> for Log {
     }
 }
 
+impl Sink<Sample<Warning>> for Log {
+    async fn put(&mut self, warning: Sample<Warning>) {
+        println!("{:>6} ms  {}", warning.at.as_millis(), warning.value);
+    }
+}
+
+/// Most warnings are for people. This one means that the fan cannot trust the temperature any more.
+fn distrust(warning: Sample<Warning>) -> Option<Fault> {
+    let Warning { check, active, .. } = warning.value;
+    (active && check == Check::Range).then_some(Fault::Nonsense)
+}
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let thermometer = Thermometer { reads: 0 };
@@ -170,21 +182,16 @@ async fn main(spawner: Spawner) {
         Pass,
         (RAW.tx(), LINK.tx(FAN.temperature)),
     )
-    .watched("thermometer", (WARNINGS.tx(), LINK.tx(FAN.warnings)), THERMOMETER));
-    launch!(
-        spawner,
-        warn = Rider::new(
-            WARNINGS.rx(),
-            ride_fn(|warning: Sample<Warning>| {
-                println!("{:>6} ms  {}", warning.at.as_millis(), warning.value);
-                // Most warnings are for people. This one means that the fan cannot trust the
-                // temperature any more.
-                let Warning { check, active, .. } = warning.value;
-                (active && check == Check::Range).then_some(Fault::Nonsense)
-            }),
-            &HALT,
-        )
-    );
+    .watched(
+        "thermometer",
+        // The decision comes first. In a queue, other warnings could push out the one that matters.
+        (
+            ride_fn(distrust).put_into(&HALT),
+            (WARNINGS.tx(), LINK.tx(FAN.warnings)),
+        ),
+        THERMOMETER,
+    ));
+    launch!(spawner, warn = Rider::new(WARNINGS.rx(), Pass, Log));
     launch!(
         spawner,
         filter = Rider::new(

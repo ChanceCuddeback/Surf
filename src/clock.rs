@@ -65,7 +65,7 @@ use core::ops::RangeInclusive;
 use embassy_time::{Duration, Instant, TICK_HZ};
 use num_traits::float::FloatCore;
 
-use crate::{Either, Ride, Sample};
+use crate::{Counter, Either, Ride, Sample, counter::Dropped};
 
 /// What the datasheets promise about a remote clock, relative to the local one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -499,6 +499,7 @@ pub struct Synced {
     clock: ClockSync,
     delay: (Duration, Duration),
     max_error: Duration,
+    dropped: Dropped,
 }
 
 impl Synced {
@@ -532,14 +533,22 @@ impl Synced {
             clock: ClockSync::new(spec),
             delay: (*delay.start(), *delay.end()),
             max_error,
+            dropped: Dropped::NOWHERE,
         }
     }
 }
 
-impl<T> Ride<Stamped<T>> for Synced {
-    type Out = Sample<T>;
+impl Synced {
+    /// Counts readings that are dropped, because their time is not known well
+    /// enough, or not at all yet.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
+        self
+    }
 
-    fn ride(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
+    /// Translates a value's timestamp, or drops it.
+    fn translate<T>(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
         let (shortest, longest) = self.delay;
         let fix = Fix::one_way(input.ticks, input.received, shortest..=longest);
         self.clock.observe(&fix);
@@ -547,6 +556,15 @@ impl<T> Ride<Stamped<T>> for Synced {
         let time = self.clock.local(input.ticks, near)?;
         (time.error <= self.max_error)
             .then_some(Sample::new(time.at, input.value).give_or_take(time.error))
+    }
+}
+
+impl<T> Ride<Stamped<T>> for Synced {
+    type Out = Sample<T>;
+
+    fn ride(&mut self, input: Stamped<T>) -> Option<Sample<T>> {
+        let output = self.translate(input);
+        self.dropped.unless(output)
     }
 }
 

@@ -1,7 +1,7 @@
 use embassy_futures::select::{self, select};
 use embassy_time::{Duration, Instant, with_deadline};
 
-use crate::{Sample, Source};
+use crate::{Counter, Sample, Source, counter::Dropped};
 
 /// An item from one of two sources. See [`Merge`] and [`InOrder`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,7 @@ pub struct InOrder<A: Source, B: Source> {
     patience: Option<Duration>,
     /// Timestamp of the last output.
     last: Instant,
+    dropped: Dropped,
 }
 
 impl<A: Source, B: Source> InOrder<A, B> {
@@ -97,6 +98,7 @@ impl<A: Source, B: Source> InOrder<A, B> {
             next_b: None,
             patience: None,
             last: Instant::from_ticks(0),
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -107,6 +109,14 @@ impl<A: Source, B: Source> InOrder<A, B> {
     #[must_use]
     pub const fn with_patience(mut self, patience: Duration) -> Self {
         self.patience = Some(patience);
+        self
+    }
+
+    /// Counts readings that are dropped, because something newer has already
+    /// gone out.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
         self
     }
 }
@@ -159,7 +169,8 @@ where
             } else {
                 self.next_b.take().map(|b| b.map(Either::Second))
             };
-            if let Some(item) = item.filter(|item| item.at >= self.last) {
+            let item = item.filter(|item| item.at >= self.last);
+            if let Some(item) = self.dropped.unless(item) {
                 self.last = item.at;
                 return item;
             }

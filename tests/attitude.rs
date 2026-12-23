@@ -6,7 +6,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use embassy_time::{Duration, Instant};
 use surf::{
     Ride, Sample,
-    attitude::{Attitude, AttitudeFilter, Noise},
+    attitude::{Attitude, AttitudeFilter, Brief, Noise},
     imu::{GRAVITY, Imu},
     nalgebra::{Matrix3, Vector3, Vector6},
 };
@@ -728,6 +728,31 @@ fn it_keeps_what_is_known_about_the_timing() {
             .give_or_take(Duration::from_micros(150));
         assert_eq!(filter.ride(sample).unwrap().timing, sample.timing);
     }
+}
+
+#[test]
+fn the_brief_version_says_the_same_in_less_memory() {
+    let mut filter = AttitudeFilter::new(Noise::default());
+    // It leans, and it turns.
+    let sample = |i: u64| Sample::new(at(i * 5_000), reading([0.1, 0.0, 0.5], [3.0, -2.0, 9.0]));
+    let full = (0..200)
+        .filter_map(|i| filter.ride(sample(i)))
+        .last()
+        .unwrap();
+    let brief = full.value.brief();
+    assert_eq!(brief.up(), full.value.up());
+    assert_eq!(
+        [brief.roll(), brief.pitch(), brief.yaw()],
+        [full.value.roll(), full.value.pitch(), full.value.yaw()]
+    );
+    assert_eq!(
+        [brief.tilt_sigma, brief.yaw_sigma],
+        [full.value.tilt_sigma(), full.value.yaw_sigma()]
+    );
+    assert_eq!((brief.rate, brief.accepted), (full.value.rate, true));
+    // The docs promise this.
+    assert_eq!(size_of::<Sample<Attitude<f32>>>(), 232);
+    assert_eq!(size_of::<Sample<Brief<f32>>>(), 56);
 }
 
 #[test]

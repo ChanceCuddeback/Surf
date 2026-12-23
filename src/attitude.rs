@@ -79,6 +79,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Either, Ride, Sample,
+    counter::{Counter, Dropped},
     imu::{Calibration, GRAVITY, Imu, still::Window},
     kalman::{Estimate, Offset, Prediction, Real, Verdict, real, symmetric},
     sample::{Late, seconds},
@@ -145,6 +146,49 @@ pub struct Attitude<T> {
     pub verdict: Verdict<T>,
 }
 
+/// What most riders need of an [`Attitude`], for waves on small chips.
+///
+/// With `f32`, a [`Sample`] of it has 56 bytes instead of 232. Shorten it in the filter's own rider,
+/// so that the large one never gets into a wave:
+///
+/// ```
+/// use surf::{Sample, attitude::{Attitude, AttitudeFilter, Noise}, prelude::*};
+///
+/// let filter = AttitudeFilter::<f32>::new(Noise::default())
+///     .then(map(|attitude: Attitude<f32>| attitude.brief()));
+/// ```
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "black-box",
+    serde(bound(
+        serialize = "T: nalgebra::Scalar + serde::Serialize",
+        deserialize = "T: nalgebra::Scalar + serde::Deserialize<'de>"
+    ))
+)]
+pub struct Brief<T> {
+    /// Turns directions as the sensor sees them into directions in the room, where z is up.
+    pub orientation: UnitQuaternion<T>,
+    /// How fast it turns around the sensor's axes, in rad/s, without the gyroscope's offset.
+    pub rate: Vector3<T>,
+    /// The standard deviation of the tilt in rad. See [`Attitude::tilt_sigma`].
+    pub tilt_sigma: T,
+    /// The standard deviation of the yaw in rad. See [`Attitude::yaw_sigma`].
+    pub yaw_sigma: T,
+    /// Whether the accelerometer's reading made sense. See [`Attitude::verdict`].
+    pub accepted: bool,
+}
+
+impl<T: Real> PartialEq for Brief<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.orientation == other.orientation
+            && self.rate == other.rate
+            && self.tilt_sigma == other.tilt_sigma
+            && self.yaw_sigma == other.yaw_sigma
+            && self.accepted == other.accepted
+    }
+}
+
 // `nalgebra` compares quaternions only for floats, which a derive does not ask for.
 impl<T: Real> PartialEq for Attitude<T> {
     fn eq(&self, other: &Self) -> bool {
@@ -156,35 +200,56 @@ impl<T: Real> PartialEq for Attitude<T> {
     }
 }
 
+/// The directions of something with an `orientation`.
+macro_rules! directions {
+    ($name:ident) => {
+        impl<T: Real> $name<T> {
+            /// The direction that is up, as the sensor sees it. Its length is 1.
+            ///
+            /// Prefer this over angles in calculations. It has no jumps, and no drift.
+            pub fn up(&self) -> Vector3<T> {
+                self.orientation.inverse_transform_vector(&Vector3::z())
+            }
+
+            /// The angle around the sensor's x axis in rad, from -π to π. Positive lifts the y axis.
+            pub fn roll(&self) -> T {
+                let up = self.up();
+                up.y.atan2(up.z)
+            }
+
+            /// The angle of the sensor's x axis below the horizon in rad, from -π/2 to π/2.
+            ///
+            /// Positive **lowers** the x axis, because that is a counterclockwise turn around y. If x
+            /// points forward and you want the nose's height, change the sign.
+            pub fn pitch(&self) -> T {
+                let up = self.up();
+                (-up.x).atan2(ComplexField::sqrt(up.y * up.y + up.z * up.z))
+            }
+
+            /// The direction of the sensor's x axis seen from above in rad, from -π to π, compared to the
+            /// start. Positive is counterclockwise. It drifts, and means nothing if x points straight up
+            /// or down.
+            pub fn yaw(&self) -> T {
+                let forward = self.orientation.transform_vector(&Vector3::x());
+                forward.y.atan2(forward.x)
+            }
+        }
+    };
+}
+
+directions!(Attitude);
+directions!(Brief);
+
 impl<T: Real> Attitude<T> {
-    /// The direction that is up, as the sensor sees it. Its length is 1.
-    ///
-    /// Prefer this over angles in calculations. It has no jumps, and no drift.
-    pub fn up(&self) -> Vector3<T> {
-        self.orientation.inverse_transform_vector(&Vector3::z())
-    }
-
-    /// The angle around the sensor's x axis in rad, from -π to π. Positive lifts the y axis.
-    pub fn roll(&self) -> T {
-        let up = self.up();
-        up.y.atan2(up.z)
-    }
-
-    /// The angle of the sensor's x axis below the horizon in rad, from -π/2 to π/2.
-    ///
-    /// Positive **lowers** the x axis, because that is a counterclockwise turn around y. If x
-    /// points forward and you want the nose's height, change the sign.
-    pub fn pitch(&self) -> T {
-        let up = self.up();
-        (-up.x).atan2(ComplexField::sqrt(up.y * up.y + up.z * up.z))
-    }
-
-    /// The direction of the sensor's x axis seen from above in rad, from -π to π, compared to the
-    /// start. Positive is counterclockwise. It drifts, and means nothing if x points straight up
-    /// or down.
-    pub fn yaw(&self) -> T {
-        let forward = self.orientation.transform_vector(&Vector3::x());
-        forward.y.atan2(forward.x)
+    /// The same without the covariance and the bias, in a quarter of the memory.
+    pub fn brief(&self) -> Brief<T> {
+        Brief {
+            orientation: self.orientation,
+            rate: self.rate,
+            tilt_sigma: self.tilt_sigma(),
+            yaw_sigma: self.yaw_sigma(),
+            accepted: self.verdict.accepted,
+        }
     }
 
     /// The standard deviation of the tilt in rad, around each horizontal axis.
@@ -279,6 +344,7 @@ pub struct AttitudeFilter<T> {
     longest_gap: Duration,
     known: Option<Known<T>>,
     late: Late,
+    dropped: Dropped,
 }
 
 impl<T: Real> AttitudeFilter<T> {
@@ -291,6 +357,7 @@ impl<T: Real> AttitudeFilter<T> {
             longest_gap: Duration::from_millis(200),
             known: None,
             late: Late::default(),
+            dropped: Dropped::NOWHERE,
         }
     }
 
@@ -315,6 +382,40 @@ impl<T: Real> AttitudeFilter<T> {
     pub const fn with_longest_gap(mut self, gap: Duration) -> Self {
         self.longest_gap = gap;
         self
+    }
+
+    /// Counts readings that are dropped, because they are late, contain NaN or
+    /// come before gravity could be felt.
+    #[must_use]
+    pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
+        self.dropped = Dropped(Some(counter));
+        self
+    }
+
+    /// Uses a reading, or drops it.
+    fn update(&mut self, input: Sample<Imu<T>>) -> Option<Sample<Attitude<T>>> {
+        let Sample { at, value, .. } = input;
+        if !value.gyro.iter().all(|rate| FloatCore::is_finite(*rate)) {
+            return None;
+        }
+        let Some(last) = &self.known else {
+            // The yaw is 0 by definition.
+            let known = self.level(input, &self.nothing(input), T::zero())?;
+            return Some(self.finish(input, known, None));
+        };
+        if self.late.drops(at, last.at) {
+            return None;
+        }
+        // If the clock went back, nobody knows how long the gap was.
+        let gap = at.checked_duration_since(last.at);
+        let Some(gap) = gap.filter(|gap| *gap <= self.longest_gap) else {
+            let known = self.level(input, last, anywhere())?;
+            return Some(self.finish(input, known, None));
+        };
+        let dt = seconds(gap)?;
+        let mut known = self.turn(last, input, dt);
+        let verdict = self.correct(&mut known, &value.accel, dt);
+        Some(self.finish(input, known, Some(verdict)))
     }
 
     /// What is known before the first reading.
@@ -570,28 +671,8 @@ impl<T: Real> Ride<Sample<Imu<T>>> for AttitudeFilter<T> {
     type Out = Sample<Attitude<T>>;
 
     fn ride(&mut self, input: Sample<Imu<T>>) -> Option<Self::Out> {
-        let Sample { at, value, .. } = input;
-        if !value.gyro.iter().all(|rate| FloatCore::is_finite(*rate)) {
-            return None;
-        }
-        let Some(last) = &self.known else {
-            // The yaw is 0 by definition.
-            let known = self.level(input, &self.nothing(input), T::zero())?;
-            return Some(self.finish(input, known, None));
-        };
-        if self.late.drops(at, last.at) {
-            return None;
-        }
-        // If the clock went back, nobody knows how long the gap was.
-        let gap = at.checked_duration_since(last.at);
-        let Some(gap) = gap.filter(|gap| *gap <= self.longest_gap) else {
-            let known = self.level(input, last, anywhere())?;
-            return Some(self.finish(input, known, None));
-        };
-        let dt = seconds(gap)?;
-        let mut known = self.turn(last, input, dt);
-        let verdict = self.correct(&mut known, &value.accel, dt);
-        Some(self.finish(input, known, Some(verdict)))
+        let output = self.update(input);
+        self.dropped.unless(output)
     }
 }
 
@@ -672,6 +753,42 @@ impl<T: postcard_schema::Schema> postcard_schema::Schema for Attitude<T> {
                 &NamedValue {
                     name: "verdict",
                     ty: Verdict::<T>::SCHEMA,
+                },
+            ]),
+        }
+    };
+}
+
+#[cfg(feature = "stream")]
+impl<T: postcard_schema::Schema> postcard_schema::Schema for Brief<T> {
+    const SCHEMA: &'static postcard_schema::schema::NamedType = {
+        use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
+
+        use crate::kalman::Numbers;
+
+        &NamedType {
+            name: "Brief",
+            ty: &DataModelType::Struct(&[
+                &NamedValue {
+                    name: "orientation",
+                    // In the order x, y, z, w.
+                    ty: Numbers::<T, 4>::SCHEMA,
+                },
+                &NamedValue {
+                    name: "rate",
+                    ty: Numbers::<T, 3>::SCHEMA,
+                },
+                &NamedValue {
+                    name: "tilt_sigma",
+                    ty: T::SCHEMA,
+                },
+                &NamedValue {
+                    name: "yaw_sigma",
+                    ty: T::SCHEMA,
+                },
+                &NamedValue {
+                    name: "accepted",
+                    ty: bool::SCHEMA,
                 },
             ]),
         }

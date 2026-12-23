@@ -5,9 +5,9 @@ use std::{cell::RefCell, pin::pin, rc::Rc};
 
 use embassy_time::{Duration, Instant};
 use surf::{
-    Pass, Rider, Sample, Sink, Uncertain,
+    Pass, RideExt, Rider, Sample, Sink, Uncertain,
     halt::{Halt, SafeState},
-    replay::{Replay, run_until_stalled},
+    replay::{Collect, Replay, run_until_stalled},
     ride_fn,
     stress::Rng,
     watch::{Check, Checks, Monitor, Readings, Warning},
@@ -605,6 +605,47 @@ fn a_window_of_every_axis_belongs_to_that_axis() {
 }
 
 #[test]
+fn a_halt_does_not_depend_on_a_queue_with_room() {
+    // Many jumps are harmless. A single value out of range is not.
+    let decide = |w: Sample<Warning>| {
+        let fatal = w.value.active && w.value.check == Check::Range;
+        fatal.then_some(w.value.check)
+    };
+    let checks = Checks::new().jump(1.0).range(-10.0, 10.0).calm(1);
+    let readings = [0.0_f32, 50.0, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0];
+    let readings: Vec<_> = readings
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| Sample::new(at(i), v))
+        .collect();
+
+    // The harmless ones push out the one that matters before anybody has read it.
+    let warnings = Queue::<Sample<Warning>, 2>::new(Overflow::DropOldest);
+    let halt = Halt::<Check, 1>::new();
+    let mut seen = vec![];
+    let rider = Rider::new(Replay::new(readings.clone()), Pass, Collect(&mut seen));
+    let rider = rider.watched("x", warnings.tx(), checks);
+    let _ = run_until_stalled(pin!(rider.run()));
+    let act = Rider::new(warnings.rx(), ride_fn(decide), &halt);
+    let _ = run_until_stalled(pin!(act.run()));
+    assert_eq!((warnings.lost(), halt.cause()), (6, None));
+
+    // With the decision in front of the queue, that cannot happen.
+    let mut seen = vec![];
+    let see = |s: Sample<f32>| Some((s.value, halt.cause().is_some()));
+    let see = ride_fn(see).put_into(Collect(&mut seen));
+    let rider = Rider::new(Replay::new(readings), Pass, see).watched(
+        "x",
+        (ride_fn(decide).put_into(&halt), warnings.tx()),
+        checks,
+    );
+    let _ = run_until_stalled(pin!(rider.run()));
+    assert_eq!(halt.cause(), Some(Check::Range));
+    // It was tripped before the bad reading went anywhere.
+    assert_eq!(seen[..2], [(0.0, false), (50.0, true)]);
+}
+
+#[test]
 fn nonsense_is_refused() {
     let refuse = |name: &'static str, checks: Checks<f32, 8>| {
         let result = std::panic::catch_unwind(|| Monitor::<f32, 8>::new(name, checks));
@@ -656,7 +697,7 @@ fn warnings_reach_a_computer() {
     let samples = [1.0_f32, 9.0].into_iter().enumerate();
     let samples = samples.map(|(i, v)| Sample::new(at(i), v));
     let mut kept = vec![];
-    let rider = Rider::new(Replay::new(samples), Pass, surf::replay::Collect(&mut kept));
+    let rider = Rider::new(Replay::new(samples), Pass, Collect(&mut kept));
     let rider = rider.watched(
         "température",
         link.tx(API.warnings),
