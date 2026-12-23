@@ -11,8 +11,8 @@ use surf::{
     Sample,
     def::{self, Messages},
     link::{
-        Commands, Difference, Event, Kind, Link, Mismatch, Reading, Receiver, Remote, SendError,
-        Setting,
+        Commands, Difference, Event, InputKind, Link, Mismatch, Reading, Receiver, Remote,
+        SendError, Setting,
     },
     replay::run_until_stalled,
 };
@@ -99,12 +99,12 @@ fn definitions_know_their_names_and_types() {
     let mut names = vec![];
     PUMP.each(&mut |d| names.push((d.name, d.kind, d.schema.name, d.answer.name)));
     let expected = [
-        ("temperature", def::Kind::Stream, "f32", "()"),
-        ("pump/shape", def::Kind::Stream, "Shape", "()"),
-        ("gain", def::Kind::Setting, "f32", "()"),
-        ("gain", def::Kind::Stream, "f32", "()"),
-        ("turns", def::Kind::Command, "u16", "Option<T>"),
-        ("stop", def::Kind::Command, "()", "()"),
+        ("temperature", def::MessageKind::Stream, "f32", "()"),
+        ("pump/shape", def::MessageKind::Stream, "Shape", "()"),
+        ("gain", def::MessageKind::Setting, "f32", "()"),
+        ("gain", def::MessageKind::Stream, "f32", "()"),
+        ("turns", def::MessageKind::Command, "u16", "Option<T>"),
+        ("stop", def::MessageKind::Command, "()", "()"),
     ];
     assert_eq!(names, expected);
 }
@@ -213,7 +213,7 @@ fn another_version_is_explained() {
     let difference = Difference {
         name: "gain".into(),
         what: Mismatch::Kind {
-            device: Kind::Command,
+            device: InputKind::Command,
         },
     };
     assert_eq!(gain, Err(SendError::Different(difference)));

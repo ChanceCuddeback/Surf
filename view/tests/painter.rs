@@ -7,7 +7,7 @@ use embassy_time::{Duration, Instant};
 use surf::{
     Sample, Uncertain,
     camera::{Pixels, Shot, Strip},
-    health::{Report, Status},
+    health::{Condition, Report},
     kalman::{Estimate, Fused, Verdict},
     lidar::{Beam, Cloud, Pose, Scan, Scanner, Twist},
     link::{Event, Link, Receiver, Setting, State},
@@ -152,7 +152,7 @@ fn bad_news_stands_out() {
         text("x", "sensor 2: High", true),
     ];
     assert_eq!(
-        draw([report(Status::Healthy), report(Status::High)]),
+        draw([report(Condition::Healthy), report(Condition::High)]),
         expected
     );
 }

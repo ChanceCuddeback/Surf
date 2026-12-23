@@ -180,7 +180,7 @@ pub struct Description {
     /// The name under which the device announces it.
     pub name: &'static str,
     /// Which kind of message it is.
-    pub kind: Kind,
+    pub kind: MessageKind,
     /// The type of its values.
     pub schema: &'static NamedType,
     /// The type of the answers. The empty type if there are none.
@@ -189,7 +189,7 @@ pub struct Description {
 
 /// The kinds of messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum MessageKind {
     /// See [`Stream`].
     Stream,
     /// See [`State`].
@@ -210,7 +210,7 @@ impl<T: Schema> Definition for Stream<T> {
     fn describe(&self) -> Description {
         Description {
             name: self.name,
-            kind: Kind::Stream,
+            kind: MessageKind::Stream,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }
@@ -221,7 +221,7 @@ impl<T: Schema> Definition for State<T> {
     fn describe(&self) -> Description {
         Description {
             name: self.name,
-            kind: Kind::State,
+            kind: MessageKind::State,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }
@@ -232,7 +232,7 @@ impl<T: Schema> Definition for Setting<T> {
     fn describe(&self) -> Description {
         Description {
             name: self.name,
-            kind: Kind::Setting,
+            kind: MessageKind::Setting,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }
@@ -243,7 +243,7 @@ impl<T: Schema, R: Schema> Definition for Command<T, R> {
     fn describe(&self) -> Description {
         Description {
             name: self.name,
-            kind: Kind::Command,
+            kind: MessageKind::Command,
             schema: T::SCHEMA,
             answer: R::SCHEMA,
         }
@@ -252,19 +252,19 @@ impl<T: Schema, R: Schema> Definition for Command<T, R> {
 
 /// A message that a computer can send: a [`Setting`] or a [`Command`].
 #[diagnostic::on_unimplemented(message = "the device does not take messages of this kind")]
-pub trait Input: Definition {
+pub trait ToDevice: Definition {
     /// What to send.
     type Value;
     /// What comes back.
     type Answer;
 }
 
-impl<T: Schema> Input for Setting<T> {
+impl<T: Schema> ToDevice for Setting<T> {
     type Value = T;
     type Answer = ();
 }
 
-impl<T: Schema, R: Schema> Input for Command<T, R> {
+impl<T: Schema, R: Schema> ToDevice for Command<T, R> {
     type Value = T;
     type Answer = R;
 }

@@ -63,14 +63,15 @@
 //! | [`finite`](Checks::finite) | NaN and infinity | |
 //! | [`range`](Checks::range) | impossible values, and NaN | |
 //! | [`jump`](Checks::jump) | glitches, a loose contact | |
-//! | [`gap`](Checks::gap) | missing readings, after the fact | |
+//! | [`interval`](Checks::interval) | too much time between two readings, after the fact | |
 //! | [`clock`](Checks::clock) | a timestamp before the last one | |
 //! | [`spread`](Checks::spread) | frozen, noisy, glitches | a window |
 //! | [`shift`](Checks::shift) | steps and slow drift, not glitches | a window and a normal state |
 //! | [`scale`](Checks::scale) | more or less noise, not glitches | a window and a normal state |
 //!
 //! A sensor that goes silent cannot be found by looking at its output. Use a
-//! [`Watchdog`](crate::time::Watchdog) or [`within`](crate::halt::Guarded::within) for that.
+//! [`Timeout`](crate::time::Timeout) or [`trip_if_idle`](crate::halt::Guarded::trip_if_idle) for
+//! that.
 //!
 //! # What is normal
 //!
@@ -141,7 +142,7 @@ pub struct Checks<T, const N: usize = 0> {
     finite: bool,
     range: Option<(T, T)>,
     jump: Option<T>,
-    gap: Option<Duration>,
+    interval: Option<Duration>,
     clock: bool,
     calm: u16,
     spread: Option<(T, T)>,
@@ -167,7 +168,7 @@ impl<T: Copy> Checks<T> {
             finite: false,
             range: None,
             jump: None,
-            gap: None,
+            interval: None,
             clock: false,
             calm: 10,
             spread: None,
@@ -198,7 +199,7 @@ impl<T: Copy, const N: usize> Checks<T, N> {
             finite: self.finite,
             range: self.range,
             jump: self.jump,
-            gap: self.gap,
+            interval: self.interval,
             clock: self.clock,
             calm: self.calm,
             spread: self.spread,
@@ -227,11 +228,13 @@ impl<T: Copy, const N: usize> Checks<T, N> {
         self
     }
 
-    /// Warns if there is more than `longest` between two timestamps.
+    /// Warns if the time between two readings is more than `longest`.
     ///
-    /// It can only be noticed when the next reading arrives.
-    pub const fn gap(mut self, longest: Duration) -> Self {
-        self.gap = Some(longest);
+    /// It can only be noticed when the next reading arrives. To notice a sensor that has died, use
+    /// [`Timeout`](crate::time::Timeout) or
+    /// [`trip_if_idle`](crate::halt::Guarded::trip_if_idle).
+    pub const fn interval(mut self, longest: Duration) -> Self {
+        self.interval = Some(longest);
         self
     }
 
@@ -304,7 +307,7 @@ impl<T: Copy, const N: usize> Checks<T, N> {
     /// Panics if a limit makes no sense.
     fn verify(&self)
     where
-        T: Number,
+        T: Float,
     {
         let (zero, one) = (T::zero(), T::one());
         let ordered = |pair: Option<(T, T)>| pair.is_none_or(|(low, high)| low <= high);
@@ -346,8 +349,8 @@ pub enum Check {
     Range,
     /// See [`Checks::jump`]. The value is the difference to the reading before.
     Jump,
-    /// See [`Checks::gap`]. The value is in seconds.
-    Gap,
+    /// See [`Checks::interval`]. The value is in seconds.
+    Interval,
     /// See [`Checks::clock`]. The value is how far back it went, in seconds.
     Clock,
     /// See [`Checks::spread`]. The value is the standard deviation.
@@ -489,14 +492,14 @@ mod sealed {
 }
 
 /// `f32` or `f64`.
-pub trait Number: sealed::Sealed + FloatCore + fmt::Debug {
+pub trait Float: sealed::Sealed + FloatCore + fmt::Debug {
     #[doc(hidden)]
     fn from_f64(value: f64) -> Self;
     #[doc(hidden)]
     fn to_f32(self) -> f32;
 }
 
-impl Number for f32 {
+impl Float for f32 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "fewer digits are what `f32` means"
@@ -510,7 +513,7 @@ impl Number for f32 {
     }
 }
 
-impl Number for f64 {
+impl Float for f64 {
     fn from_f64(value: f64) -> Self {
         value
     }
@@ -527,7 +530,7 @@ impl Number for f64 {
 /// The numbers of a reading: an array of `f32` or `f64`.
 pub trait Numbers: sealed::Sealed {
     #[doc(hidden)]
-    type Number: Number;
+    type Number: Float;
     #[doc(hidden)]
     type Each<S>: AsMut<[S]>;
     #[doc(hidden)]
@@ -536,7 +539,7 @@ pub trait Numbers: sealed::Sealed {
     fn list(&self) -> &[Self::Number];
 }
 
-impl<T: Number, const C: usize> Numbers for [T; C] {
+impl<T: Float, const C: usize> Numbers for [T; C] {
     type Number = T;
     type Each<S> = [S; C];
 
@@ -618,7 +621,7 @@ impl<T: Readings> Readings for Uncertain<T> {
 }
 
 #[cfg(feature = "nalgebra")]
-impl<T: Number + nalgebra::Scalar, const C: usize> Readings for nalgebra::SVector<T, C> {
+impl<T: Float + nalgebra::Scalar, const C: usize> Readings for nalgebra::SVector<T, C> {
     type Numbers = [T; C];
 
     fn numbers(&self) -> [T; C] {
@@ -680,8 +683,8 @@ struct Axis<T, const N: usize> {
 }
 
 /// Median and noise of values that are all finite. It changes their order.
-fn median_and_noise<T: Number>(values: &mut [T]) -> (T, T) {
-    fn median<T: Number>(values: &mut [T]) -> T {
+fn median_and_noise<T: Float>(values: &mut [T]) -> (T, T) {
+    fn median<T: Float>(values: &mut [T]) -> T {
         // They can all be compared, since they are finite.
         values.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
         let half = values.len() / 2;
@@ -708,7 +711,7 @@ fn median_and_noise<T: Number>(values: &mut [T]) -> (T, T) {
     (center, sum / count * T::from_f64(1.2533))
 }
 
-fn variance<T: Number>(values: &[T]) -> T {
+fn variance<T: Float>(values: &[T]) -> T {
     let count = T::from_f64(values.len() as f64);
     let mean = values.iter().fold(T::zero(), |sum, v| sum + *v / count);
     let square = |v: &T| (*v - mean) * (*v - mean);
@@ -716,7 +719,7 @@ fn variance<T: Number>(values: &[T]) -> T {
 }
 
 /// Newton's method. Only used for what a warning says, so it does not have to be fast.
-fn sqrt<T: Number>(value: T) -> T {
+fn sqrt<T: Float>(value: T) -> T {
     if !value.is_finite() || value <= T::zero() {
         return value.max(T::zero());
     }
@@ -730,7 +733,7 @@ fn sqrt<T: Number>(value: T) -> T {
     }
 }
 
-impl<T: Number, const N: usize> Axis<T, N> {
+impl<T: Float, const N: usize> Axis<T, N> {
     const HOP: usize = N.div_ceil(HOPS);
 
     fn new() -> Self {
@@ -895,7 +898,7 @@ pub struct Monitor<V: Readings, const N: usize = 0> {
     source: Name,
     checks: Checks<NumberOf<V>, N>,
     last: Option<Instant>,
-    gap: Alarm,
+    interval: Alarm,
     clock: Alarm,
     axes: <V::Numbers as Numbers>::Each<Axis<NumberOf<V>, N>>,
 }
@@ -920,7 +923,7 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
             source,
             checks,
             last: None,
-            gap: Alarm::default(),
+            interval: Alarm::default(),
             clock: Alarm::default(),
             axes: V::Numbers::each(Axis::new),
         }
@@ -962,10 +965,10 @@ impl<V: Readings, const N: usize> Monitor<V, N> {
             at.saturating_duration_since(last),
             last.saturating_duration_since(at),
         );
-        if let Some(longest) = self.checks.gap {
-            let change = self.gap.update(passed > longest, calm);
+        if let Some(longest) = self.checks.interval {
+            let change = self.interval.update(passed > longest, calm);
             changes[0] = change.map(|active| Change {
-                check: Check::Gap,
+                check: Check::Interval,
                 active,
                 value: seconds(passed),
                 limit: seconds(longest),

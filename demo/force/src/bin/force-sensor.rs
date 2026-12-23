@@ -25,7 +25,7 @@ const PER_NEWTON: f32 = 8_000.0;
 /// The load cell can take 100 N. It never reads much below zero unless it is wired wrong.
 const CHECKS: Checks<f32> = Checks::new()
     .range(-2.0, 100.0)
-    .gap(Duration::from_millis(50));
+    .interval(Duration::from_millis(50));
 
 /// Pretends that someone presses on a load cell every 3 seconds, and much too hard the fifth
 /// time.

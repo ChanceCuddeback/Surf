@@ -173,8 +173,8 @@ What the demo has to do by hand should be part of the library.
    that report what counts right now. **Done** with `State` and `Setting::new`.
 3. A client for programs on a computer, and one call for both directions on the device. **Done** with
    `Client` and `Link::connect`.
-4. Clearer names: `Watchdog`, `within` and `Checks::gap` all sound like they find a sensor that
-   went silent, and `Status`, `Kind` and `Outcome` exist twice.
+4. Clearer names, such as `Timeout` for what was called `Watchdog`, and no more doubles such as two
+   types called `Status`. **Done.**
 
 ## Later
 

@@ -106,7 +106,7 @@ fn single_readings_are_checked() {
 
 #[test]
 fn timestamps_are_checked() {
-    let checks = Checks::<f32>::new().gap(ms(15)).clock().calm(2);
+    let checks = Checks::<f32>::new().interval(ms(15)).clock().calm(2);
     let mut monitor = Monitor::<f32>::new("x", checks);
     let mut seen = vec![];
     for at in [100, 110, 125, 141, 151, 161, 161, 150, 160, 170] {
@@ -116,8 +116,8 @@ fn timestamps_are_checked() {
         });
     }
     let expected = [
-        (141, Check::Gap, true, 0.016),
-        (161, Check::Gap, false, 0.01),
+        (141, Check::Interval, true, 0.016),
+        (161, Check::Interval, false, 0.01),
         // Standing still is fine, because one packet can carry several readings.
         (150, Check::Clock, true, 0.011),
         (170, Check::Clock, false, 0.0),
@@ -329,7 +329,7 @@ fn the_window_can_have_any_size() {
         .range(0.0, 1.0)
         .jump(1.0)
         .finite()
-        .gap(ms(1))
+        .interval(ms(1))
         .clock()
         .calm(7)
         .window::<8>()

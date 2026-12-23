@@ -175,7 +175,7 @@ impl Fix {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
-pub enum Outcome {
+pub enum FixOutcome {
     /// It was the first one.
     Started,
     /// It agrees with what was known, and may have improved it.
@@ -269,7 +269,7 @@ impl ClockSync {
     }
 
     /// Takes a fix into account. Fixes may arrive somewhat out of order.
-    pub fn observe(&mut self, fix: &Fix) -> Outcome {
+    pub fn observe(&mut self, fix: &Fix) -> FixOutcome {
         let known = self.state.is_some();
         let near = midpoint(fix.not_before, fix.not_after);
         let refined = self
@@ -285,9 +285,9 @@ impl ClockSync {
             })
         });
         match (known, agreed) {
-            (false, _) => Outcome::Started,
-            (true, true) => Outcome::Agreed,
-            (true, false) => Outcome::Restarted,
+            (false, _) => FixOutcome::Started,
+            (true, true) => FixOutcome::Agreed,
+            (true, false) => FixOutcome::Restarted,
         }
     }
 
@@ -486,7 +486,7 @@ pub struct Stamped<T> {
 ///
 /// Values whose timestamp is not known to within `max_error` are dropped, so expect
 /// silence until sync has settled. Consecutive values more than twice `max_error`
-/// apart always come out in order. Put a [`Watchdog`](crate::time::Watchdog)
+/// apart always come out in order. Put a [`Timeout`](crate::time::Timeout)
 /// downstream if losing sync matters.
 #[derive(Clone, Debug)]
 pub struct Synced {

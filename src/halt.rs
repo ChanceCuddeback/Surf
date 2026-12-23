@@ -27,7 +27,7 @@
 //! # fn start(spawner: embassy_executor::Spawner, heater: Heater) {
 //! launch!(spawner, heat[heater: Heater] = Rider::new(DEMAND.rx(), Pass, heater)
 //!     .guarded_by(&HALT)
-//!     .within(Duration::from_millis(500), Fault::NoDemand));
+//!     .trip_if_idle(Duration::from_millis(500), Fault::NoDemand));
 //!
 //! // From any rider, function or interrupt:
 //! HALT.trip(Fault::TooHot);
@@ -41,7 +41,7 @@
 //! No single mechanism catches everything. Use as many as the danger calls for:
 //!
 //! 1. **[`Halt::trip`]** for faults that your code notices.
-//! 2. **[`Guarded::within`]** for commands that stop coming, whatever the reason.
+//! 2. **[`Guarded::trip_if_idle`]** for commands that stop coming, whatever the reason.
 //! 3. **[`Halt::supervise`]** with the chip's hardware watchdog, for code that hangs.
 //! 4. **Wiring** for all the rest: outputs that are off unless driven, and a way to cut the
 //!    power that needs no software.
@@ -459,7 +459,7 @@ where
     /// through a [`Latest`](crate::wave::Latest), so that an old one is never carried out
     /// after a newer one exists.
     #[must_use]
-    pub fn within(mut self, limit: Duration, cause: F) -> Self {
+    pub fn trip_if_idle(mut self, limit: Duration, cause: F) -> Self {
         self.limit = Some((limit, cause));
         self
     }

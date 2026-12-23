@@ -217,7 +217,7 @@ impl<P: Read + Write> Client<P> {
     ///
     /// [`ClientError`], if the message cannot be sent or if the connection breaks. In the second
     /// case, it is not known whether the message was carried out.
-    pub fn ask<D: def::Input>(
+    pub fn ask<D: def::ToDevice>(
         &mut self,
         to: D,
         value: &D::Value,
@@ -253,7 +253,7 @@ impl<P> Client<P> {
     ///
     /// [`SendError`], if the device has no such input or defines it differently, or if `limit` is
     /// more than 10 seconds. Then nothing is sent.
-    pub fn send<D: def::Input>(
+    pub fn send<D: def::ToDevice>(
         &mut self,
         to: D,
         value: &D::Value,

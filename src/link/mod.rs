@@ -145,7 +145,7 @@ use crate::{
 #[cfg(feature = "std")]
 pub use client::{Client, ClientError};
 use inbox::Envelope;
-pub use inbox::{Commands, Defined, Inbox, Kind, Order, Outcome, Setting, Ticket};
+pub use inbox::{Commands, Defined, Inbox, InputKind, Order, Outcome, Setting, Ticket};
 #[cfg(feature = "std")]
 pub use receiver::{Channel, Event, Input, Receiver};
 #[cfg(feature = "std")]
@@ -190,7 +190,7 @@ enum Control<'a> {
     Input {
         input: u8,
         name: &'a str,
-        kind: Kind,
+        kind: InputKind,
         schema: &'static NamedType,
     },
     /// A computer may send messages, with this `since` and in frames of up to `room` bytes.

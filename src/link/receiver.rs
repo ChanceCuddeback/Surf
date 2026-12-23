@@ -3,7 +3,7 @@ use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use postcard_schema::schema::owned::OwnedNamedType;
 use serde::Deserialize;
 
-use super::{CHECK, CONTROL, FORMAT, HEAD, Kind, Outcome, RECORD_HEAD, Value};
+use super::{CHECK, CONTROL, FORMAT, HEAD, InputKind, Outcome, RECORD_HEAD, Value};
 use crate::opaque::opaque;
 use crate::{black_box::CHECKSUM, codec::Codec};
 
@@ -28,7 +28,7 @@ enum Control {
     Input {
         input: u8,
         name: String,
-        kind: Kind,
+        kind: InputKind,
         schema: OwnedNamedType,
     },
     Welcome {
@@ -70,7 +70,7 @@ pub struct Input {
     /// The name given to [`Link::rx`](super::Link::rx).
     pub name: String,
     /// How it treats messages.
-    pub kind: Kind,
+    pub kind: InputKind,
     /// The type of the messages.
     pub schema: OwnedNamedType,
     /// The type of the answers.

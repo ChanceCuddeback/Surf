@@ -83,7 +83,7 @@ Two warnings for whoever implements `make_safe`:
 |---|---|
 | any code, including interrupts | `HALT.trip(cause)` |
 | any rider | `&HALT` is a `Sink`, so a decision can end in it |
-| a silent sensor | `Watchdog`, then a decision, then `&HALT` |
+| a silent sensor | `Timeout`, then a decision, then `&HALT` |
 | readings that cannot be right | `Rider::watched`, then a decision, then `&HALT` |
 | a failing sensor | `Health`, then a decision, then `&HALT` |
 
@@ -98,7 +98,7 @@ Software cannot rescue software that hangs. The latch is the first of four layer
 | 3. Hardware watchdog: resets the chip unless it is fed | hanging code, panics that loop | a chip that is broken |
 | 4. Wiring: outputs are off unless driven, and an independent cutoff | everything above | |
 
-- **Layer 2** is `.within(limit, cause)` on the guarded rider. If it goes that long without
+- **Layer 2** is `.trip_if_idle(limit, cause)` on the guarded rider. If it goes that long without
   finishing an item, the latch trips. This also covers a write that is stuck. Use it for
   anything that heats, moves or charges. The commands have to come regularly for this, so
   a decision that only reports changes is not a suitable input.

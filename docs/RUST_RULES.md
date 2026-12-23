@@ -48,9 +48,10 @@ sensors, where a number that is limited to what fits is right.
   function, and many are checked by the compiler already. The same goes for `tx` and `rx` of a
   wave without room for another sender or receiver. All of that happens while the program starts,
   and always or never, so you see it the first time it runs. For senders and receivers that come
-  and go, there are `try_tx` and `try_rx`. What arrives later, such as damaged bytes, never causes a panic.
-- **`api-non-exhaustive`:** enums that will grow have it. `Answer`, `Either`, `Overflow`, `Watched`
-  and `Status` do not, because the compiler should point out every place that ignores a case.
+  and go, there are `try_tx` and `try_rx`. What arrives later, such as damaged bytes, never causes
+  a panic.
+- **`api-non-exhaustive`:** enums that will grow have it. `Answer`, `Either`, `Overflow`, `Heard`
+  and `Readiness` do not, because the compiler should point out every place that ignores a case.
 - **`lint-build-warnings`:** CI keeps `RUSTFLAGS="-D warnings"`, since `build.warnings` is ignored
   by older versions of Cargo, and then nothing would be checked.
 - **`doc-hidden-setup`, in the README:** its longer examples are not compiled, because GitHub

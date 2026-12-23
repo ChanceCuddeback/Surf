@@ -22,10 +22,10 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use surf::{
     Pass, Rider, Sample, Sink, Source,
-    def::{Input, Setting as Defined},
+    def::{Setting as Defined, ToDevice},
     halt::{Halt, SafeState},
     link::{
-        Answer, Commands, Event, Kind, Link, Order, Receipt, Receiver, Refusal, Remote, Reply,
+        Answer, Commands, Event, InputKind, Link, Order, Receipt, Receiver, Refusal, Remote, Reply,
         SendError, Setting, Value,
     },
     replay::run_until_stalled,
@@ -190,7 +190,7 @@ impl Desk {
         (0..ms).for_each(|_| self.step());
     }
 
-    fn send<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Receipt
+    fn send<D: ToDevice>(&mut self, to: D, value: &D::Value, ms: u64) -> Receipt
     where
         D::Value: Serialize,
     {
@@ -199,7 +199,7 @@ impl Desk {
     }
 
     /// Sends it and waits for the answer.
-    fn ask<D: Input>(&mut self, to: D, value: &D::Value, ms: u64) -> Answer<Reply>
+    fn ask<D: ToDevice>(&mut self, to: D, value: &D::Value, ms: u64) -> Answer<Reply>
     where
         D::Value: Serialize,
     {
@@ -265,7 +265,7 @@ fn a_command_reaches_a_rider_and_gets_an_answer() {
         .inputs()
         .map(|i| (i.name.clone(), i.kind))
         .collect();
-    assert_eq!(inputs, [("valve".to_owned(), Kind::Command)]);
+    assert_eq!(inputs, [("valve".to_owned(), InputKind::Command)]);
 
     let sent_at = Instant::now();
     let answer = desk.ask(DESK.valve, &Valve::Open { percent: 40 }, 100);
@@ -348,7 +348,10 @@ fn a_setting_is_checked_and_the_newest_counts() {
         }
     });
     assert_eq!(GAIN.get(), Sample::new(Instant::MIN, 0.1));
-    assert_eq!(desk.remote.inputs().next().unwrap().kind, Kind::Setting);
+    assert_eq!(
+        desk.remote.inputs().next().unwrap().kind,
+        InputKind::Setting
+    );
     assert!(matches!(
         desk.ask(DESK.gain, &0.5_f32, 100),
         Answer::Done(_)
@@ -547,7 +550,7 @@ fn a_guarded_rider_waits_for_the_first_value_and_then_for_the_next() {
     let mut desk = Desk::new(async move |link| {
         let speed = link.rx(DESK.gain, leak(Setting::<f32>::new(0.0)));
         let rider = Rider::new(speed, Pass, motor).guarded_by(halt);
-        rider.within(ms(500), ()).run().await;
+        rider.trip_if_idle(ms(500), ()).run().await;
     });
     // Nobody has asked for anything yet, so there is nothing to miss.
     desk.run(5_000);

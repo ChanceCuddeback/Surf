@@ -28,7 +28,7 @@ const CLIENTS: usize = 4;
 /// How an input treats messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Kind {
+pub enum InputKind {
     /// Only the newest one counts. See [`Setting`].
     Setting,
     /// Each one counts once, in order. See [`Commands`].
@@ -210,7 +210,7 @@ where
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct Description {
-    pub kind: Kind,
+    pub kind: InputKind,
     pub schema: &'static NamedType,
     pub answer: &'static NamedType,
 }
@@ -244,8 +244,9 @@ fn read<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// ```
 ///
 /// A rider also gets values that are the same as before. So a computer can send one regularly to
-/// show that it is still there. With [`within`](crate::halt::Guarded::within), the rider then
-/// stops when the computer falls silent.
+/// show that it is still there. With
+/// [`trip_if_idle`](crate::halt::Guarded::trip_if_idle), the rider then stops when the computer
+/// falls silent.
 pub struct Setting<T, M: RawMutex = CriticalSectionRawMutex> {
     state: Mutex<M, RefCell<SettingState<T>>>,
     check: fn(&T) -> bool,
@@ -330,7 +331,7 @@ where
 {
     fn describe(&self) -> Description {
         Description {
-            kind: Kind::Setting,
+            kind: InputKind::Setting,
             schema: T::SCHEMA,
             answer: <()>::SCHEMA,
         }
@@ -680,7 +681,7 @@ where
 {
     fn describe(&self) -> Description {
         Description {
-            kind: Kind::Command,
+            kind: InputKind::Command,
             schema: T::SCHEMA,
             answer: R::SCHEMA,
         }

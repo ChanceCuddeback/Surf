@@ -80,7 +80,7 @@ pub struct Cell {
 
 /// Whether a track can answer for a [`Cell`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
+pub enum Readiness {
     /// Newer samples are needed first.
     Waiting,
     /// The value is known.
@@ -97,13 +97,13 @@ pub trait Track {
     type Value;
 
     /// Whether `cell` can be answered with the samples received so far.
-    fn status(&self, cell: &Cell) -> Status;
+    fn status(&self, cell: &Cell) -> Readiness;
 
-    /// Waits for more data. Called only while [`Status::Waiting`]. Cancel safe.
+    /// Waits for more data. Called only while [`Readiness::Waiting`]. Cancel safe.
     async fn pull(&mut self, cell: &Cell);
 
     /// The value for `cell`, and the largest timing error of the samples behind it. Called
-    /// only when [`Status::Ready`]. `None` means the samples do not determine a value,
+    /// only when [`Readiness::Ready`]. `None` means the samples do not determine a value,
     /// and the row is skipped.
     fn value(&self, cell: &Cell) -> Option<(Self::Value, TimeError)>;
 }
@@ -171,12 +171,12 @@ impl<T: Interpolate, S: Source<Item = Sample<T>>> Point<S, T> {
 impl<T: Interpolate, S: Source<Item = Sample<T>>> Track for Point<S, T> {
     type Value = T;
 
-    fn status(&self, cell: &Cell) -> Status {
+    fn status(&self, cell: &Cell) -> Readiness {
         match &self.0.after {
-            None => Status::Waiting,
-            Some(after) if after.at < cell.at => Status::Waiting,
-            Some(after) if after.at == cell.at || self.0.segment().is_some() => Status::Ready,
-            Some(after) => Status::SkipTo(after.at),
+            None => Readiness::Waiting,
+            Some(after) if after.at < cell.at => Readiness::Waiting,
+            Some(after) if after.at == cell.at || self.0.segment().is_some() => Readiness::Ready,
+            Some(after) => Readiness::SkipTo(after.at),
         }
     }
 
@@ -277,22 +277,22 @@ impl<T: Linear, S: Source<Item = Sample<T>>> Averaged<S, T> {
 impl<T: Linear, S: Source<Item = Sample<T>>> Track for Averaged<S, T> {
     type Value = T;
 
-    fn status(&self, cell: &Cell) -> Status {
+    fn status(&self, cell: &Cell) -> Readiness {
         let Some(after) = &self.bracket.after else {
-            return Status::Waiting;
+            return Readiness::Waiting;
         };
         if after.at <= cell.start {
-            return Status::Waiting;
+            return Readiness::Waiting;
         }
         // The newest segment reaches into this cell, so it has to be usable.
         if self.bracket.segment().is_none() {
             // The next possible cell starts at `after`, so its middle is half a cell later.
-            return Status::SkipTo(after.at + (cell.at - cell.start));
+            return Readiness::SkipTo(after.at + (cell.at - cell.start));
         }
         if after.at < cell.end {
-            Status::Waiting
+            Readiness::Waiting
         } else {
-            Status::Ready
+            Readiness::Ready
         }
     }
 
@@ -314,8 +314,8 @@ macro_rules! tuple {
         impl<$($track: Track),+> Track for ($($track,)+) {
             type Value = ($($track::Value,)+);
 
-            fn status(&self, cell: &Cell) -> Status {
-                let mut all = Status::Ready;
+            fn status(&self, cell: &Cell) -> Readiness {
+                let mut all = Readiness::Ready;
                 $(all = all.and(self.$i.status(cell));)+
                 all
             }
@@ -325,7 +325,7 @@ macro_rules! tuple {
             #[expect(non_snake_case, reason = "the type parameters also name the variables")]
             async fn pull(&mut self, cell: &Cell) {
                 $(let mut $track = pin!(async {
-                    if self.$i.status(cell) == Status::Waiting {
+                    if self.$i.status(cell) == Readiness::Waiting {
                         self.$i.pull(cell).await
                     } else {
                         pending().await
@@ -360,7 +360,7 @@ tuple!(A 0, B 1, C 2, D 3);
 tuple!(A 0, B 1, C 2, D 3, E 4);
 tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
 
-impl Status {
+impl Readiness {
     /// Combines two tracks. Skipping wins, since waiting cannot rescue the cell.
     fn and(self, other: Self) -> Self {
         match (self, other) {
@@ -382,7 +382,7 @@ impl Status {
 /// taken at the row's time, give or take that much.
 ///
 /// Cancel safe, so it can go inside [`Merge`](crate::Merge) or a
-/// [`Watchdog`](crate::time::Watchdog). Use a watchdog if a dead sensor matters:
+/// [`Timeout`](crate::time::Timeout). Use one if a dead sensor matters:
 /// without data from every track there are no rows.
 #[derive(Debug)]
 pub struct Align<T> {
@@ -426,15 +426,15 @@ impl<T: Track> Source for Align<T> {
         loop {
             let cell = self.cell();
             match self.tracks.status(&cell) {
-                Status::Waiting => self.tracks.pull(&cell).await,
-                Status::Ready => {
+                Readiness::Waiting => self.tracks.pull(&cell).await,
+                Readiness::Ready => {
                     self.index += 1;
                     if let Some((value, timing)) = self.tracks.value(&cell) {
                         return Sample::new(cell.at, value).give_or_take(timing);
                     }
                 }
                 // Jump over the gap in one go, however long it was.
-                Status::SkipTo(at) => {
+                Readiness::SkipTo(at) => {
                     let first = at.as_ticks().div_ceil(self.period.as_ticks());
                     self.index = first.max(self.index + 1);
                 }

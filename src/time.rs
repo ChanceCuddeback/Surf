@@ -80,12 +80,12 @@ impl Source for Ticks {
     }
 }
 
-/// What a [`Watchdog`] saw.
+/// What a [`Timeout`] saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "stream", derive(postcard_schema::Schema))]
-pub enum Watched<T> {
+pub enum Heard<T> {
     /// An item arrived in time.
     Item(T),
     /// Nothing arrived for a whole limit. Repeats once per limit until it does.
@@ -96,13 +96,13 @@ pub enum Watched<T> {
 ///
 /// The inner source must be cancel safe. See [`Source`].
 #[derive(Debug)]
-pub struct Watchdog<S> {
+pub struct Timeout<S> {
     source: S,
     limit: Duration,
     deadline: Instant,
 }
 
-impl<S: Source> Watchdog<S> {
+impl<S: Source> Timeout<S> {
     /// Expects an item from `source` at least once per `limit`, starting now.
     pub fn new(source: S, limit: Duration) -> Self {
         Self {
@@ -113,14 +113,14 @@ impl<S: Source> Watchdog<S> {
     }
 }
 
-impl<S: Source> Source for Watchdog<S> {
-    type Item = Watched<S::Item>;
+impl<S: Source> Source for Timeout<S> {
+    type Item = Heard<S::Item>;
 
     async fn next(&mut self) -> Self::Item {
         // The deadline lives in `self` so that cancelling `next` does not extend it.
         let watched = match with_deadline(self.deadline, self.source.next()).await {
-            Ok(item) => Watched::Item(item),
-            Err(_) => Watched::Silent,
+            Ok(item) => Heard::Item(item),
+            Err(_) => Heard::Silent,
         };
         self.deadline = Instant::now() + self.limit;
         watched

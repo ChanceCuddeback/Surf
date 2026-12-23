@@ -24,7 +24,7 @@ use postcard_schema::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    CHECK, CONTROL, Event, FORMAT, HEAD, Input, Kind, Outcome, RECORD_HEAD, Request, Value,
+    CHECK, CONTROL, Event, FORMAT, HEAD, Input, InputKind, Outcome, RECORD_HEAD, Request, Value,
     inbox::Envelope,
 };
 use crate::{
@@ -321,7 +321,7 @@ pub enum Mismatch {
     /// One is a setting and the other one a command.
     Kind {
         /// What the device says.
-        device: Kind,
+        device: InputKind,
     },
     /// The values have another type.
     Type {
@@ -348,8 +348,8 @@ impl fmt::Display for Difference {
             Mismatch::Missing => write!(f, "{name}: the device does not have it"),
             Mismatch::Kind { device } => {
                 let (device, program) = match device {
-                    Kind::Setting => ("setting", "command"),
-                    Kind::Command => ("command", "setting"),
+                    InputKind::Setting => ("setting", "command"),
+                    InputKind::Command => ("command", "setting"),
                 };
                 write!(
                     f,
@@ -542,9 +542,9 @@ impl Remote {
             Some(Mismatch::Answer { device, program })
         };
         let kind = match definition.kind {
-            def::Kind::Stream | def::Kind::State => None,
-            def::Kind::Setting => Some(Kind::Setting),
-            def::Kind::Command => Some(Kind::Command),
+            def::MessageKind::Stream | def::MessageKind::State => None,
+            def::MessageKind::Setting => Some(InputKind::Setting),
+            def::MessageKind::Command => Some(InputKind::Command),
         };
         let what = if let Some(kind) = kind {
             match self.inputs.get(definition.name) {
@@ -579,7 +579,7 @@ impl Remote {
         clippy::needless_pass_by_value,
         reason = "`to` is a type without data, so `&` would only be noise"
     )]
-    pub fn send<D: def::Input>(
+    pub fn send<D: def::ToDevice>(
         &mut self,
         to: D,
         value: &D::Value,
@@ -622,7 +622,7 @@ impl Remote {
         let receipt = self.receipts;
         let line = self.lines.entry(input.number).or_default();
         line.answer = Some(input.answer.clone());
-        if input.kind == Kind::Setting {
+        if input.kind == InputKind::Setting {
             for old in line.letters.drain(..) {
                 let answer = old.give_up(Refusal::Replaced);
                 self.answers.push_back((old.receipt, answer));

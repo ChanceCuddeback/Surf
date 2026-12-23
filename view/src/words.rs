@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, bail, ensure};
 use serde_json::Value as Json;
-use surf::link::{Input, Kind, Value};
+use surf::link::{Input, InputKind, Value};
 use surf::postcard::to_allocvec;
 use surf::postcard_schema::schema::owned::{
     OwnedDataModelType as Ty, OwnedDataModelVariant as Variant, OwnedNamedType, OwnedNamedValue,
@@ -194,8 +194,8 @@ pub fn describe(value: &Value) -> String {
 #[must_use]
 pub fn describe_input(input: &Input) -> String {
     let kind = match input.kind {
-        Kind::Setting => "setting",
-        Kind::Command => "command",
+        InputKind::Setting => "setting",
+        InputKind::Command => "command",
     };
     let mut text = format!("{} ({kind}): {}", input.name, input.schema);
     if !matches!(input.answer.ty, Ty::Unit) {
