@@ -49,6 +49,24 @@ jobs:
       - run: cargo +1.93 check --locked
       - run: cargo +1.93 check --locked --features std,flash,heatshrink,defmt
 
+  # Needs Espressif's version of Rust, because LLVM's support for this chip is not complete.
+  board:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: boards/esp32-s3-lcd-1.28
+    steps:
+      - uses: actions/checkout@v4
+      - uses: esp-rs/xtensa-toolchain@v1.7
+        with:
+          buildtargets: esp32s3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --release
+      - run: cargo clippy --locked --release --features touch
+      - run: cargo build --locked --release
+
   # Proves the library builds without `std`, for real chips.
   embedded:
     runs-on: ubuntu-latest

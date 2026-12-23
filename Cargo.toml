@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["embedded", "embassy", "timeseries", "sensor", "async"]
 categories = ["embedded", "no-std", "asynchronous"]
 publish = false
-exclude = [".claude", ".github", "demo", "docs", "view"]
+exclude = [".claude", ".github", "boards", "demo", "docs", "view"]
 
 [lib]
 name = "surf"

@@ -136,6 +136,21 @@ fn filters_and_health_replay_exactly() {
     replays_exactly(|| filter().then(Health::<f32, 2>::new(50, 3.0)), &input);
 }
 
+#[cfg(feature = "nalgebra")]
+#[test]
+fn the_attitude_filter_replays_exactly() {
+    use surf::{
+        attitude::{AttitudeFilter, Noise},
+        imu::Imu,
+    };
+
+    let input = signal(3_000).into_iter();
+    let input: Vec<_> = input
+        .map(|s| s.map(|v| Imu::from_dps_and_g([90.0 * v, 20.0, -v], [0.2, v, 0.9])))
+        .collect();
+    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
+}
+
 #[test]
 fn without_its_memory_a_filter_would_not_repeat_itself() {
     // The reason for checkpoints. The same inputs, but starting from nothing.

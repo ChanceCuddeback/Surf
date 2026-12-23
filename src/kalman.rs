@@ -68,8 +68,8 @@
 //! level that the timing allows. (This is known as a Schmidt-Kalman filter.) It costs
 //! extra work only for samples that state an error.
 //!
-//! The state is a plain vector. Orientation in 3D does not fit in one and needs a
-//! different kind of filter.
+//! The state is a plain vector. Orientation in 3D does not fit in one. There is
+//! [`AttitudeFilter`](crate::attitude::AttitudeFilter) for that.
 
 use embassy_time::Instant;
 use nalgebra::{RealField, RowSVector, SMatrix, SVector};
@@ -370,7 +370,7 @@ pub struct Prediction<'a, T, const N: usize> {
 /// The result of [`Prediction::correct`], for a [`SensorModel`] to return.
 #[derive(Clone, Copy, Debug)]
 pub struct Correction<T, const N: usize> {
-    fused: Fused<T, N>,
+    pub(crate) fused: Fused<T, N>,
     /// How the correction changed the state's previous error.
     kept: SMatrix<T, N, N>,
 }
@@ -380,7 +380,19 @@ fn share<T: Real>() -> T {
     real(1.0 / 3.0)
 }
 
-impl<T: Real, const N: usize> Prediction<'_, T, N> {
+impl<'a, T: Real, const N: usize> Prediction<'a, T, N> {
+    /// For a reading whose timestamp is exact, and that is never rejected as a glitch.
+    pub(crate) fn on_time(estimate: &'a Estimate<T, N>) -> Self {
+        Self {
+            estimate,
+            slip: Slip {
+                shift: SVector::zeros(),
+                spread: SMatrix::zeros(),
+            },
+            gate: None,
+        }
+    }
+
     /// The expected state. Linearize around this.
     pub const fn state(&self) -> &SVector<T, N> {
         &self.estimate.mean
@@ -474,7 +486,7 @@ impl<T: Real, const N: usize> Prediction<'_, T, N> {
 }
 
 /// Removes the asymmetry that rounding causes.
-fn symmetric<T: Real, const N: usize>(m: SMatrix<T, N, N>) -> SMatrix<T, N, N> {
+pub(crate) fn symmetric<T: Real, const N: usize>(m: SMatrix<T, N, N>) -> SMatrix<T, N, N> {
     (m + m.transpose()) * real::<T>(0.5)
 }
 
@@ -746,6 +758,9 @@ where
 
 /// Describes the types to a viewer. The matrices are written out column by column.
 #[cfg(feature = "stream")]
+pub(crate) use schema::Numbers;
+
+#[cfg(feature = "stream")]
 mod schema {
     use postcard_schema::{
         Schema,
@@ -755,7 +770,7 @@ mod schema {
     use super::{Estimate, Fused, Verdict};
 
     /// Only stands in for a column.
-    struct Numbers<T, const N: usize>(core::marker::PhantomData<[T; N]>);
+    pub(crate) struct Numbers<T, const N: usize>(core::marker::PhantomData<[T; N]>);
 
     impl<T: Schema, const N: usize> Schema for Numbers<T, N> {
         const SCHEMA: &'static NamedType = &NamedType {
