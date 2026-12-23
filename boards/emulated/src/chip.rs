@@ -110,7 +110,7 @@ impl Sensor for Counting {
         self.0 += 1;
         // Stops for good after a while.
         if self.0 > 50 {
-            core::future::pending().await
+            core::future::pending::<()>().await;
         }
         self.0
     }
@@ -151,12 +151,12 @@ static NUMBERS: Queue<u32, 8> = Queue::new(Overflow::DropOldest);
 fn interrupts_lose_nothing() {
     const ROUNDS: u32 = 200_000;
     let mut rx = NUMBERS.rx();
-    let (mut received, mut last) = (0_u32, None);
+    let (mut received, mut newest) = (0_u32, None);
     let mut take = || {
         let mut any = false;
         while let core::task::Poll::Ready(n) = poll_once(pin!(rx.next())) {
-            assert!(last < Some(n), "{n} came after {last:?}");
-            last = Some(n);
+            assert!(newest < Some(n), "{n} came after {newest:?}");
+            newest = Some(n);
             received += 1;
             any = true;
         }
@@ -299,6 +299,8 @@ fn instructions(what: &str, times: u16, mut work: impl FnMut(u16)) {
 }
 
 fn measure() {
+    static HOP: Broadcast<Sample<f32>, 4, 1> = Broadcast::new(Overflow::Block);
+
     let mut rng = Rng(1);
     let readings: [_; 200] = core::array::from_fn(|i| numbers::imu(i as u16, &mut rng));
     let mut attitude = AttitudeFilter::<f32>::new(Noise::default());
@@ -320,7 +322,6 @@ fn measure() {
             black_box(warning);
         });
     });
-    static HOP: Broadcast<Sample<f32>, 4, 1> = Broadcast::new(Overflow::Block);
     let (mut tx, mut rx) = (HOP.tx(), HOP.rx());
     instructions("a reading through a wave", 200, |i| {
         assert!(poll_once(pin!(tx.put(values[usize::from(i)]))).is_ready());
