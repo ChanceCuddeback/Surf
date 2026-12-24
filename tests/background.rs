@@ -161,8 +161,11 @@ fn others_have_a_turn_between_two_portions() {
     let rider = Background::new(
         INPUT.rx(),
         Slow::new(&times),
-        // An answer can be kept back.
-        |_, n| (n != 4).then_some(n),
+        // An answer can be kept back. This also takes 1 ms, which must not add to that of the last portion.
+        |_, n| {
+            MockDriver::get().advance(ms(1));
+            (n != 4).then_some(n)
+        },
         Collect(&mut answers),
     );
     let other = async {

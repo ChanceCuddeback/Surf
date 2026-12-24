@@ -221,7 +221,10 @@ belong together, in a library that does not depend on Embassy.
    `demo/cartpole`.
 4. A plan that swings the pendulum up, with skeg's `optimize`. `demo/cartpole` has the logic, and the
    emulated chip counts what it costs. **Done.** It only needs the encoders, because skeg's `Mhe` finds
-   the speeds. Still to do: a rider that plans while others go on.
+   the speeds.
+5. Solvers next to a loop with a hard deadline: `Background`, `Follow` and `Meter`. **Done**, see
+   `surf::background`. On the emulated chip, a loop with 1 kHz gives every command on time, whatever the solver
+   does. Still to do: the same on real hardware, and on a second core.
 
 Clock sync stays here, because what it estimates is the timestamps themselves.
 

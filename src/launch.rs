@@ -55,6 +55,9 @@
 ///
 /// It also takes a rider that is [guarded](crate::Rider::guarded_by).
 ///
+/// The spawner can also be a `SendSpawner`, for an executor that runs in an interrupt. Then all parts of the
+/// rider have to be `Send`. See [`background`](crate::background#where-to-run-what) for when that helps.
+///
 /// Your firmware needs `embassy-executor` 0.10 as a direct dependency. Each
 /// `launch!` can run once: a second pass through the same line panics, because
 /// the task's storage is static.

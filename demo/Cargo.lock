@@ -1915,7 +1915,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=dc7c25c5b3a7b28c0ba7bb726aa37f66e42ea33d#dc7c25c5b3a7b28c0ba7bb726aa37f66e42ea33d"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=471b77bc88fd85db6578187373827d09dac5522b#471b77bc88fd85db6578187373827d09dac5522b"
 dependencies = [
  "crc",
  "heapless",
