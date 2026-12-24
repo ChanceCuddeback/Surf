@@ -27,8 +27,8 @@ use crate::{CART, FORCE, STEPS, State};
 
 /// The rail goes this far to both sides, in m.
 ///
-/// Make it shorter than the real one. If the rig is not quite like [`CART`], the plan is wrong by some
-/// centimeters.
+/// Make it shorter than the real one. If the pendulum is 10 to 20 % off from [`CART`], the cart can go up to
+/// 25 cm too far while it swings up.
 pub const RAIL: f64 = 0.4;
 
 /// How long a step of the plan is, in s.
@@ -40,14 +40,14 @@ pub const PLAN_STEP: f32 = 0.025;
 /// How many steps it plans. With 0.4 s in all, it does not see that there is a way up.
 pub const PLAN_STEPS: usize = 30;
 
-/// How many iterations it may take for a plan.
-pub const PLAN_ITERATIONS: u32 = 10;
+/// How much it may compute for a plan, in passes through all steps.
+pub const PLAN_PASSES: u32 = 50;
 
 /// How many readings it goes over again each time.
 pub const WINDOW: usize = 5;
 
-/// How many iterations it may take for a reading.
-pub const WATCH_ITERATIONS: u32 = 5;
+/// How much it may compute for a reading, in passes through the window.
+pub const WATCH_PASSES: u32 = 25;
 
 /// How large the forces are that nobody knows about, in N.
 const PUSH: f64 = 0.3;
@@ -100,7 +100,11 @@ pub type Planner = Mpc<f32, SwingUp, 4, 1, PLAN_STEPS, 2>;
 /// Sets up the planner.
 #[must_use]
 pub fn planner() -> Planner {
-    Mpc::new(SwingUp, PLAN_STEP).with_iterations(PLAN_ITERATIONS)
+    // How much it matters to be off, about the same as in the cost.
+    let (state, force) = (State::new(2.0, 0.04, 2.0, 0.01), Vector1::new(0.02));
+    Mpc::new(SwingUp, PLAN_STEP)
+        .with_passes(PLAN_PASSES)
+        .with_feedback(state, force)
 }
 
 /// The cart as its encoders see it. Neither of them measures a speed.
@@ -145,7 +149,7 @@ pub fn watcher() -> Watcher {
         State::new(0.0, 0.0, core::f32::consts::PI, 0.0),
         Matrix4::from_diagonal(&spread.component_mul(&spread)),
     );
-    Mhe::new(Watched, start).with_iterations(WATCH_ITERATIONS)
+    Mhe::new(Watched, start).with_passes(WATCH_PASSES)
 }
 
 /// Swings up with nothing but the two encoders.

@@ -50,7 +50,7 @@ postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 # The math of filters and controllers.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "fc84e6d518445052cfd18e9257e1da18e29a14ea", default-features = false }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "239db63229ad579c78ea47e6cf5698ea84bec079", default-features = false }
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]

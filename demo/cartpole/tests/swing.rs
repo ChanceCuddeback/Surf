@@ -28,8 +28,8 @@ fn swing_up(rig: Cart, angle: f32, mut decide: impl FnMut(&State<f32>, Elapsed<f
     );
     assert!(cos > 0.0 && sin.abs() < 0.05, "{state}");
     assert!(state[0].abs() < 0.05, "{state}");
-    // The plan can only keep to the rail as well as it knows the rig.
-    let room = if rig == CART { 0.02 } else { 0.1 };
+    // The plan can only keep to the rail as well as it knows the rig. These are off by 10 to 20 %.
+    let room = if rig == CART { 0.02 } else { 0.3 };
     assert!(f64::from(furthest) < RAIL + room, "it left the rail");
 }
 

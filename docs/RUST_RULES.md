@@ -32,7 +32,7 @@ sensors, where a number that is limited to what fits is right.
 | Rules | What we do instead |
 | --- | --- |
 | `async-tokio-*`, `async-spawn-blocking`, `async-joinset-structured`, `test-tokio-async` | Embassy, and `run_until_stalled` with a simulated clock in tests |
-| `api-types-send`, for futures | Riders run on one Embassy executor, so their futures need not be `Send`. Waves can still be shared with interrupts, and `Receiver` and `Remote` can move to other threads. |
+| `api-types-send`, for futures | The traits do not ask for it, because most riders stay on one Embassy executor. The future of a rider is `Send` if its parts are, and an interrupt executor takes it then. `tests/background.rs` makes sure of that for ours. |
 | `mem-*` about the heap, `coll-*` | fixed sizes with `heapless`, except behind the `std` feature |
 | `conc-*`, `test-loom-concurrency` | No threads. Everything shared is behind an Embassy mutex, except for one flag in `run_until_stalled`. |
 | `unsafe-*` | `unsafe_code = "forbid"` |

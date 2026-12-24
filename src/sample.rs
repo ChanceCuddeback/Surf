@@ -111,13 +111,13 @@ impl<T: Interpolate> Sample<T> {
 ///
 /// Logic that moves forward in time has to drop what is older than its last reading. But if that one
 /// had a wrong timestamp from the future, everything after it would look old.
-#[cfg(feature = "nalgebra")]
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(feature = "black-box", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Late(u8);
 
-#[cfg(feature = "nalgebra")]
 impl Late {
+    pub(crate) const NONE: Self = Self(0);
+
     /// So many old readings in a row mean that the last timestamp was wrong, and not these.
     const MOST: u8 = 8;
 
@@ -137,7 +137,6 @@ impl Late {
 }
 
 /// What the filters and controllers of `skeg` want to know about time.
-#[cfg(feature = "nalgebra")]
 pub(crate) fn elapsed<T: FloatCore>(since: Duration, error: TimeError) -> Option<skeg::Elapsed<T>> {
     Some(skeg::Elapsed {
         since_last: seconds(since)?,

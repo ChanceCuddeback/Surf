@@ -14,7 +14,7 @@
 )]
 #![expect(
     async_fn_in_trait,
-    reason = "riders run on one Embassy executor, so their futures need not be `Send`"
+    reason = "that of a rider is `Send` if its parts are, and only an interrupt executor needs it"
 )]
 
 #[cfg(feature = "std")]
@@ -28,6 +28,7 @@ struct Guide;
 pub mod align;
 #[cfg(feature = "nalgebra")]
 pub mod attitude;
+pub mod background;
 #[cfg(feature = "black-box")]
 pub mod black_box;
 #[cfg(feature = "stream")]
@@ -56,6 +57,7 @@ pub mod lidar;
 #[cfg(feature = "stream")]
 pub mod link;
 mod merge;
+mod meter;
 #[cfg(feature = "black-box")]
 mod narrow;
 mod opaque;
