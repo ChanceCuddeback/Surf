@@ -88,7 +88,7 @@ mod chip {
         Fine,
         /// Each portion blocks the processor for 20 ms.
         Slow,
-        /// The first portion blocks it for half a second.
+        /// The first portion blocks it for 300 ms. A plan is good for 400 ms, so it expires before the next.
         Stuck,
         /// It gets a state at which all numbers overflow.
         Nonsense,
@@ -145,7 +145,7 @@ mod chip {
             let is_first = core::mem::replace(&mut self.is_first, false);
             match mood() {
                 Mood::Slow => block(Duration::from_millis(20)),
-                Mood::Stuck if is_first => block(Duration::from_millis(500)),
+                Mood::Stuck if is_first => block(Duration::from_millis(300)),
                 Mood::Endless => {
                     block(Duration::from_millis(1));
                     return Poll::Pending;
