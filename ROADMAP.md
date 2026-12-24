@@ -220,8 +220,8 @@ belong together, in a library that does not depend on Embassy.
 3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see
    `demo/cartpole`.
 4. A plan that swings the pendulum up, with skeg's `optimize`. `demo/cartpole` has the logic, and the
-   emulated chip counts what it costs. **Done.** Still to do: a rider that plans while others go on, and
-   an estimate of the whole state for it.
+   emulated chip counts what it costs. **Done.** It only needs the encoders, because skeg's `Mhe` finds
+   the speeds. Still to do: a rider that plans while others go on.
 
 Clock sync stays here, because what it estimates is the timestamps themselves.
 
