@@ -1,8 +1,16 @@
 name: CI
 
+# Once for each commit. Without the branches, a commit in a pull request would run everything twice.
 on:
   push:
+    branches: [main, dev]
   pull_request:
+  workflow_dispatch:
+
+# A new commit makes the run for the last one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
