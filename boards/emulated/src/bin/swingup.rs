@@ -33,6 +33,8 @@ mod chip {
 
     #[embassy_executor::main]
     async fn main(spawner: Spawner) {
+        // There is only this one task.
+        let _ = spawner;
         let Some(chip) = cortex_m::Peripherals::take() else {
             panic!("somebody else has the timer");
         };
