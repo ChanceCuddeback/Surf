@@ -151,7 +151,7 @@ launch!(spawner, fuse = Rider::new(
 ## Controlling something
 
 `control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg),
-such as a PID, an LQR or an LQG:
+such as a PID, an LQR, an LQG or a planner (MPC):
 
 ```rust,ignore
 let gains = Gains { proportional: 8.0, integral: 0.5, derivative: 0.0 };

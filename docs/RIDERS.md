@@ -233,7 +233,7 @@ They are riders here.
 
 | Logic | Takes → gives | How it works |
 |---|---|---|
-| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command | Runs any controller from `surf::skeg`, such as `Pid`, `StateFeedback` (LQR), `Lqg` or `ExtremumSeeker`, and tells it how much time has passed. No command for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
+| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command | Runs any controller from `surf::skeg`, such as `Pid`, `StateFeedback` (LQR), `Lqg`, `Mpc` or `ExtremumSeeker`, and tells it how much time has passed. No command for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
 
 ### Preparing data for a link
 

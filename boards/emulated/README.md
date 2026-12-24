@@ -14,6 +14,9 @@ cargo test # the computer's half: the same numbers
 cart, with the riders of `demo/cartpole`. That is what a program for a real board would look like: it starts
 a clock, launches the riders, and reports.
 
+`--bin swingup` swings the pendulum up from hanging down, by planning ahead, and counts what a plan costs.
+The simulated world waits for each plan.
+
 ## What it shows
 
 - **Interrupts.** One strikes 10 000 times per second, at any instruction. It fills a wave while a
@@ -36,9 +39,12 @@ Counted in December 2026 with Rust 1.100, optimized for speed. CI prints the pre
 | `RollingMean` with 16 readings | 314 | |
 | `Checks` with a window of 64 | 730 | 488 |
 | through a wave | 152 | 168 for 4 readings |
+| a plan of 30 steps for a pendulum on a cart | 709 000, and 1 918 000 at most | 2 872 |
 
 So 200 readings per second in the `AttitudeFilter` are about 2 million instructions per second. That
 is roughly 3 to 7 % of a chip with 64 MHz.
+
+The plan has to be ready every 25 ms, so the longest one needs a chip with roughly 80 to 150 MHz.
 
 ## What it does not show
 
