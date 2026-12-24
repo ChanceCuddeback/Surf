@@ -1,16 +1,16 @@
 //! The calibration, checked against simulated sensors whose errors are known.
-#![cfg(feature = "nalgebra")]
 
 use std::f64::consts::TAU;
 
-use embassy_time::{Duration, Instant};
+use embassy_time::Instant;
+use motion::{
+    Calibrate, Compensate, Leveler, Start,
+    attitude::{AttitudeFilter, Noise},
+    imu::{Calibrated, Calibration, Calibrator, Failure, GRAVITY, Imu, Poses, Progress, Side},
+};
 use surf::{
     Either, Ride, Sample,
-    attitude::{AttitudeFilter, Noise},
-    imu::{
-        Calibrated, Calibration, Calibrator, Compensate, Failure, GRAVITY, Imu, Poses, Progress,
-        Side, Start,
-    },
+    control::Timed,
     nalgebra::{Matrix3, Vector3},
 };
 
@@ -88,7 +88,7 @@ impl Bench {
         Sample::new(Instant::from_micros(self.micros), value)
     }
 
-    fn start(&self, calibrator: &mut Calibrator<f64>) -> Progress<f64> {
+    fn start(&self, calibrator: &mut Calibrate<f64>) -> Progress<f64> {
         let start = Sample::new(Instant::from_micros(self.micros), Start);
         calibrator.ride(Either::Second(start)).unwrap().value
     }
@@ -97,7 +97,7 @@ impl Bench {
     /// the calibrator says.
     fn hold(
         &mut self,
-        calibrator: &mut Calibrator<f64>,
+        calibrator: &mut Calibrate<f64>,
         up: Vector3<f64>,
         seconds: f64,
     ) -> Vec<Progress<f64>> {
@@ -118,7 +118,7 @@ impl Bench {
     /// Goes through positions, and returns the last thing that the calibrator says.
     fn go_through(
         &mut self,
-        calibrator: &mut Calibrator<f64>,
+        calibrator: &mut Calibrate<f64>,
         ups: &[Vector3<f64>],
     ) -> Progress<f64> {
         let mut last = self.start(calibrator);
@@ -211,7 +211,8 @@ fn the_claimed_uncertainty_is_the_real_one() {
         for seed in seeds.take(runs) {
             let mut bench = Bench::new(seed);
             bench.disturbed = disturbed;
-            let mut calibrator = Calibrator::new().with_poses(poses).with_noise(disturbed);
+            let mut calibrator =
+                Calibrate::new(Calibrator::new().with_poses(poses).with_noise(disturbed));
             let mut ups = bench.sides();
             if every_edge {
                 ups.extend(edges());
@@ -271,7 +272,7 @@ fn it_leaves_as_little_tilt_as_documented() {
             let mut ups = bench.sides();
             // Mix them, so that the first few differ in all directions.
             ups.extend((0..poses - 6).map(|i| edges()[i * 5 % 12]));
-            let mut calibrator = Calibrator::new().with_poses(poses);
+            let mut calibrator = Calibrate::new(Calibrator::new().with_poses(poses));
             let found = done(bench.go_through(&mut calibrator, &ups));
             left.push(bench.worst_tilt(&found.calibration));
             before.push(bench.worst_tilt(&Calibration::none()));
@@ -302,7 +303,7 @@ fn waiting(progress: Option<&Progress<f64>>) -> Poses {
 #[test]
 fn it_guides_through_the_sides_in_any_order() {
     let mut bench = cheap(1);
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     // Nothing happens before the start.
     assert_eq!(bench.hold(&mut calibrator, Vector3::z(), 2.0), NOTHING);
 
@@ -337,7 +338,7 @@ fn it_guides_through_the_sides_in_any_order() {
 #[test]
 fn there_is_always_room_for_the_sides() {
     let mut bench = cheap(2);
-    let mut calibrator = Calibrator::new().with_patience(Duration::from_secs(3600));
+    let mut calibrator = Calibrate::new(Calibrator::new().with_patience(3600.0));
     // More different positions than there is room for, and never the last side.
     let mut ups: Vec<_> = (0..600).map(|i| on_a_sphere(i, 600)).collect();
     ups.retain(|up| up.z > -0.6);
@@ -352,7 +353,7 @@ fn there_is_always_room_for_the_sides() {
 #[test]
 fn it_waits_only_so_long() {
     let mut bench = cheap(3);
-    let mut calibrator = Calibrator::new().with_patience(Duration::from_secs(10));
+    let mut calibrator = Calibrate::new(Calibrator::new().with_patience(10.0));
     bench.start(&mut calibrator);
     // Each new position gives it patience again.
     for side in [Side::XUp, Side::YUp, Side::ZUp] {
@@ -367,7 +368,7 @@ fn it_waits_only_so_long() {
 #[test]
 fn starting_again_forgets_what_was_there() {
     let mut bench = cheap(4);
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     let sides = bench.sides();
     assert_eq!(
         waiting(Some(&bench.go_through(&mut calibrator, &sides[..4]))).taken,
@@ -383,7 +384,7 @@ fn a_device_that_turns_is_refused() {
     // position.
     let mut bench = cheap(5);
     let gyro_offset = bench.truth.gyro_offset;
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     let mut last = bench.start(&mut calibrator);
     let sides = bench.sides();
     for (i, up) in sides.iter().enumerate() {
@@ -409,7 +410,7 @@ fn a_device_that_turns_is_refused() {
 #[test]
 fn a_device_on_a_turntable_is_not_still() {
     let mut bench = cheap(9);
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     bench.start(&mut calibrator);
     bench.truth.gyro_offset = Vector3::new(0.0, 0.0, 0.5);
     assert_eq!(bench.hold(&mut calibrator, Vector3::z(), 3.0), NOTHING);
@@ -420,7 +421,7 @@ fn bad_measurements_change_little() {
     // If the positions say nothing, what is known about sensors in general remains.
     let mut bench = cheap(10);
     let sides = bench.sides();
-    let mut calibrator = Calibrator::new().with_noise(100.0);
+    let mut calibrator = Calibrate::new(Calibrator::new().with_noise(100.0));
     let found = done(bench.go_through(&mut calibrator, &sides));
     let numbers = numbers(&found.calibration);
     assert!(numbers[..3].iter().all(|offset| offset.abs() < 0.03));
@@ -437,7 +438,7 @@ fn a_push_is_noticed_if_there_are_enough_positions() {
             let mut bench = cheap(seed);
             let mut ups = bench.sides();
             ups.extend(edges());
-            let mut calibrator = Calibrator::new().with_poses(poses);
+            let mut calibrator = Calibrate::new(Calibrator::new().with_poses(poses));
             let mut last = bench.start(&mut calibrator);
             for (i, up) in ups[..poses].iter().enumerate() {
                 // As if gravity were 8 % stronger in one of them.
@@ -460,7 +461,7 @@ fn a_push_is_noticed_if_there_are_enough_positions() {
 #[test]
 fn readings_that_make_no_sense_start_the_position_over() {
     let mut bench = cheap(6);
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     bench.start(&mut calibrator);
     let level = Imu {
         gyro: Vector3::zeros(),
@@ -503,8 +504,8 @@ fn single_precision_gives_the_same() {
         let mut bench = cheap(seed);
         let mut ups = bench.sides();
         ups.extend(edges());
-        let mut double = Calibrator::<f64>::new().with_poses(18);
-        let mut single = Calibrator::<f32>::new().with_poses(18);
+        let mut double = Calibrate::new(Calibrator::<f64>::new().with_poses(18));
+        let mut single = Calibrate::new(Calibrator::<f32>::new().with_poses(18));
         let start = Sample::new(Instant::from_micros(0), Start);
         double.ride(Either::Second(start));
         single.ride(Either::Second(start));
@@ -538,9 +539,9 @@ fn single_precision_gives_the_same() {
 fn a_whole_pipeline_finds_up_after_a_calibration() {
     let mut bench = cheap(8);
     bench.truth.accel_offset = Vector3::new(0.8, -0.6, 0.3);
-    let mut calibrator = Calibrator::new();
+    let mut calibrator = Calibrate::new(Calibrator::new());
     let mut compensate = Compensate::new(Calibration::none());
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Leveler::new(Timed::new(AttitudeFilter::new(Noise::default())));
 
     let up = Vector3::new(0.3, -0.2, 0.93).normalize();
     let still = Imu {
@@ -550,7 +551,7 @@ fn a_whole_pipeline_finds_up_after_a_calibration() {
     let tilt_after = |seconds: u32,
                       bench: &mut Bench,
                       compensate: &mut Compensate<f64>,
-                      filter: &mut AttitudeFilter<f64>| {
+                      filter: &mut Leveler<f64>| {
         let mut last = None;
         for _ in 0..seconds * 100 {
             let raw = bench.reads(still);
@@ -591,7 +592,6 @@ fn only_what_a_real_sensor_needs_is_plausible() {
     }
 }
 
-#[cfg(feature = "black-box")]
 mod kept {
     use super::*;
 

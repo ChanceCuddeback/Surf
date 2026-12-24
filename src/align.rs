@@ -38,7 +38,7 @@
 //!   into false slow trends. [`Averaged`] prevents most of that.
 //!
 //! Rows are for logic that compares sensors at one instant. To estimate a state from
-//! noisy sensors, give the `kalman` module the raw readings instead.
+//! noisy sensors, give a Kalman filter the raw readings instead.
 //!
 //! # What it needs from you
 //!

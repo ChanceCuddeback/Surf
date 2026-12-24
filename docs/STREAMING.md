@@ -102,11 +102,12 @@ Also good for values that repeat. It hardly shrinks noisy readings.
 512 bytes. The viewer puts them together.
 
 ```rust
-launch!(spawner, scan = Rider::new(
-    BEAMS.rx(),
-    Scanner::<100>::new(0.001),                          // ranges in mm
-    LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
-));
+let mut scan = Scan::<100>::new(0.001, turn);                     // ranges in mm
+for beam in beams {
+    scan.push(beam);
+}
+let scan = Sample::new(start, scan.with_duration(duration));
+LINK.tx("robot/lidar").with(Scan::<100>::CODEC).send(&scan);
 LINK.tx("robot").send(&Sample::new(now, Pose::from(isometry)));   // say, 50 times per second
 ```
 
@@ -118,7 +119,7 @@ as `robot/mount` once, and the scans as `robot/mount/lidar`.
 moves 10 cm meanwhile. So the viewer calculates where the robot was at each point, from the
 poses before and after. In the demo, 95% of the points are then within 17 mm of the
 true walls, with 10 mm of noise per range. With one position per turn it would be 128 mm.
-On the device, `Scan::positions` does the same from speed and turning.
+On the device, `demo/robot` does the same from speed and turning. It also has a rider that collects the beams.
 
 This is only as good as the timestamps and poses. If the poses drift, so does the picture.
 

@@ -4,12 +4,15 @@ use std::pin::pin;
 
 use crabsurf_view::{Canvas, Image, Painter};
 use embassy_time::{Duration, Instant};
+use robot::{Scanner, Twist};
+use skeg::{
+    health::{Condition, Report},
+    kalman::{Estimate, Fused, Verdict},
+};
 use surf::{
     Sample, Uncertain,
     camera::{Pixels, Shot, Strip},
-    health::{Condition, Report},
-    kalman::{Estimate, Fused, Verdict},
-    lidar::{Beam, Cloud, Pose, Scan, Scanner, Twist},
+    lidar::{Beam, Cloud, Pose, Scan},
     link::{Event, Link, Receiver, Setting, State},
     nalgebra::{Isometry3, Matrix2, Translation3, UnitQuaternion, Vector2, Vector3},
     ops::Crossing,

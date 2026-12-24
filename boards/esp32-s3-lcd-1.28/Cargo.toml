@@ -15,8 +15,7 @@ publish = false
 touch = []
 
 [dependencies]
-# With `black-box`, a calibration can be turned into bytes.
-crabsurf = { path = "../..", features = ["black-box"] }
+crabsurf = { path = "../.." }
 display-interface = "0.5"
 embassy-executor = "0.10"
 embassy-time = "0.5"
@@ -29,6 +28,7 @@ esp-rtos = { version = "0.5", features = ["embassy", "esp32s3"] }
 gc9a01-rs = { version = "0.5", default-features = false, features = ["async"] }
 horizon = { path = "../../demo/horizon" }
 log = "0.4"
+motion = { path = "../../demo/motion" }
 qmi8658 = { version = "0.2", features = ["async"] }
 static_cell = "2"
 

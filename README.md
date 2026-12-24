@@ -15,6 +15,10 @@ crabsurf keeps them apart. Each one is a **rider**, and riders only meet through
                                 └─────────────▶ store  ──▶ flash
 ```
 
+It moves data, and that is all it does. Control and estimation are in
+[Skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg), and Surf runs any of it. Models and drivers of
+particular sensors are up to your project.
+
 > **Status:** early. The API will change, and it has not run on real hardware yet.
 
 ## A rider is three injected parts
@@ -119,8 +123,9 @@ and it starts over by itself when a sensor restarts.
 
 ## Fusing sensors
 
-`Kalman` combines noisy sensors into one estimate and says how sure it is. You inject
-how the state moves and what each sensor measures:
+A Kalman filter combines noisy sensors into one estimate and says how sure it is.
+[Skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) has one, and `control::Timed` tells it when each
+reading was taken. You inject how the state moves and what each sensor measures:
 
 ```rust,ignore
 // State: height in m and climb rate in m/s.
@@ -133,7 +138,7 @@ let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 100.0);
 
 launch!(spawner, fuse = Rider::new(
     InOrder::new(BARO.rx(), CLIMB.rx()),
-    Kalman::new(motion, sensors, start).with_gate(4.0),  // ignore glitches
+    Timed::new(Kalman::new(motion, sensors, start).with_gate(4.0)), // ignore glitches
     STATE.tx(),                                          // read by several riders
 ));
 ```
@@ -150,8 +155,7 @@ launch!(spawner, fuse = Rider::new(
 
 ## Controlling something
 
-`control::Timed` runs any controller from [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg),
-such as a PID, an LQR, an LQG or a planner (MPC):
+`control::Timed` runs controllers in the same way, such as a PID, an LQR, an LQG or a planner (MPC):
 
 ```rust,ignore
 let gains = Gains { proportional: 8.0, integral: 0.5, derivative: 0.0 };
@@ -165,7 +169,8 @@ launch!(spawner, control = Rider::new(
 ```
 
 The division of labor: skeg does the math and has no clock. crabsurf has the timestamps, moves the
-data, records it, and switches things off. See `surf::control`.
+data, records it, and switches things off. See `surf::control`. Add `skeg` to your `Cargo.toml` in the version that Surf
+uses, see [its own](Cargo.toml).
 
 ### When a computation takes long
 
@@ -423,15 +428,13 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Several inputs** as they arrive through `Merge`, sorted by timestamp through
   `InOrder`, or on one timeline through `Align`.
 - **Clock sync** with a hard error bound through `Synced`.
-- **Sensor fusion** with an honest uncertainty through `Kalman`, and `Health` to watch the
-  sensors.
-- **3D orientation** from a gyroscope and an accelerometer through `AttitudeFilter`, and a guided
-  calibration of both through `Calibrator` and `Compensate`.
+- **Filters and controllers** of [Skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) as riders, through
+  `Timed`: Kalman filters, PID, LQR, planners and more.
 - **Checks on every rider** through `watched`: range, jumps, intervals, spread, median shift and
   more, each one only if you want it.
 - **Messages to the device** through `Setting` and `Commands`.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
-- **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
+- **Laser scanners** in 2D and 3D through `lidar`. The viewer corrects them for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
 - **Slow computations** through `Background` and `Follow`, next to a loop that must never be late, and a
   `Meter` that shows how late it ever was.
@@ -451,9 +454,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   not promise which task starts first, so do not rely on the very first sample.
 - A sink that blocks delays only its own rider. Give slow storage its own rider
   and a wave deep enough to cover the stall.
-- `Synced` uses `f64`, which most microcontrollers compute in software. `Kalman` works
-  with `f32`, but multiplies many matrices per reading, and so does `AttitudeFilter`. None of them
-  has been measured on real chips yet.
+- `Synced` uses `f64`, which most microcontrollers compute in software. It has not been measured on real
+  chips yet.
 - Operators need `f32` or `f64`. Fixed-point is not supported yet.
 
 ## Roadmap

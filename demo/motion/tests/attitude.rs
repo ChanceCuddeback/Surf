@@ -1,13 +1,15 @@
 //! The attitude filter, checked against simulated boards whose true orientation is known.
-#![cfg(feature = "nalgebra")]
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use embassy_time::{Duration, Instant};
-use surf::{
-    Ride, Sample,
+use motion::{
     attitude::{Attitude, AttitudeFilter, Brief, Noise},
     imu::{GRAVITY, Imu},
+};
+use surf::{
+    Ride, Sample,
+    control::Timed,
     nalgebra::{Matrix3, Vector3, Vector6},
 };
 
@@ -173,7 +175,7 @@ fn the_first_reading_says_where_up_is() {
         // Upside down.
         ([0.0, 0.0, -GRAVITY], 180.0, 0.0),
     ] {
-        let mut filter = AttitudeFilter::new(Noise::default());
+        let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
         let seen = filter.ride(Sample::new(at(0), reading([0.0; 3], accel)));
         let seen = seen.unwrap().value;
         let up = Vector3::from(accel) / GRAVITY;
@@ -195,7 +197,7 @@ fn it_turns_the_way_the_gyroscope_says() {
         ..Noise::default()
     };
     let quarter = |rate: [f64; 3]| {
-        let mut filter = AttitudeFilter::new(blind).with_bias(Vector3::zeros(), 1e-9);
+        let mut filter = Timed::new(AttitudeFilter::new(blind).with_bias(Vector3::zeros(), 1e-9));
         let mut last = None;
         for i in 0..=100 {
             let sample = Sample::new(at(i * 10_000), reading(rate, [0.0, 0.0, GRAVITY]));
@@ -241,7 +243,7 @@ fn the_claimed_uncertainty_is_the_real_one() {
     let (mut tilt, mut yaw) = ([0.0; 7], [0.0; 7]);
     for seed in 0..runs {
         let mut world = World::new(seed, noise, 0.05);
-        let mut filter = AttitudeFilter::new(noise).with_bias(Vector3::zeros(), 0.05);
+        let mut filter = Timed::new(AttitudeFilter::new(noise).with_bias(Vector3::zeros(), 0.05));
         let mut next = 0;
         for i in 0..1250 {
             // Uneven steps, as in real life. The yaw is measured from the first reading, so the
@@ -296,7 +298,7 @@ const STILL: fn(f64) -> Vector3<f64> = |_| Vector3::new(0.0, 0.0, 0.0);
 fn it_learns_the_bias_it_can_see_and_admits_the_rest() {
     let mut world = World::new(5, real_chip(), 0.0);
     world.bias = Vector3::new(0.08, -0.05, 0.06);
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let mut seen = None;
     for _ in 0..200 * 60 {
         seen = filter.ride(world.after(5_000, STILL, Vector3::zeros()));
@@ -343,7 +345,8 @@ fn after_a_moment(rate: impl Fn(f64) -> Vector3<f64>) -> impl Fn(f64) -> Vector3
 /// is still for the first 3 seconds. The gyroscope is known to `sigma`, in rad/s.
 fn worst(seed: u64, sigma: f64, push: impl Fn(f64) -> Vector3<f64>) -> f64 {
     let mut world = World::new(seed, real_chip(), sigma);
-    let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), sigma);
+    let mut filter =
+        Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), sigma));
     let mut worst = 0.0_f64;
     for i in 0..200 * 60 {
         let t = world.micros as f64 * 1e-6;
@@ -381,7 +384,7 @@ fn shaking_does_little_and_speeding_up_does_a_lot() {
 fn a_push_from_nowhere_is_mostly_ignored() {
     // A car that speeds up. The accelerometer is off by 6 degrees all that time.
     let mut world = World::new(5, real_chip(), 0.01);
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let mut errors = vec![];
     for i in 0..200 * 80 {
         let pushed = (200 * 60..200 * 70).contains(&i);
@@ -400,7 +403,8 @@ fn a_push_from_nowhere_is_mostly_ignored() {
 fn a_steady_turn_is_not_an_offset() {
     // On a turntable, both sensors read the same all the time.
     let mut world = World::new(6, real_chip(), 0.0);
-    let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.01);
+    let mut filter =
+        Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.01));
     // Tilted, so that all axes turn.
     for _ in 0..200 {
         let tip = |_| Vector3::new(0.7, 0.0, 0.0);
@@ -420,7 +424,8 @@ fn a_steady_turn_is_not_an_offset() {
 fn it_claims_the_same_at_any_sample_rate() {
     let claimed = |hz: u64| {
         let swing = Swing::irregular(3, Vector3::new(0.0, 0.0, -0.1), (2.0, 1e9));
-        let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.01);
+        let mut filter =
+            Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.01));
         let mut last = None;
         let mut rng = Rng::new(1);
         for i in 0..hz * 30 {
@@ -501,7 +506,7 @@ struct Score {
 fn follow(swing: &Swing, seed: u64) -> Score {
     let mut rng = Rng::new(seed + 1000);
     let bias = rng.vector(0.02);
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let (mut square, mut ratio, mut last) = (0.0, 0.0, None);
     for i in 0..200 * 120_u64 {
         let (up, mut reading) = swing.at(i as f64 / 200.0);
@@ -573,7 +578,8 @@ fn after_swinging_it_settles_on_the_table() {
 fn a_wrong_start_is_corrected_within_seconds() {
     // The first reading is taken while something pushes sideways, so it is 27 degrees off.
     let mut world = World::new(3, real_chip(), 0.0);
-    let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001);
+    let mut filter =
+        Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001));
     let push = |i| if i < 20 { 5.0 } else { 0.0 } * Vector3::x();
     let mut errors = vec![];
     for i in 0..200 * 10 {
@@ -590,7 +596,7 @@ fn no_position_is_special() {
     // Loops around each axis pass through straight up, straight down and upside down.
     for axis in [Vector3::x(), Vector3::y(), Vector3::new(0.6, 0.8, 0.0)] {
         let mut world = World::new(9, real_chip(), 0.01);
-        let mut filter = AttitudeFilter::new(Noise::default());
+        let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
         for i in 0..200 * 30 {
             let sample = world.after(5_000, after_a_moment(|_| axis * 2.0), Vector3::zeros());
             let seen = filter.ride(sample).unwrap().value;
@@ -605,7 +611,8 @@ fn no_position_is_special() {
 #[test]
 fn being_upside_down_is_noticed() {
     // It believes to be upright with some certainty, but gravity comes from the other side.
-    let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001);
+    let mut filter =
+        Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001));
     let mut ride = |i: u64, z| {
         let sample = Sample::new(at(i * 5_000), reading([0.0; 3], [0.0, 0.0, z]));
         filter.ride(sample).unwrap().value
@@ -622,7 +629,7 @@ fn being_upside_down_is_noticed() {
 #[test]
 fn it_finds_up_anew_after_a_gap() {
     let mut world = World::new(4, real_chip(), 0.03);
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let mut last = None;
     for _ in 0..200 * 30 {
         last = filter.ride(world.after(5_000, waving, Vector3::zeros()));
@@ -645,7 +652,7 @@ fn it_finds_up_anew_after_a_gap() {
 fn readings_that_make_no_sense_do_no_harm() {
     let good = reading([0.0; 3], [0.0, 0.0, GRAVITY]);
     let nan = f64::NAN;
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let mut ride = |micros, value| filter.ride(Sample::new(at(micros), value));
 
     // Nothing to start with: no gravity, no numbers.
@@ -675,7 +682,7 @@ fn readings_that_make_no_sense_do_no_harm() {
 
 #[test]
 fn two_readings_at_the_same_time_are_fine() {
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     for (micros, rate) in [(0, 0.0), (5_000, 0.1), (5_000, 0.3), (10_000, 0.1)] {
         let value = reading([rate, 0.0, 0.0], [0.0, 0.0, GRAVITY]);
         let seen = filter.ride(Sample::new(at(micros), value)).unwrap().value;
@@ -685,7 +692,7 @@ fn two_readings_at_the_same_time_are_fine() {
     // It must not forget how to judge a swing after that either.
     let claimed = |twice: bool| {
         let swing = Swing::irregular(3, Vector3::new(0.0, 0.0, -0.2), (2.0, 1e9));
-        let mut filter = AttitudeFilter::new(Noise::default());
+        let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
         let mut last = None;
         for i in 0..200 * 10 {
             let sample = Sample::new(at(i * 5_000), swing.at(i as f64 / 200.0).1);
@@ -703,7 +710,8 @@ fn two_readings_at_the_same_time_are_fine() {
 fn one_wrong_timestamp_does_not_stop_it() {
     // From the future, and from long ago.
     for (wrong, most) in [(3_600_000_000, 7), (1_000, 1)] {
-        let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001);
+        let mut filter =
+            Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 0.001));
         let mut lost = 0;
         let mut last = None;
         for i in 0..4_000_u64 {
@@ -722,7 +730,7 @@ fn one_wrong_timestamp_does_not_stop_it() {
 
 #[test]
 fn it_keeps_what_is_known_about_the_timing() {
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     for micros in [0, 5_000] {
         let sample = Sample::new(at(micros), reading([0.0; 3], [0.0, 0.0, GRAVITY]))
             .give_or_take(Duration::from_micros(150));
@@ -732,7 +740,7 @@ fn it_keeps_what_is_known_about_the_timing() {
 
 #[test]
 fn the_brief_version_says_the_same_in_less_memory() {
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     // It leans, and it turns.
     let sample = |i: u64| Sample::new(at(i * 5_000), reading([0.1, 0.0, 0.5], [3.0, -2.0, 9.0]));
     let full = (0..200)
@@ -742,12 +750,12 @@ fn the_brief_version_says_the_same_in_less_memory() {
     let brief = full.value.brief();
     assert_eq!(brief.up(), full.value.up());
     assert_eq!(
-        [brief.roll(), brief.pitch(), brief.yaw()],
-        [full.value.roll(), full.value.pitch(), full.value.yaw()]
+        [brief.roll(), brief.pitch(), brief.yaw()].map(f64::to_bits),
+        [full.value.roll(), full.value.pitch(), full.value.yaw()].map(f64::to_bits)
     );
     assert_eq!(
-        [brief.tilt_sigma, brief.yaw_sigma],
-        [full.value.tilt_sigma(), full.value.yaw_sigma()]
+        [brief.tilt_sigma, brief.yaw_sigma].map(f64::to_bits),
+        [full.value.tilt_sigma(), full.value.yaw_sigma()].map(f64::to_bits)
     );
     assert_eq!((brief.rate, brief.accepted), (full.value.rate, true));
     // The docs promise 56. The full one has 216 where addresses have 32 bits.
@@ -760,7 +768,7 @@ fn it_can_lie_around_for_hours() {
     // The uncertainty of the yaw grows all that time. In single precision, a number that is too
     // large next to small ones would spoil those.
     let mut rng = Rng::new(2);
-    let mut filter = AttitudeFilter::<f32>::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::<f32>::new(Noise::default()));
     let mut claimed = vec![];
     // 50 readings per second for 3 hours.
     for i in 0..50 * 3600 * 3_u64 {
@@ -789,8 +797,8 @@ fn it_can_lie_around_for_hours() {
 #[test]
 fn single_precision_is_enough() {
     let mut world = World::new(8, real_chip(), 0.05);
-    let mut single = AttitudeFilter::<f32>::new(Noise::default());
-    let mut double = AttitudeFilter::<f64>::new(Noise::default());
+    let mut single = Timed::new(AttitudeFilter::<f32>::new(Noise::default()));
+    let mut double = Timed::new(AttitudeFilter::<f64>::new(Noise::default()));
     // A quarter of an hour at 200 readings per second.
     for i in 0..200 * 60 * 15 {
         let sample = world.after(5_000, waving, Vector3::zeros());
@@ -820,9 +828,11 @@ fn splitting_a_step_changes_nothing() {
     };
     let bias = 0.04_f64;
     let after = |steps: u64| {
-        let mut filter = AttitudeFilter::new(noise)
-            .with_bias(Vector3::zeros(), bias)
-            .with_longest_gap(Duration::from_secs(10));
+        let mut filter = Timed::new(
+            AttitudeFilter::new(noise)
+                .with_bias(Vector3::zeros(), bias)
+                .with_longest_gap(10.0),
+        );
         let mut last = None;
         for i in 0..=steps {
             let micros = i * 2_000_000 / steps;
@@ -845,7 +855,8 @@ fn splitting_a_step_changes_nothing() {
 #[test]
 fn a_correction_is_proportional_to_the_angle() {
     // Two readings that count the same, 150 degrees apart, meet in the middle.
-    let mut filter = AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 1e-6);
+    let mut filter =
+        Timed::new(AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), 1e-6));
     let mut roll = 0.0_f64;
     for (micros, angle) in [(0, 0.0), (100_000, 150.0_f64.to_radians())] {
         let accel = [0.0, GRAVITY * angle.sin(), GRAVITY * angle.cos()];

@@ -36,21 +36,20 @@ pub use swing::{
 
 use embassy_executor::Spawner;
 use embassy_time::Duration;
+use skeg::{
+    feedback::{Lqg, StateFeedback, Steering},
+    kalman::{Actuated, Estimate, Kalman, LinearMotion, LinearSensor},
+    optimize::Number,
+    real::Real,
+};
 use surf::{
     Pass, Ride, RideExt, Rider, Sample,
     control::Timed,
     halt::Halt,
-    kalman::{Actuated, Estimate, LinearMotion, LinearSensor},
     launch,
     nalgebra::{Matrix2, Matrix2x4, Matrix4, RowVector4, Vector1, Vector2, Vector4},
     ops::map,
     ride_fn,
-    skeg::{
-        feedback::{Lqg, StateFeedback, Steering},
-        kalman::Kalman,
-        optimize::Number,
-        real::Real,
-    },
     time::Sampler,
     wave::{Latest, Overflow, Queue},
 };

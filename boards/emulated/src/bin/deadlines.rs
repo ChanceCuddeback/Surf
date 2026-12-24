@@ -32,22 +32,22 @@ mod chip {
     use embassy_executor::Spawner;
     use embassy_futures::poll_once;
     use embassy_time::{Duration, Instant, Timer};
+    use skeg::{
+        Anytime, Controller, Elapsed,
+        design::{lqr, sample},
+        feedback::StateFeedback,
+        optimize::{
+            Decision, Mpc, MpcState, Number, Plan, Task,
+            sets::{Range, Set},
+        },
+        real::{Real, real},
+    };
     use surf::{
         Counter, Rider, Sample, Sink, Source,
         background::{Background, Follow},
         launch,
         nalgebra::{Matrix1, Matrix2, Vector1, Vector2},
         ride_fn,
-        skeg::{
-            Anytime, Controller, Elapsed,
-            design::{lqr, sample},
-            feedback::StateFeedback,
-            optimize::{
-                Decision, Mpc, MpcState, Number, Plan, Task,
-                sets::{Range, Set},
-            },
-            real::{Real, real},
-        },
         time::{Meter, Ticks},
         wave::{Latest, LatestRx},
     };

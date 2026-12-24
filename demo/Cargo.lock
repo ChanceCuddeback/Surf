@@ -128,6 +128,7 @@ dependencies = [
  "embassy-executor",
  "embassy-sync",
  "embassy-time",
+ "skeg",
 ]
 
 [[package]]
@@ -246,8 +247,10 @@ dependencies = [
  "embedded-graphics",
  "fan-messages",
  "horizon",
+ "motion",
  "png",
  "port",
+ "robot",
 ]
 
 [[package]]
@@ -922,6 +925,7 @@ dependencies = [
  "embassy-time",
  "embedded-graphics",
  "heapless",
+ "motion",
 ]
 
 [[package]]
@@ -1153,6 +1157,21 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys",
+]
+
+[[package]]
+name = "motion"
+version = "0.0.0"
+dependencies = [
+ "crabsurf",
+ "crc",
+ "critical-section",
+ "embassy-time",
+ "heapless",
+ "num-traits",
+ "postcard-schema",
+ "serde",
+ "skeg",
 ]
 
 [[package]]
@@ -1751,6 +1770,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "robot"
+version = "0.0.0"
+dependencies = [
+ "crabsurf",
+ "critical-section",
+ "embassy-time",
+ "num-traits",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1915,9 +1944,8 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=471b77bc88fd85db6578187373827d09dac5522b#471b77bc88fd85db6578187373827d09dac5522b"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1408855a989b29eca74e48c80e7d46e968e17a09#1408855a989b29eca74e48c80e7d46e968e17a09"
 dependencies = [
- "crc",
  "heapless",
  "nalgebra",
  "num-traits",

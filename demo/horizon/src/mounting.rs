@@ -1,7 +1,5 @@
-use surf::{
-    imu::{Imu, Poses, Side},
-    nalgebra::Matrix3,
-};
+use motion::imu::{Imu, Poses, Side};
+use surf::nalgebra::Matrix3;
 
 /// How a motion sensor sits in a device: which way its axes x, y and z point.
 ///

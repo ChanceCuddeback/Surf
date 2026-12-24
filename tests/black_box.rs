@@ -107,11 +107,15 @@ fn clock_sync_replays_exactly() {
 #[cfg(feature = "nalgebra")]
 #[test]
 fn filters_and_health_replay_exactly() {
+    use skeg::{
+        health::Health,
+        kalman::{Estimate, Fused, Kalman, LinearMotion, ScalarSensor},
+    };
     use surf::{
         Either,
-        health::Health,
-        kalman::{Estimate, Kalman, LinearMotion, ScalarSensor},
+        control::Timed,
         nalgebra::{Matrix2, RowVector2, Vector2},
+        ops::map,
     };
 
     let filter = || {
@@ -120,7 +124,8 @@ fn filters_and_health_replay_exactly() {
             ScalarSensor::new(RowVector2::new(0.0, 1.0), 0.5),
         );
         let start = Estimate::new(Vector2::zeros(), Matrix2::identity() * 10.0);
-        Kalman::new(LinearMotion::constant_velocity(1.0), sensors, start).with_gate(3.0)
+        let motion = LinearMotion::constant_velocity(1.0);
+        Timed::new(Kalman::new(motion, sensors, start).with_gate(3.0))
     };
     let either = |(i, s): (usize, Sample<f32>)| {
         s.map(|v| {
@@ -133,22 +138,26 @@ fn filters_and_health_replay_exactly() {
     };
     let input: Vec<_> = signal(3_000).into_iter().enumerate().map(either).collect();
     replays_exactly(filter, &input);
-    replays_exactly(|| filter().then(Health::<f32, 2>::new(50, 3.0)), &input);
+    let watched = || {
+        let verdicts = map(|fused: Fused<f32, 2>| fused.verdict);
+        let health = Timed::new(Health::<f32, 2>::new(50, 3.0));
+        filter().then(verdicts).then(health)
+    };
+    replays_exactly(watched, &input);
 }
 
 #[cfg(feature = "nalgebra")]
 #[test]
 fn controllers_replay_exactly() {
+    use skeg::{
+        feedback::{Lqg, StateFeedback},
+        kalman::{Actuated, Estimate, Kalman, LinearMotion, ScalarSensor},
+        pid::{Gains, Pid, Tracking},
+        seek::{ExtremumSeeker, Wiggle},
+    };
     use surf::{
         control::Timed,
-        kalman::{Actuated, Estimate, LinearMotion, ScalarSensor},
         nalgebra::{Matrix2, RowVector2, Vector2},
-        skeg::{
-            feedback::{Lqg, StateFeedback},
-            kalman::Kalman,
-            pid::{Gains, Pid, Tracking},
-            seek::{ExtremumSeeker, Wiggle},
-        },
     };
 
     let pid = || {
@@ -186,127 +195,6 @@ fn controllers_replay_exactly() {
     };
     let seeker = || Timed::new(ExtremumSeeker::new(wiggle, 1.0, -5.0, 5.0));
     replays_exactly(seeker, &signal(3_000));
-}
-
-#[cfg(feature = "nalgebra")]
-#[test]
-fn the_attitude_filter_replays_exactly() {
-    use surf::{
-        attitude::{AttitudeFilter, Noise},
-        imu::Imu,
-    };
-
-    let input = signal(3_000).into_iter();
-    let input: Vec<_> = input
-        .map(|s| s.map(|v| Imu::from_dps_and_g([90.0 * v, 20.0, -v], [0.2, v, 0.9])))
-        .collect();
-    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
-}
-
-#[cfg(feature = "nalgebra")]
-#[test]
-fn a_calibration_replays_exactly() {
-    use surf::{
-        Either,
-        attitude::{AttitudeFilter, Noise},
-        imu::{Calibration, Calibrator, Compensate, Imu, Side, Start},
-    };
-
-    let start = Sample::new(Instant::from_micros(0), Start);
-    // About five seconds on each side, with a jerk in between. The recording ends just after the
-    // sixth one is taken.
-    let readings = signal(3_000).into_iter().enumerate().map(|(i, s)| {
-        let side = Side::ALL[(i / 480).min(5)];
-        let up = side.up::<f32>().into();
-        let turn = if i % 480 < 5 { 90.0 } else { 0.01 * s.value };
-        Either::First(s.map(|_| Imu::from_dps_and_g([turn, 0.5, 0.0], up)))
-    });
-    let input: Vec<_> = std::iter::once(Either::Second(start))
-        .chain(readings.take(2_530))
-        .collect();
-    replays_exactly(Calibrator::<f32>::new, &input);
-
-    // A new calibration in the middle of the readings, which only the memory knows later.
-    let new = Calibration {
-        gyro_offset: [0.1, 0.0, -0.1].into(),
-        ..Calibration::none()
-    };
-    let input: Vec<_> = signal(3_000)
-        .into_iter()
-        .enumerate()
-        .map(|(i, s)| {
-            if i == 1_500 {
-                Either::Second(s.map(|_| new))
-            } else {
-                Either::First(s.map(|v| Imu::from_dps_and_g([v, 1.0, 0.0], [0.1, v, 0.9])))
-            }
-        })
-        .collect();
-    replays_exactly(|| Compensate::new(Calibration::none()), &input);
-    replays_exactly(|| AttitudeFilter::new(Noise::default()), &input);
-}
-
-/// Old recordings have to stay readable, so the layout of what logic remembers must not change. These
-/// readings give numbers without rounding.
-#[cfg(feature = "nalgebra")]
-#[test]
-fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
-    use surf::{
-        Either,
-        attitude::{AttitudeFilter, Noise},
-        imu::{Calibrator, Imu, Start},
-        nalgebra::Vector3,
-    };
-
-    let floats = |bytes: &mut Vec<u8>, numbers: &[f32]| {
-        for number in numbers {
-            bytes.extend(number.to_le_bytes());
-        }
-    };
-    let reading = Imu {
-        gyro: Vector3::new(0.25_f32, 0.0, -0.5),
-        accel: Vector3::new(0.0, 0.0, 9.806_65),
-    };
-    let numbers = [0.25, 0.0, -0.5, 0.0, 0.0, 9.806_65];
-    let at = |micros| Instant::from_micros(micros);
-
-    // Lying flat, with exact figures for the noise.
-    let noise = Noise {
-        gyro: 0.0,
-        drift: 0.0,
-        accel: 0.0,
-        arm: 0.0,
-    };
-    let mut filter = AttitudeFilter::new(noise).with_bias(Vector3::new(1.0, 2.0, 3.0), 0.5);
-    let _: Option<Sample<_>> = filter.ride(Sample::new(at(300), reading));
-    let mut expected = vec![1]; // it knows something
-    expected.extend([0xAC, 0x02]); // 300 µs, in groups of 7 bits
-    floats(&mut expected, &[0.0, 0.0, 0.0, 1.0]); // the orientation: x, y, z, w
-    floats(&mut expected, &[1.0, 2.0, 3.0]); // the bias
-    for i in 0..36 {
-        // The covariance. Only the bias is uncertain.
-        let bias = [21, 28, 35].contains(&i);
-        floats(&mut expected, &[if bias { 0.25 } else { 0.0 }]);
-    }
-    floats(&mut expected, &numbers[..3]); // the gyroscope
-    floats(&mut expected, &[0.0; 3]); // how it changes
-    expected.extend([0xAC, 0x02, 0xAC, 0x02, 1]); // at rest since, until, readings
-    floats(&mut expected, &numbers);
-    expected.push(0); // late readings
-    assert_eq!(postcard::to_allocvec(&filter.state()).unwrap(), expected);
-
-    let mut calibrator = Calibrator::<f32>::new();
-    calibrator.ride(Either::Second(Sample::new(at(300), Start)));
-    calibrator.ride(Either::First(Sample::new(at(500), reading)));
-    calibrator.ride(Either::First(Sample::new(at(1_000), reading)));
-    let mut expected = vec![1, 0xAC, 0x02]; // it is running since 300 µs
-    expected.extend([1, 0xF4, 0x03, 0xE8, 0x07, 2]); // at rest from 500 to 1000 µs, with 2 readings
-    floats(&mut expected, &numbers);
-    expected.extend([0; 7]); // no position yet, and none of the six sides
-    assert_eq!(
-        postcard::to_allocvec(&calibrator.state()).unwrap(),
-        expected
-    );
 }
 
 #[test]

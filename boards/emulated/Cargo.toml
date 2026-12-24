@@ -18,6 +18,9 @@ name = "numbers"
 cartpole = { path = "../../demo/cartpole" }
 crabsurf = { path = "../.." }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+motion = { path = "../../demo/motion" }
+# The same version as the library.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }

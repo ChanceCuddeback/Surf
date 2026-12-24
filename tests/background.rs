@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use embassy_executor::SendSpawner;
 use embassy_futures::{join::join, yield_now};
 use embassy_time::{Duration, Instant, MockDriver};
+use skeg::{Anytime, Constant, Controller, Elapsed, Policy};
 use surf::{
     Counter, Either, Merge, Pass, Ride, RideExt, Rider, Sample, Sink,
     background::{Background, Follow},
@@ -18,7 +19,6 @@ use surf::{
     launch,
     ops::{RollingMean, map},
     replay::{Collect, Replay, run_until_stalled},
-    skeg::{Anytime, Constant, Controller, Elapsed, Policy},
     time::{Meter, Sampler, Sensor, Ticks},
     wave::{Broadcast, Latest, Overflow, Queue},
 };
@@ -359,19 +359,17 @@ fn riders_can_run_on_an_interrupt_executor() {
 
 #[cfg(feature = "nalgebra")]
 mod with_a_solver {
-    use surf::Source;
-    use surf::{
-        nalgebra::{Matrix1, Matrix2, SVector, Vector1, Vector2},
-        skeg::{
-            design::{lqr, sample},
-            feedback::StateFeedback,
-            optimize::{
-                Mpc, Number, Plan, Task,
-                sets::{Range, Set},
-            },
-            real::{Real, real},
+    use skeg::{
+        design::{lqr, sample},
+        feedback::StateFeedback,
+        optimize::{
+            Mpc, Number, Plan, Task,
+            sets::{Range, Set},
         },
+        real::{Real, real},
     };
+    use surf::Source;
+    use surf::nalgebra::{Matrix1, Matrix2, SVector, Vector1, Vector2};
 
     use super::*;
 

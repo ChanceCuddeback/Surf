@@ -26,8 +26,6 @@ extern crate std;
 struct Guide;
 
 pub mod align;
-#[cfg(feature = "nalgebra")]
-pub mod attitude;
 pub mod background;
 #[cfg(feature = "black-box")]
 pub mod black_box;
@@ -36,7 +34,6 @@ pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;
-#[cfg(feature = "nalgebra")]
 pub mod control;
 mod counter;
 #[cfg(feature = "stream")]
@@ -44,13 +41,7 @@ pub mod def;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod halt;
-#[cfg(feature = "nalgebra")]
-pub mod health;
-#[cfg(feature = "nalgebra")]
-pub mod imu;
 mod interpolate;
-#[cfg(feature = "nalgebra")]
-pub mod kalman;
 mod launch;
 #[cfg(all(feature = "stream", feature = "nalgebra"))]
 pub mod lidar;
@@ -89,7 +80,6 @@ pub use postcard_schema;
 pub use embassy_time::TICK_HZ;
 pub use rider::{Pass, PutInto, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
-pub use skeg;
 pub use uncertain::Uncertain;
 pub use wake::Wake;
 #[cfg(feature = "black-box")]

@@ -61,6 +61,7 @@ dependencies = [
  "gc9a01-rs",
  "horizon",
  "log",
+ "motion",
  "qmi8658",
  "static_cell",
 ]
@@ -1212,6 +1213,7 @@ dependencies = [
  "embassy-time",
  "embedded-graphics",
  "heapless",
+ "motion",
 ]
 
 [[package]]
@@ -1373,6 +1375,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b8215034f6bc076597465737e237afa33ca92c0f16c76647268a6953a4b7fcf"
 
 [[package]]
+name = "motion"
+version = "0.0.0"
+dependencies = [
+ "crabsurf",
+ "crc",
+ "embassy-time",
+ "heapless",
+ "num-traits",
+ "postcard-schema",
+ "serde",
+ "skeg",
+]
+
+[[package]]
 name = "mutex-traits"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1521,6 +1537,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
  "cobs",
+ "serde",
+]
+
+[[package]]
+name = "postcard-derive"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81eb7aa11a5014b132321e6abc20e2e39fb32ee149890042019f08ecfb0e17ef"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "postcard-schema"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
+dependencies = [
+ "postcard-derive",
  "serde",
 ]
 
@@ -1780,12 +1817,12 @@ dependencies = [
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=471b77bc88fd85db6578187373827d09dac5522b#471b77bc88fd85db6578187373827d09dac5522b"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1408855a989b29eca74e48c80e7d46e968e17a09#1408855a989b29eca74e48c80e7d46e968e17a09"
 dependencies = [
- "crc",
  "heapless",
  "nalgebra",
  "num-traits",
+ "postcard-schema",
  "serde",
  "thiserror",
 ]

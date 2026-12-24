@@ -816,9 +816,8 @@ dependencies = [
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=471b77bc88fd85db6578187373827d09dac5522b#471b77bc88fd85db6578187373827d09dac5522b"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1408855a989b29eca74e48c80e7d46e968e17a09#1408855a989b29eca74e48c80e7d46e968e17a09"
 dependencies = [
- "crc",
  "defmt",
  "heapless",
  "nalgebra",

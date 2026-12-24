@@ -2,18 +2,14 @@
 
 use embassy_time::{Delay, Duration, Timer};
 use esp_hal::{Async, i2c::master::I2c};
+use motion::imu::{GRAVITY, Imu};
 use qmi8658::{
     DeviceAddress, Qmi8658Async,
     config::{AccelConfig, Config, GyroConfig},
     interface::I2cInterface,
     registers::{AccelOdr, AccelRange, GyroRange, LpfMode, Odr},
 };
-use surf::{
-    Sample, Sink,
-    imu::{GRAVITY, Imu},
-    time::Sensor,
-    wave::Broadcast,
-};
+use surf::{Sample, Sink, time::Sensor, wave::Broadcast};
 
 /// Up to 8 g and 1024 °/s, which is faster than a hand. The sensor measures 448 times per second
 /// and we read it 200 times, so its filter removes what is too fast for that.

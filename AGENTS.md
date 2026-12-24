@@ -3,6 +3,20 @@
 `crabsurf` (`use surf::…`) is a Rust library for real-time time series data on microcontrollers.
 It is `no_std`, has no heap in the core and no `unsafe`, and builds on Embassy.
 
+## What belongs in here
+
+Surf moves data on real systems: from sensors to logic to actuators, in time, and with a record of it. Nothing else.
+
+- **No control and no estimation.** That is [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg). If code
+  needs a model of the thing that is measured, it is not for Surf. Synchronizing clocks, smoothing by timestamp,
+  resampling and thresholds need none.
+- **Surf uses only the interfaces of skeg,** such as `Controller` and `Policy`, and never an algorithm.
+  `tests/scope.rs` checks that. Skeg knows nothing about Surf.
+- **No code for one kind of sensor or machine:** no drivers, units, calibrations or models. Message formats that a
+  viewer has to understand are fine, such as images and point clouds.
+- **Such code starts in the demo or the board that needs it.** If a second project wants it, it moves into a library
+  for that. `demo/motion` is the first candidate.
+
 ## Rules
 
 Before writing or reviewing Rust, read `.claude/skills/rust-skills/SKILL.md`. It is an index of
@@ -29,7 +43,7 @@ On top of that:
 | `src/` | the library |
 | `tests/` | its tests, one file per topic |
 | `view/` | the viewer for streams, a package of its own |
-| `demo/` | programs that run without hardware, a workspace of its own |
+| `demo/` | programs that run without hardware, a workspace of its own. Models and code for sensors are in here too. |
 | `boards/` | firmware for real boards, and for an emulated one. Each is a package of its own and may need its own compiler. |
 | [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) | the math of filters and controllers, in another repository. It has no clock and knows nothing about riders. |
 | `docs/RIDERS.md` | everything that plugs into a rider. A test fails if something is missing there. |

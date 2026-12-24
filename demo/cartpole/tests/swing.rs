@@ -1,10 +1,8 @@
 //! Swings up in a world that computes more finely than the plan.
 
 use cartpole::{CART, Cart, FORCE, PLAN_STEP, Pilot, RAIL, State, count, planner};
-use surf::{
-    nalgebra::Vector2,
-    skeg::{Controller, Elapsed, sim::rk4},
-};
+use skeg::{Controller, Elapsed, sim::rk4};
+use surf::nalgebra::Vector2;
 
 /// Swings up for 5 s from an angle, and checks that it ends upright in the middle. `decide` gets the state
 /// and the time since the last one, and says what the motor does until the next one.

@@ -24,15 +24,13 @@ mod chip {
     };
     use embassy_executor::Spawner;
     use embassy_time::Instant;
-    use surf::{
-        nalgebra::{ComplexField, Matrix2, Matrix4, Vector1, Vector2},
-        skeg::{
-            Controller, Elapsed,
-            optimize::{Observed, Seen},
-            sim::rk4,
-            ukf::Ukf,
-        },
+    use skeg::{
+        Controller, Elapsed,
+        optimize::{Observed, Seen},
+        sim::rk4,
+        ukf::Ukf,
     };
+    use surf::nalgebra::{ComplexField, Matrix2, Matrix4, Vector1, Vector2};
 
     /// How many plans it makes. That is 5 s.
     const PLANS: u32 = 200;

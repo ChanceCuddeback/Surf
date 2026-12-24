@@ -10,9 +10,10 @@ use std::f32::consts::TAU;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
 use port::Port;
+use robot::{Scanner, Twist};
 use surf::{
     Pass, Rider, Sample, Source, launch,
-    lidar::{Beam, Pose, Scan, Scanner, Twist},
+    lidar::{Beam, Pose, Scan},
     link::Link,
     nalgebra::{Isometry2, Vector2},
     stress::Rng,
@@ -30,7 +31,7 @@ const PILLARS: [[f32; 3]; 3] = [[2.8, 1.8, 0.3], [-2.5, 0.8, 0.2], [0.0, 0.0, 0.
 static LINK: Link<16_384> = Link::new(1);
 
 /// Where the robot is. A real one would ask its wheels or a filter.
-fn robot(at: Instant) -> Isometry2<f32> {
+fn place(at: Instant) -> Isometry2<f32> {
     let motion = Twist {
         forward: 1.0,
         left: 0.0,
@@ -79,7 +80,7 @@ impl Source for Lidar {
         self.next += EVERY;
         self.beam = (self.beam + 1) % BEAMS;
         let angle = self.beam as f32 / BEAMS as f32 * TAU;
-        let range = distance(robot(at), angle) + 0.01 * self.noise.normal() as f32;
+        let range = distance(place(at), angle) + 0.01 * self.noise.normal() as f32;
         let range = (range * 1_000.0) as u16;
         Sample::new(at, Beam { range, angle })
     }
@@ -92,7 +93,7 @@ impl Sensor for Position {
     type Value = Pose;
 
     async fn read(&mut self) -> Pose {
-        robot(Instant::now()).into()
+        place(Instant::now()).into()
     }
 }
 

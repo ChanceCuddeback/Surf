@@ -15,6 +15,7 @@ embassy-executor = "0.10"
 embassy-sync.workspace = true
 # Without the workspace's clock, for the same reason.
 embassy-time = "0.5"
+skeg.workspace = true
 
 # The tests run on a computer.
 [dev-dependencies]

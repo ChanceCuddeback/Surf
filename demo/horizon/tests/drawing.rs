@@ -3,12 +3,11 @@
 use embassy_time::Instant;
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
 use horizon::{Frame, SIZE, View, draw_no_signal};
-use surf::{
-    Ride, Sample,
+use motion::{
     attitude::{AttitudeFilter, Noise},
     imu::Imu,
-    nalgebra::Vector3,
 };
+use surf::{Ride, Sample, control::Timed, nalgebra::Vector3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seen {
@@ -38,7 +37,7 @@ fn seen(frame: &Frame, right: i32, above: i32) -> Seen {
 
 /// The picture for a reading of the accelerometer in multiples of gravity.
 fn lying_still(accel: [f32; 3]) -> (View, Frame) {
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let reading = Imu::from_dps_and_g([0.0; 3], accel);
     let attitude = filter.ride(Sample::new(Instant::from_millis(0), reading));
     let view = View::new(attitude.unwrap().value.up());
