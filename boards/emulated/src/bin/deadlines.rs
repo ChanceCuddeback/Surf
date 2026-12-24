@@ -317,7 +317,10 @@ mod chip {
         assert_eq!(fast.late, 0, "{fast:?}");
         assert!(fast.gap < Duration::from_micros(1_100), "{fast:?}");
         assert_eq!(SILENT.get(), silent, "it did not know what to do");
-        assert!(most < 0.05, "it leaned by {most}");
+        assert!(
+            most < 0.05,
+            "it leaned by {most}. {fast:?}, {fallbacks} fallbacks"
+        );
         match needs_fallback {
             Some(true) => assert!(fallbacks + 2 >= fast.count, "{fallbacks}"),
             Some(false) => assert_eq!(fallbacks, 0),

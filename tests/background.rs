@@ -205,11 +205,11 @@ impl Policy for Until {
 
 type Input = Either<Sample<f32>, Sample<Until>>;
 
-fn state(time: u64) -> Input {
+const fn state(time: u64) -> Input {
     Either::First(Sample::new(at(time), 1.0))
 }
 
-fn policy(time: u64, number: u32) -> Input {
+const fn policy(time: u64, number: u32) -> Input {
     let expires = 0.05;
     Either::Second(Sample::new(at(time), Until { number, expires }))
 }
