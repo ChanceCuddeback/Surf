@@ -14,8 +14,7 @@
 //! - `cargo run --bin cartpole` in the `demo` folder shows it.
 //! - `boards/emulated` runs it on an emulated Cortex-M4F.
 //!
-//! It starts close to upright. [`planner`] can also swing the pendulum up from
-//! below, but it is not a rider yet.
+//! It starts close to upright. [`Pilot`] can also swing the pendulum up from below, but it is not a rider yet.
 //!
 //! # How to adapt it
 //!
@@ -30,7 +29,10 @@ mod rig;
 mod swing;
 
 pub use rig::{Encoders, Motor, Rig, count};
-pub use swing::{PLAN_ITERATIONS, PLAN_STEP, PLAN_STEPS, Planner, RAIL, SwingUp, planner};
+pub use swing::{
+    PLAN_ITERATIONS, PLAN_STEP, PLAN_STEPS, Pilot, PilotState, Planner, RAIL, SwingUp,
+    WATCH_ITERATIONS, WINDOW, Watched, Watcher, planner, watcher,
+};
 
 use embassy_executor::Spawner;
 use embassy_time::Duration;

@@ -39,12 +39,15 @@ Counted in December 2026 with Rust 1.100, optimized for speed. CI prints the pre
 | `RollingMean` with 16 readings | 314 | |
 | `Checks` with a window of 64 | 730 | 488 |
 | through a wave | 152 | 168 for 4 readings |
-| a plan of 30 steps for a pendulum on a cart | 709 000, and 1 918 000 at most | 2 872 |
+| swinging up: finding the state, and a plan of 30 steps | 837 000, and 2 343 000 at most | 4 892 |
+| of that to find the state, with `Mhe` | 164 000 | 2 012 |
+| if a `Ukf` did that | 7 900 | 88 |
 
 So 200 readings per second in the `AttitudeFilter` are about 2 million instructions per second. That
 is roughly 3 to 7 % of a chip with 64 MHz.
 
-The plan has to be ready every 25 ms, so the longest one needs a chip with roughly 80 to 150 MHz.
+The plan has to be ready every 25 ms, so the longest one needs a chip with roughly 95 to 190 MHz, at one to
+two cycles for each instruction.
 
 ## What it does not show
 
