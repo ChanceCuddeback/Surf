@@ -58,7 +58,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
     vec,
     vec::Vec,
 };
@@ -383,8 +383,11 @@ impl Port {
         self
     }
 
-    /// Both ends, for [`Link::connect`](crate::link::Link::connect). If the link takes no messages, the first one is
-    /// enough, for [`Link::run`](crate::link::Link::run).
+    /// Both ends, for [`Link::connect`](crate::link::Link::connect).
+    ///
+    /// If the link takes no messages, drop the second one, and use the first for
+    /// [`Link::run`](crate::link::Link::run). If you keep the second one and never read from it, a port with a single
+    /// connection may not notice that it broke.
     #[must_use]
     pub fn split(self) -> (PortTx, PortRx) {
         (self.tx, self.rx)
@@ -425,6 +428,7 @@ impl Port {
             let mut ends = first;
             loop {
                 let (from, to) = ends;
+                let opened = Instant::now();
                 let broken = Arc::new(AtomicBool::new(false));
                 let reader = {
                     let (broken, inlet, in_use) = (broken.clone(), inlet.clone(), in_use.clone());
@@ -444,6 +448,10 @@ impl Port {
                 }
                 // Ends the frame that was cut off, so that it does not spoil the next one.
                 inlet.put(&[0], || unused(&in_use));
+                // Somebody who hangs up at once would otherwise be called without a break.
+                if opened.elapsed() < RETRY && !unused(&in_use) {
+                    thread::sleep(RETRY);
+                }
                 ends = loop {
                     if unused(&in_use) {
                         return;
@@ -527,6 +535,8 @@ impl Viewers {
         viewer.set_nonblocking(false)?;
         viewer.set_nodelay(true)?;
         viewer.set_read_timeout(Some(TICK))?;
+        // So that the thread can end although the viewer does not read.
+        viewer.set_write_timeout(Some(TICK))?;
 
         let from = viewer.try_clone()?;
         let connected = Arc::new(());
@@ -761,7 +771,7 @@ impl Read for Serial {
 impl Write for Serial {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         // The timeout for reads also counts for writes, and a slow port with a full buffer needs longer.
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         loop {
             match self.0.write(bytes) {
                 Err(error) if is_pause(&error) && start.elapsed() < RETRY => {}

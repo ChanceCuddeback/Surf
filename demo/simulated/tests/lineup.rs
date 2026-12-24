@@ -7,6 +7,9 @@ use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use surf::{Source as _, sim::Sim};
 
+/// Set for the program that repeats the story.
+const AGAIN: &str = "SURF_AGAIN";
+
 /// Returns every bit of what happened.
 async fn story(spawner: Spawner) -> Vec<u32> {
     let mut seen = vec![];
@@ -67,7 +70,6 @@ fn it_balances_and_stops_when_the_encoders_die() {
     println!("{seen}");
 
     // Riders can be launched once per program, so another one repeats it.
-    const AGAIN: &str = "SURF_AGAIN";
     if env::var_os(AGAIN).is_none() {
         let mut again = Command::new(env::current_exe().unwrap());
         let output = again.arg("--nocapture").env(AGAIN, "1").output().unwrap();

@@ -334,6 +334,70 @@ fn threads_end_with_the_port() {
     until(|| TcpStream::connect(address).is_err());
 }
 
+#[test]
+fn a_viewer_that_does_not_read_cannot_keep_the_port() {
+    let (listener, address) = listener();
+    let (mut to, _) = Port::listen(listener).unwrap().split();
+    let mut viewer = TcpStream::connect(address).unwrap();
+    viewer
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .unwrap();
+    until(|| {
+        wait_for(send(&mut to, b"1\0"));
+        viewer.read(&mut [0; 1_024]).is_ok()
+    });
+    // More than the system takes, so the thread is stuck with one of them.
+    for number in 0..1_000 {
+        wait_for(send(&mut to, &frame(number, 32_768)));
+        sleep(Duration::from_micros(100));
+    }
+    drop(to);
+    sleep(Duration::from_secs(1));
+    // The thread is gone, so there is an end behind what the system had taken.
+    viewer.set_read_timeout(Some(LIMIT)).unwrap();
+    let mut rest = vec![];
+    viewer.read_to_end(&mut rest).unwrap();
+    assert!(rest.len() < 200 * 32_768, "{}", rest.len());
+}
+
+#[test]
+fn a_frame_that_was_cut_off_is_counted() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::connect(address).unwrap().count_lost(&LOST);
+    let (mut to, _from) = port.split();
+    let (stream, _) = listener.accept().unwrap();
+    // Until the system takes no more, and one is half sent.
+    let start = Instant::now();
+    let mut stuck_since = None;
+    while stuck_since.is_none_or(|since: Instant| since.elapsed() < Duration::from_millis(500)) {
+        assert!(start.elapsed() < LIMIT, "it takes everything");
+        if is_stuck(pin!(send(&mut to, &frame(1, 32_768)))) {
+            stuck_since.get_or_insert_with(Instant::now);
+            sleep(Duration::from_millis(1));
+        } else {
+            stuck_since = None;
+        }
+    }
+    assert_eq!(LOST.get(), 0);
+    drop(stream);
+    until(|| LOST.get() == 1);
+}
+
+#[test]
+fn somebody_who_hangs_up_is_not_called_all_the_time() {
+    let (listener, address) = listener();
+    let _port = Port::connect(address).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (start, mut calls) = (Instant::now(), 0);
+    while start.elapsed() < Duration::from_millis(1_500) {
+        // Accepts and hangs up.
+        calls += usize::from(listener.accept().is_ok());
+        sleep(Duration::from_millis(1));
+    }
+    assert!((2..=3).contains(&calls), "{calls} calls");
+}
+
 fn sockets() -> [UdpSocket; 2] {
     let sockets = [(); 2].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
     let addresses = sockets.each_ref().map(|s| s.local_addr().unwrap());

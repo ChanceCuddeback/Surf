@@ -41,10 +41,15 @@ struct Slider {
     speed: i64,
     /// When the motor got something to do, and what.
     commands: Vec<(Instant, i64)>,
+    /// In ms.
+    age: u64,
 }
 
 impl World for Slider {
     fn step(&mut self, time: Duration) {
+        // The clock still shows the beginning of the step.
+        assert_eq!(Instant::now().as_millis(), self.age);
+        self.age += time.as_millis();
         self.place += self.speed * time.as_millis() as i64;
     }
 }
