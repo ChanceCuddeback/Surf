@@ -3,14 +3,19 @@
 //! No gain can do that: the cart first has to go the wrong way. So it plans. Every 25 ms, it looks 0.75 s
 //! ahead, does the first step of the best plan, and plans again.
 //!
-//! It is only the logic yet, and no rider: it has to know the whole state, and a plan takes a small chip
-//! long. `boards/emulated` counts how long.
+//! A plan needs the whole state, and the encoders only see half of it. So [`Watcher`] first finds the state
+//! that explains the last readings best. [`Pilot`] does both.
+//!
+//! It is only the logic yet, and no rider: a plan takes a small chip long, and nothing else would run
+//! meanwhile. `boards/emulated` counts how long.
 
 use surf::{
-    nalgebra::{Vector1, Vector2, convert},
+    nalgebra::{Matrix4, Vector1, Vector2, convert},
     skeg::{
+        Controller, Elapsed,
+        kalman::Estimate,
         optimize::{
-            Mpc, Number, Task,
+            Mhe, Mpc, Number, Observed, Seen, Task,
             sets::{Range, Set},
         },
         real::Real,
@@ -18,7 +23,7 @@ use surf::{
     },
 };
 
-use crate::{CART, FORCE, State};
+use crate::{CART, FORCE, STEPS, State};
 
 /// The rail goes this far to both sides, in m.
 ///
@@ -37,6 +42,18 @@ pub const PLAN_STEPS: usize = 30;
 
 /// How many iterations it may take for a plan.
 pub const PLAN_ITERATIONS: u32 = 10;
+
+/// How many readings it goes over again each time.
+pub const WINDOW: usize = 5;
+
+/// How many iterations it may take for a reading.
+pub const WATCH_ITERATIONS: u32 = 5;
+
+/// How large the forces are that nobody knows about, in N.
+const PUSH: f64 = 0.3;
+
+/// How much the turning rate is off after a step, in rad/s, because the pendulum is not like the model.
+const SWAY: f64 = 0.1;
 
 /// What the plan is about.
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +88,7 @@ impl<S: Real> Task<S, 4, 1, 2> for SwingUp {
     }
 
     /// How far it is beyond each end of the rail.
-    fn excess<T: Number<S>>(&self, state: &State<T>, _: &Vector1<T>) -> Vector2<T> {
+    fn excess<T: Number<S>>(&self, _: usize, state: &State<T>, _: &Vector1<T>) -> Vector2<T> {
         let rail = T::constant(RAIL);
         Vector2::new(state[0] - rail, -state[0] - rail)
     }
@@ -84,4 +101,138 @@ pub type Planner = Mpc<f32, SwingUp, 4, 1, PLAN_STEPS, 2>;
 #[must_use]
 pub fn planner() -> Planner {
     Mpc::new(SwingUp, PLAN_STEP).with_iterations(PLAN_ITERATIONS)
+}
+
+/// The cart as its encoders see it. Neither of them measures a speed.
+#[derive(Clone, Copy, Debug)]
+pub struct Watched;
+
+impl<S: Real> Observed<S, 4, 1, 2> for Watched {
+    fn next<T: Number<S>>(
+        &self,
+        state: &State<T>,
+        force: &Vector1<S>,
+        push: &State<T>,
+        seconds: S,
+    ) -> State<T> {
+        // The motor, friction, and somebody who bumps into it.
+        let force = push[0] * T::constant(PUSH) + force[0];
+        let mut next = rk4(|state| CART.rates::<S, T>(state, force), state, seconds);
+        // A pendulum that is not quite like the model.
+        next[3] += push[1] * T::constant(SWAY);
+        next
+    }
+
+    fn reading<T: Number<S>>(&self, state: &State<T>) -> Vector2<T> {
+        Vector2::new(state[0], state[2])
+    }
+
+    fn noise(&self) -> Vector2<S> {
+        // Rounding to steps scatters like noise that is so large.
+        Vector2::from(STEPS).map(|step| convert(f64::from(step) / 12.0_f64.sqrt()))
+    }
+}
+
+/// Finds out the whole state from the encoders.
+pub type Watcher = Mhe<f32, Watched, 4, 1, 2, WINDOW>;
+
+/// Sets up the watcher. It only knows that the cart is somewhere near the middle, and that the pendulum
+/// hangs down more or less.
+#[must_use]
+pub fn watcher() -> Watcher {
+    let spread = State::new(0.05, 0.1, 1.0, 1.0);
+    let start = Estimate::new(
+        State::new(0.0, 0.0, core::f32::consts::PI, 0.0),
+        Matrix4::from_diagonal(&spread.component_mul(&spread)),
+    );
+    Mhe::new(Watched, start).with_iterations(WATCH_ITERATIONS)
+}
+
+/// Swings up with nothing but the two encoders.
+///
+/// Give it a reading every [`PLAN_STEP`]. It returns the force for the step **after** the coming one. That
+/// way, a chip has a whole step to compute it. Until then, the one from the last time acts.
+#[derive(Clone, Copy, Debug)]
+pub struct Pilot {
+    watcher: Watcher,
+    planner: Planner,
+    forces: Forces,
+}
+
+/// What the motor does, in N.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Forces {
+    /// Since the last reading.
+    before: f32,
+    /// From now until the next reading.
+    now: f32,
+}
+
+/// What a [`Pilot`] remembers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PilotState {
+    watcher: <Watcher as Controller>::State,
+    planner: <Planner as Controller>::State,
+    forces: Forces,
+}
+
+impl Pilot {
+    /// It expects a motor that is off.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            watcher: watcher(),
+            planner: planner(),
+            forces: Forces::default(),
+        }
+    }
+}
+
+impl Default for Pilot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Controller for Pilot {
+    type Scalar = f32;
+    /// Position in m and angle in rad.
+    type Input = Vector2<f32>;
+    type Output = f32;
+    type State = PilotState;
+
+    fn step(&mut self, reading: &Vector2<f32>, time: Elapsed<f32>) -> Option<f32> {
+        let before = self.state();
+        let seen = Seen {
+            input: Vector1::new(self.forces.before),
+            reading: Some(*reading),
+        };
+        let state = self.watcher.step(&seen, time)?.state;
+        // By the time that the new force acts, this one has moved everything on.
+        let now = Vector1::new(self.forces.now);
+        let state = Task::<f32, 4, 1, 2>::next(&SwingUp, &state, &now);
+        let Some(decision) = self.planner.step(&state, time) else {
+            self.restore(before);
+            return None;
+        };
+        self.forces = Forces {
+            before: self.forces.now,
+            now: decision.input[0],
+        };
+        Some(decision.input[0])
+    }
+
+    fn state(&self) -> PilotState {
+        PilotState {
+            watcher: self.watcher.state(),
+            planner: self.planner.state(),
+            forces: self.forces,
+        }
+    }
+
+    fn restore(&mut self, state: PilotState) {
+        self.watcher.restore(state.watcher);
+        self.planner.restore(state.planner);
+        self.forces = state.forces;
+    }
 }
