@@ -32,7 +32,7 @@ mod chip {
     const PLANS: u32 = 200;
 
     #[embassy_executor::main]
-    async fn main(_: Spawner) {
+    async fn main(_spawner: Spawner) {
         let Some(chip) = cortex_m::Peripherals::take() else {
             panic!("somebody else has the timer");
         };
