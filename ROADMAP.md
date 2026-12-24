@@ -219,6 +219,9 @@ belong together, in a library that does not depend on Embassy.
 2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
 3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see
    `demo/cartpole`.
+4. A plan that swings the pendulum up, with skeg's `optimize`. `demo/cartpole` has the logic, and the
+   emulated chip counts what it costs. **Done.** Still to do: a rider that plans while others go on, and
+   an estimate of the whole state for it.
 
 Clock sync stays here, because what it estimates is the timestamps themselves.
 

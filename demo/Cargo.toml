@@ -90,3 +90,7 @@ port.workspace = true
 
 [lints]
 workspace = true
+
+# Its tests plan thousands of times.
+[profile.dev.package.cartpole]
+opt-level = 2
