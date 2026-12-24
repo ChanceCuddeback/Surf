@@ -6,11 +6,14 @@
 #![no_std]
 
 use embassy_time::Instant;
-use surf::{
-    Ride, RideExt, Sample,
+use motion::{
     attitude::{Attitude, AttitudeFilter, Noise},
     imu::{GRAVITY, Imu},
-    kalman::{Estimate, Kalman, LinearMotion, ScalarSensor},
+};
+use skeg::kalman::{Estimate, Kalman, LinearMotion, ScalarSensor};
+use surf::{
+    Ride, RideExt, Sample,
+    control::Timed,
     nalgebra::{Matrix2, RowVector2, UnitQuaternion, Vector2, Vector3},
     ops::{LowPass, RollingStats},
     watch::{Checks, Monitor},
@@ -96,7 +99,7 @@ fn roll(i: u16) -> f32 {
 #[must_use]
 pub fn attitude() -> u32 {
     let (mut rng, mut sum) = (Rng(1), Checksum::new());
-    let mut filter = AttitudeFilter::<f32>::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::<f32>::new(Noise::default()));
     for i in 0..5 * RATE {
         let Some(out) = filter.ride(imu(i, &mut rng)) else {
             panic!("reading {i} was dropped");
@@ -133,14 +136,11 @@ pub fn kalman() -> u32 {
 
 /// A filter for position and speed that gets positions.
 #[must_use]
-pub fn position_filter() -> Kalman<f32, 2, LinearMotion<f32, 2>, ScalarSensor<f32, 2>> {
+pub fn position_filter() -> Timed<Kalman<f32, 2, LinearMotion<f32, 2>, ScalarSensor<f32, 2>>> {
     let motion = LinearMotion::new(Matrix2::new(0.0, 1.0, 0.0, 0.0), Matrix2::identity());
     let start = Estimate::new(Vector2::zeros(), Matrix2::identity());
-    Kalman::new(
-        motion,
-        ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.5),
-        start,
-    )
+    let sensor = ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.5);
+    Timed::new(Kalman::new(motion, sensor, start))
 }
 
 /// Looks for trouble in a signal that gets worse, and smooths it.

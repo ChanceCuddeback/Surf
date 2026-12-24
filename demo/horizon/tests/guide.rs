@@ -3,13 +3,11 @@
 use embassy_time::Instant;
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
 use horizon::{Director, Frame, Mounting, News, Outcome, Picture};
-use surf::{
-    Either, Ride, Sample,
+use motion::{
     attitude::{Attitude, AttitudeFilter, Noise},
     imu::{Calibrated, Calibration, Failure, Imu, Poses, Progress, Side},
-    nalgebra::Vector3,
-    time::Heard,
 };
+use surf::{Either, Ride, Sample, control::Timed, nalgebra::Vector3, time::Heard};
 
 const STRAIGHT: Mounting = Mounting::new([[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
 /// The sensor's y axis points right, its z axis to the near edge, and its x axis into the board.
@@ -18,7 +16,9 @@ const TURNED: Mounting = Mounting::new([[0, 1, 0], [0, 0, -1], [-1, 0, 0]]);
 fn level(ms: u64) -> Sample<Attitude<f32>> {
     let reading = Imu::from_dps_and_g([0.0; 3], [0.0, 0.0, 1.0]);
     let sample = Sample::new(Instant::from_millis(ms), reading);
-    AttitudeFilter::new(Noise::default()).ride(sample).unwrap()
+    Timed::new(AttitudeFilter::new(Noise::default()))
+        .ride(sample)
+        .unwrap()
 }
 
 fn poses(seen: &[Side]) -> Poses {

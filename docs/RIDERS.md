@@ -215,25 +215,19 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 | `WithSigma::new(sigma)` | `Sample<T>` → `Sample<Uncertain<T>>` | Adds how much the sensor scatters. |
 | `Latency::new(delay)` | `Sample<T>` → `Sample<T>` | Corrects the timestamp of a sensor that always answers late. |
 
-### Sensor fusion and clocks
-
-Except for `Synced`, the math of these is in [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg).
-They are riders here.
+### Clocks
 
 | Logic | Takes → gives | How it works |
 |---|---|---|
-| `kalman::Kalman` | readings → `Sample<Fused>` | Combines sensors with a model of the motion, and says how sure it is. |
-| `attitude::AttitudeFilter` | `Sample<Imu>` → `Sample<Attitude>` | Which way is up, from a gyroscope and an accelerometer. Finds the gyroscope's offset by itself. Add `.then(map(\|a: Attitude<f32>\| a.brief()))` on small chips, which makes the output almost four times smaller. |
-| `imu::Compensate` | readings and calibrations → `Sample<Imu>` | Takes the known errors of a motion sensor out of its readings. |
-| `imu::Calibrator` | raw readings and `Start` → `Sample<Progress>` | Finds these errors while somebody holds the device with each side up once. Says what is still missing, and refuses a result that does not fit. |
-| `health::Health` | `Sample<Fused>` → `Sample<Report>` | Notices sensors that read too high or low, scatter too much, or are frozen. |
 | `clock::Synced` | `Stamped<T>` → `Sample<T>` | Translates timestamps of another clock into ours, with a limit for the error. |
 
-### Control
+### Control and estimation
+
+Surf has none, but it runs what [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) has.
 
 | Logic | Takes → gives | How it works |
 |---|---|---|
-| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command | Runs any controller from `surf::skeg`, such as `Pid`, `StateFeedback` (LQR), `Lqg`, `Mpc` or `ExtremumSeeker`, and tells it how much time has passed. No command for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
+| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command or estimate | Runs any `Controller`, such as `Pid`, `StateFeedback` (LQR), `Kalman`, `Mhe` or `Mpc`, and tells it how much time has passed. Nothing comes out for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
 | `background::Follow::new(fallback)` | `Either` of a state and a policy → `Sample` of a command | Does what the newest policy says, such as a plan with feedback that a solver has made in the background. Without a policy that still counts, it uses the fallback, and `count_fallbacks` counts that. |
 
 If a computation takes too long for the loop that needs it, see [Slow computations](#slow-computations).
@@ -244,7 +238,9 @@ If a computation takes too long for the loop that needs it, see [Slow computatio
 |---|---|---|
 | `pack::Batcher` | `Sample<T>` → `Sample<Batch<T, N>>` | Collects `N` readings, which compress far better than single ones. |
 | `pack::Quantize` | floats → integers | Rounds to steps that you choose, because noise cannot be compressed. |
-| `lidar::Scanner` | `Sample<Beam>` → `Sample<Scan<N>>` | Collects single distances into one turn of a laser scanner. |
+
+Logic for one kind of sensor is in the demos, to copy from: `demo/motion` for motion sensors (which way is up, and
+a calibration by hand) and `demo/robot` for laser scanners.
 
 ### Recording
 
@@ -281,7 +277,7 @@ A slow output only holds up its own rider.
 | nobody had a plan, so the fallback had to do | a `Counter`, with `Follow::count_fallbacks` |
 | a command came too late | `METER.timing().late` |
 
-`Kalman`, `AttitudeFilter`, `Timed`, `Background`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
+`Timed`, `Background`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
 late, and some others that they cannot use. Give them a counter, and any rider can see how many:
 
 ```rust

@@ -198,8 +198,11 @@ offsets and scales that are off by a few percent, and no filter can see all of t
                \-> Calibrator -> coefficients -^
    ```
 
-   Both waves carry the same type, `imu::Imu`, so the filter does not notice, and without a
+   Both waves carry the same type, `Imu`, so the filter does not notice, and without a
    calibration it works as it does now.
+
+All of this was in the library at first. It is about one kind of sensor, so it is in `demo/motion` now, see step 11.
+The names changed a little there.
 
 **Shown so far.** Simulated sensors with known errors get the right coefficients within the
 uncertainty that the calibration states. A device that turns is refused, and so is a push, but the
@@ -229,6 +232,17 @@ belong together, in a library that does not depend on Embassy.
 Clock sync stays here, because what it estimates is the timestamps themselves.
 
 **Still to do.** Real hardware.
+
+## Step 11: one job for each library
+
+**Problem.** Surf had wrappers for filters, and both libraries had code for motion sensors. So it was unclear what belongs
+where, and every new filter would have needed another wrapper.
+
+1. **Surf moves data, and Skeg does the math.** `AGENTS.md` says what that means, and `tests/scope.rs` checks it. **Done.**
+2. One adapter for everything: `Timed` runs filters and their monitors as well as controllers. `surf::kalman` and
+   `surf::health` are gone. A recording of a Kalman filter still has the same bytes. **Done.**
+3. Code for one kind of sensor is in the demos: `demo/motion` and `demo/robot`. **Done.**
+4. A library of its own for models of sensors and machines, on top of Skeg. `demo/motion` moves there first. **Open.**
 
 ## More from the review
 

@@ -1,12 +1,16 @@
-//! Controllers as logic for a rider: from a measurement to a command.
+//! Controllers and filters as logic for a rider: from a measurement to a command or an estimate.
 //!
-//! The controllers themselves are in [`skeg`]: PID, LQR, LQG and more. They have no clock, so
+//! There are none in here. [Skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) has them: PID,
+//! LQR, Kalman filters, planners and more. What they have in common is [`Controller`]. They have no clock, so
 //! [`Timed`] tells them how much time has passed between two samples.
+//!
+//! Add `skeg` to your `Cargo.toml`, in the same version that Surf uses. If the versions differ, the compiler says
+//! that `Controller` is not implemented.
 //!
 //! ```
 //! use embassy_time::Instant;
 //! use skeg::pid::{Gains, Pid, Tracking};
-//! use surf::{Ride, RideExt, Sample, control::Timed, ops::map, skeg};
+//! use surf::{Ride, RideExt, Sample, control::Timed, ops::map};
 //!
 //! // Keeps something at 60 °C with 0 to 100 % power.
 //! let gains = Gains { proportional: 8.0_f32, integral: 0.5, derivative: 0.0 };
@@ -17,6 +21,36 @@
 //! assert_eq!(power(heater.ride(Sample::new(Instant::from_secs(1), 57.5))), Some(20.0));
 //! // Still too cold a second later, so it adds 0.5 % for each degree.
 //! assert_eq!(power(heater.ride(Sample::new(Instant::from_secs(2), 57.5))), Some(21.25));
+//! ```
+//!
+//! # Filters
+//!
+//! A Kalman filter works the same way. To watch its sensors, put a monitor behind it:
+//!
+//! ```
+//! use embassy_time::Instant;
+//! use skeg::{
+//!     health::Health, kalman::{Estimate, Fused, Kalman, LinearMotion, ScalarSensor},
+//!     nalgebra::{Matrix1, RowVector1, Vector1},
+//! };
+//! use surf::{Ride, RideExt, Sample, control::Timed, ops::map, ride_fn};
+//!
+//! let filter = Kalman::new(
+//!     LinearMotion::random_walk(0.05_f32), // how fast the room can get warmer
+//!     ScalarSensor::new(RowVector1::new(1.0), 0.2), // the noise of the thermometer
+//!     Estimate::new(Vector1::new(20.0), Matrix1::new(1.0)),
+//! );
+//! let mut filter = Timed::new(filter);
+//! let mut health = map(|fused: Fused<f32, 1>| fused.verdict)
+//!     .then(Timed::new(Health::<f32, 1>::new(50, 4.0)))
+//!     .then(ride_fn(Sample::transpose)); // most of the time, there is nothing to report
+//!
+//! let fused = filter.ride(Sample::new(Instant::from_secs(1), 21.0)).expect("the first one is on time");
+//! assert!(fused.value.verdict.accepted);
+//! assert_eq!(health.ride(fused), None);
+//! // Look ahead, for instance to make up for a delay.
+//! let later = filter.elapsed(Instant::from_secs(3)).expect("it is after the last reading");
+//! assert_eq!(filter.controller().predict(later.since_last).mean, fused.value.estimate.mean);
 //! ```
 //!
 //! # Safety
@@ -30,10 +64,10 @@
 
 use embassy_time::Instant;
 use num_traits::float::FloatCore;
-use skeg::Controller;
+pub use skeg::{Anytime, Constant, Controller, Elapsed, Policy};
 
 use crate::{
-    Ride, Sample,
+    Ride, Sample, TimeError,
     counter::{Counter, Dropped},
     sample::{Late, elapsed},
 };
@@ -44,7 +78,8 @@ use crate::{
 /// row, it takes the last timestamp for wrong and goes on from the new time.
 ///
 /// The command has the timestamp of the measurement that it is based on, so everyone can see how old
-/// that is.
+/// that is. It also keeps the timing error of the measurement, unless the controller already
+/// [allows for that](Controller::COUNTS_TIMING).
 #[derive(Clone, Copy, Debug)]
 pub struct Timed<C> {
     controller: C,
@@ -56,11 +91,11 @@ pub struct Timed<C> {
 
 impl<C> Timed<C> {
     /// For the first sample, no time has passed.
-    pub fn new(controller: C) -> Self {
+    pub const fn new(controller: C) -> Self {
         Self {
             controller,
             at: None,
-            late: Late::default(),
+            late: Late::NONE,
             dropped: Dropped::NOWHERE,
         }
     }
@@ -70,6 +105,19 @@ impl<C> Timed<C> {
     pub const fn count_dropped(mut self, counter: &'static Counter) -> Self {
         self.dropped = Dropped(Some(counter));
         self
+    }
+
+    /// The controller, to look at it.
+    pub const fn controller(&self) -> &C {
+        &self.controller
+    }
+
+    /// The time counts from `at` on, as if a sample had come then.
+    ///
+    /// For logic of your own around this one that tells the controller to begin something new.
+    pub const fn start_at(&mut self, at: Instant) {
+        self.at = Some(at);
+        self.late = Late::NONE;
     }
 
     /// The controller, for logic of your own around this one that changes a target or a gain.
@@ -85,6 +133,13 @@ where
     C: Controller,
     C::Scalar: FloatCore,
 {
+    /// How much time will have passed at `at` since the last sample that was used.
+    ///
+    /// `None` before the first one, or if `at` is before the last one.
+    pub fn elapsed(&self, at: Instant) -> Option<Elapsed<C::Scalar>> {
+        elapsed(at.checked_duration_since(self.at?)?, TimeError::NONE)
+    }
+
     /// Uses a sample, or drops it.
     fn update(&mut self, input: &Sample<C::Input>) -> Option<Sample<C::Output>> {
         let last = self.at.unwrap_or(input.at);
@@ -102,7 +157,11 @@ where
         }
         Some(Sample {
             at: input.at,
-            timing: input.timing,
+            timing: if C::COUNTS_TIMING {
+                TimeError::NONE
+            } else {
+                input.timing
+            },
             value: command?,
         })
     }

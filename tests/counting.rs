@@ -99,24 +99,22 @@ fn clock_sync_counts_values_and_not_fixes() {
 #[cfg(feature = "nalgebra")]
 mod filters {
     use super::*;
+    use skeg::kalman::{Estimate, Kalman, LinearMotion, ScalarSensor};
     use surf::{
-        attitude::{AttitudeFilter, Noise},
-        imu::{Calibration, GRAVITY, Imu},
-        kalman::{Estimate, Kalman, LinearMotion, ScalarSensor},
-        nalgebra::{Matrix2, RowVector2, Vector2, Vector3},
+        control::Timed,
+        nalgebra::{Matrix2, RowVector2, Vector2},
     };
 
     #[test]
     fn kalman_counts_late_readings_but_not_glitches() {
         static DROPPED: Counter = Counter::new();
         let start = Estimate::new(Vector2::zeros(), Matrix2::identity());
-        let mut filter = Kalman::new(
+        let filter = Kalman::new(
             LinearMotion::new(Matrix2::new(0.0, 1.0, 0.0, 0.0), Matrix2::identity()),
             ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.1),
             start,
-        )
-        .with_gate(4.0)
-        .count_dropped(&DROPPED);
+        );
+        let mut filter = Timed::new(filter.with_gate(4.0)).count_dropped(&DROPPED);
         let mut ride = |ms, value| {
             let out = filter.ride(Sample::new(Instant::from_millis(ms), value));
             out.map(|out| out.value.verdict.accepted)
@@ -127,31 +125,5 @@ mod filters {
         assert_eq!(ride(30, 1e6), Some(false), "a glitch");
         assert_eq!(ride(12, 0.0), None, "late");
         assert_eq!(DROPPED.get(), 2);
-    }
-
-    #[test]
-    fn the_attitude_filter_counts_useless_readings() {
-        static DROPPED: Counter = Counter::new();
-        let mut filter = AttitudeFilter::<f32>::new(Noise::default()).count_dropped(&DROPPED);
-        let up = [0.0, 0.0, GRAVITY as f32];
-        let mut ride = |ms, gyro: f32, accel: [f32; 3]| {
-            let value = Imu {
-                accel: Vector3::from(accel),
-                gyro: Vector3::new(gyro, 0.0, 0.0),
-            };
-            let sample = Sample::new(Instant::from_millis(ms), value);
-            filter.ride(Either::First(sample)).is_some()
-        };
-        assert!(!ride(5, 0.0, [0.0; 3]), "falls, so there is no up yet");
-        assert!(ride(10, 0.0, up));
-        assert!(!ride(15, f32::NAN, up), "nobody knows how it turned");
-        assert!(ride(15, 0.0, [f32::NAN; 3]), "the gyroscope is enough");
-        assert!(!ride(12, 0.0, up), "late");
-        assert_eq!(DROPPED.get(), 3);
-
-        // A new calibration is not a reading.
-        let calibration = Sample::new(Instant::from_millis(20), Calibration::default());
-        assert!(filter.ride(Either::Second(calibration)).is_none());
-        assert_eq!(DROPPED.get(), 3);
     }
 }

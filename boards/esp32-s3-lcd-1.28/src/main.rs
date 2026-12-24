@@ -11,7 +11,7 @@
 //!
 //! See the README for how to install the tools, and for what to do if the horizon moves the wrong
 //! way. Everything that can be tested without the board is not here: the filter is
-//! `surf::attitude`, and the drawing is in `demo/horizon`.
+//! `demo/motion`, and the drawing is in `demo/horizon`.
 
 #![no_std]
 #![no_main]
@@ -39,6 +39,11 @@ use esp_hal::{
 };
 use gc9a01::AsyncSpiInterface;
 use horizon::{Director, Frame};
+use motion::{
+    Calibrate, Compensate, Level, Start,
+    attitude::{Attitude, AttitudeFilter, Noise},
+    imu::{Calibration, Calibrator, Imu, Progress},
+};
 use mounting::MOUNTING;
 use screen::Screen;
 use sensor::{MotionSensor, Report, only_good};
@@ -46,8 +51,7 @@ use static_cell::ConstStaticCell;
 use store::Store;
 use surf::{
     Merge,
-    attitude::{Attitude, AttitudeFilter, Noise},
-    imu::{Calibration, Calibrator, Compensate, Imu, Progress, Start},
+    control::Timed,
     nalgebra::Vector3,
     ops::Decimate,
     prelude::*,
@@ -152,7 +156,9 @@ async fn main(spawner: Spawner) {
         estimate[offset_sigma: f32] = Rider::new(
             // A new calibration makes it start over.
             Merge::new(COMPENSATED.rx(), CALIBRATION.rx()),
-            AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), offset_sigma),
+            Level::new(Timed::new(
+                AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), offset_sigma),
+            )),
             ATTITUDE.tx(),
         )
     );
@@ -175,7 +181,7 @@ async fn main(spawner: Spawner) {
         spawner,
         calibrate = Rider::new(
             Merge::new(RAW.rx(), START.rx()),
-            Calibrator::new(),
+            Calibrate::new(Calibrator::new()),
             PROGRESS.tx(),
         )
     );

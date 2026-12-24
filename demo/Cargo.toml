@@ -1,8 +1,8 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "port", "computer", "force", "horizon", "cartpole"]
+members = ["messages", "port", "computer", "force", "motion", "horizon", "robot", "cartpole"]
 # So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "port", "computer", "force", "horizon", "cartpole"]
+default-members = [".", "messages", "port", "computer", "force", "motion", "horizon", "robot", "cartpole"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -17,11 +17,15 @@ embedded-graphics = "0.8"
 embedded-io-async = { version = "0.7", features = ["std"] }
 fan-messages = { path = "messages" }
 horizon = { path = "horizon" }
+motion = { path = "motion" }
 png = "0.18"
 port = { path = "port" }
 postcard-schema = { version = "0.2.6", features = ["derive"] }
 ratatui = "0.30"
+robot = { path = "robot" }
 serde = { version = "1", default-features = false, features = ["derive"] }
+# The same version as the library.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09" }
 
 # The same as for the library.
 [workspace.lints.rust]
@@ -85,12 +89,20 @@ embassy-time.workspace = true
 embedded-graphics.workspace = true
 fan-messages.workspace = true
 horizon.workspace = true
+motion.workspace = true
 png.workspace = true
 port.workspace = true
+robot.workspace = true
 
 [lints]
 workspace = true
 
-# Its tests plan thousands of times.
+# Their tests plan or simulate thousands of times.
 [profile.dev.package.cartpole]
+opt-level = 2
+
+[profile.dev.package.motion]
+opt-level = 2
+
+[profile.dev.package.robot]
 opt-level = 2

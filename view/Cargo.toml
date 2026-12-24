@@ -26,7 +26,10 @@ critical-section = { version = "1", features = ["std"] }
 embassy-sync = "0.8"
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
 postcard-schema = { version = "0.2.6", features = ["derive"] }
+robot = { path = "../demo/robot" }
 serde = { version = "1", features = ["derive"] }
+# The same version as the library.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09" }
 
 # The same as for the library.
 [lints.rust]

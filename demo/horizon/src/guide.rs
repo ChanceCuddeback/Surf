@@ -6,12 +6,11 @@ use embedded_graphics::{
     prelude::*,
     primitives::{PrimitiveStyle, Rectangle, Triangle},
 };
-use surf::{
-    Either, Ride, Sample,
+use motion::{
     attitude::Attitude,
     imu::{Failure, Progress},
-    time::Heard,
 };
+use surf::{Either, Ride, Sample, time::Heard};
 
 use crate::{Frame, Mounting, SIZE, View, centered, draw_no_signal};
 

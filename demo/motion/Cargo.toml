@@ -1,0 +1,26 @@
+[package]
+name = "motion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Finds out how a device is held, from its motion sensor"
+
+# This also has to compile for chips, so nothing here may need `std`.
+[dependencies]
+crabsurf = { workspace = true, features = ["black-box"] }
+crc = "3"
+# Without the workspace's clock, which needs `std`.
+embassy-time = "0.5"
+heapless = { version = "0.9", features = ["serde"] }
+num-traits = { version = "0.2", default-features = false }
+postcard-schema.workspace = true
+serde.workspace = true
+skeg = { workspace = true, features = ["postcard-schema", "serde"] }
+
+[dev-dependencies]
+crabsurf = { workspace = true, features = ["std", "stream"] }
+
+[lints]
+workspace = true

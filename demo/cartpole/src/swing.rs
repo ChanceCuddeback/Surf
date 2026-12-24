@@ -9,19 +9,17 @@
 //! It is only the logic yet, and no rider: a plan takes a small chip long, and nothing else would run
 //! meanwhile. `boards/emulated` counts how long.
 
-use surf::{
-    nalgebra::{Matrix4, Vector1, Vector2, convert},
-    skeg::{
-        Controller, Elapsed,
-        kalman::Estimate,
-        optimize::{
-            Mhe, Mpc, Number, Observed, Seen, Task,
-            sets::{Range, Set},
-        },
-        real::Real,
-        sim::rk4,
+use skeg::{
+    Controller, Elapsed,
+    kalman::Estimate,
+    optimize::{
+        Mhe, Mpc, Number, Observed, Seen, Task,
+        sets::{Range, Set},
     },
+    real::Real,
+    sim::rk4,
 };
+use surf::nalgebra::{Matrix4, Vector1, Vector2, convert};
 
 use crate::{CART, FORCE, STEPS, State};
 

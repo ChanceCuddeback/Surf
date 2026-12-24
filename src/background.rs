@@ -24,7 +24,7 @@
 //! use surf::{
 //!     Counter, Merge, Pass, Rider, Sample, Sink, launch,
 //!     background::{Background, Follow},
-//!     skeg::{Anytime, Constant, Controller, Elapsed, Policy},
+//!     control::{Anytime, Constant, Controller, Elapsed, Policy},
 //!     time::Meter,
 //!     wave::Latest,
 //! };
@@ -280,7 +280,7 @@ pub struct Follow<P, F> {
 impl<P, F> Follow<P, F> {
     /// There is no way around a fallback, because every solver fails at some point. For something that falls
     /// over by itself, no force is not a safe one. Take a
-    /// [state feedback](skeg::feedback::StateFeedback) or a brake.
+    /// state feedback, such as an LQR, or a brake.
     pub const fn new(fallback: F) -> Self {
         Self {
             policy: None,

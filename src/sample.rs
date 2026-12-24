@@ -107,6 +107,19 @@ impl<T: Interpolate> Sample<T> {
     }
 }
 
+impl<T> Sample<Option<T>> {
+    /// Nothing if the value is `None`. The same as for [`Option::transpose`].
+    ///
+    /// `ride_fn(Sample::transpose)` only lets through what is there.
+    pub fn transpose(self) -> Option<Sample<T>> {
+        Some(Sample {
+            at: self.at,
+            timing: self.timing,
+            value: self.value?,
+        })
+    }
+}
+
 /// Tells readings that are late from a clock that went back.
 ///
 /// Logic that moves forward in time has to drop what is older than its last reading. But if that one
@@ -136,7 +149,7 @@ impl Late {
     }
 }
 
-/// What the filters and controllers of `skeg` want to know about time.
+/// What a [`Controller`](skeg::Controller) wants to know about time.
 pub(crate) fn elapsed<T: FloatCore>(since: Duration, error: TimeError) -> Option<skeg::Elapsed<T>> {
     Some(skeg::Elapsed {
         since_last: seconds(since)?,

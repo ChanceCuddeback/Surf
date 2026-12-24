@@ -13,10 +13,14 @@ use std::{
 use embassy_time::Instant;
 use embedded_graphics::pixelcolor::RgbColor as _;
 use horizon::{Director, Frame, Mounting, News, Picture, SIZE, View};
+use motion::{
+    Calibrate, Compensate, Level, Start,
+    attitude::{AttitudeFilter, Noise},
+    imu::{Calibration, Calibrator, GRAVITY, Imu, Progress, Side},
+};
 use surf::{
     Either, Ride, Sample,
-    attitude::{AttitudeFilter, Noise},
-    imu::{Calibration, Calibrator, Compensate, GRAVITY, Imu, Progress, Side, Start},
+    control::Timed,
     nalgebra::{Rotation3, Vector3},
     time::Heard,
 };
@@ -131,7 +135,7 @@ impl Sheet {
 }
 
 fn fly() -> anyhow::Result<()> {
-    let mut filter = AttitudeFilter::new(Noise::default());
+    let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
     let mut sheet = Sheet::new();
     println!("  time   pitch (true)    roll (true)");
@@ -160,9 +164,9 @@ fn fly() -> anyhow::Result<()> {
 
 /// The same riders as on the board, but called one after the other.
 struct Board {
-    calibrator: Calibrator<f32>,
+    calibrator: Calibrate<f32>,
     compensate: Compensate<f32>,
-    filter: AttitudeFilter<f32>,
+    filter: Level<f32>,
     director: Director,
     rng: Rng,
     readings: u64,
@@ -206,7 +210,7 @@ impl Board {
                 self.show(Either::Second(progress));
             }
             let better = self.compensate.ride(Either::First(raw));
-            if let Some(seen) = better.and_then(|better| self.filter.ride(better)) {
+            if let Some(seen) = better.and_then(|better| self.filter.ride(Either::First(better))) {
                 self.show(Either::First(seen));
             }
         }
@@ -233,9 +237,9 @@ impl Board {
 fn calibrate() -> anyhow::Result<()> {
     let mounting = Mounting::new([[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
     let mut board = Board {
-        calibrator: Calibrator::new(),
+        calibrator: Calibrate::new(Calibrator::new()),
         compensate: Compensate::new(Calibration::none()),
-        filter: AttitudeFilter::new(Noise::default()),
+        filter: Level::new(Timed::new(AttitudeFilter::new(Noise::default()))),
         director: Director::new(mounting),
         rng: Rng(0x1234_5678_9ABC_DEF1),
         readings: 0,

@@ -2,16 +2,16 @@
 #![cfg(feature = "nalgebra")]
 
 use embassy_time::{Duration, Instant};
+use skeg::{
+    Controller as _, Elapsed,
+    feedback::{Lqg, StateFeedback},
+    kalman::{Actuated, Estimate, Kalman, LinearMotion, ScalarSensor},
+    pid::{Gains, Pid, Tracking},
+};
 use surf::{
     Counter, Ride, Sample,
     control::Timed,
-    kalman::{Actuated, Estimate, Kalman, LinearMotion, ScalarSensor},
     nalgebra::{Matrix2, RowVector2, Vector1, Vector2},
-    skeg::{
-        self, Controller as _, Elapsed,
-        feedback::{Lqg, StateFeedback},
-        pid::{Gains, Pid, Tracking},
-    },
 };
 
 /// Only the integral, so that the output is the time that has passed: 1 per second.
@@ -93,7 +93,7 @@ fn settings_can_change_while_it_runs() {
 }
 
 fn lqg() -> Lqg<f32, 2, 1, ScalarSensor<f32, 2>> {
-    let filter = skeg::kalman::Kalman::new(
+    let filter = Kalman::new(
         Actuated::new(LinearMotion::constant_velocity(0.5), Vector2::new(0.0, 1.0)),
         ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.1),
         Estimate::new(Vector2::new(0.0, 3.0), Matrix2::identity()),
@@ -125,11 +125,12 @@ fn without_a_command_an_lqg_estimates_like_the_filter() {
         let filter = *control.filter();
         Lqg::new(filter, StateFeedback::new(RowVector2::zeros()))
     };
-    let mut filter = Kalman::new(
+    let filter = Kalman::new(
         LinearMotion::constant_velocity(0.5),
         ScalarSensor::new(RowVector2::new(1.0, 0.0), 0.1),
         Estimate::new(Vector2::new(0.0, 3.0), Matrix2::identity()),
     );
+    let mut filter = Timed::new(filter);
     let mut control = Timed::new(control);
     for i in 0..100_u16 {
         let input = Sample::new(
@@ -154,4 +155,27 @@ fn it_changes_nothing_about_the_controller() {
         let expected = bare.step(&reading, Elapsed::seconds(since));
         assert_eq!(timed.ride(input).map(|out| out.value), expected);
     }
+}
+
+/// For logic that begins something new: the time counts from there, and not from the last sample.
+#[test]
+fn the_time_can_start_anew() {
+    let mut watch = stopwatch();
+    watch.ride(sample(1_000, 0.0));
+    watch.start_at(Instant::from_secs(10));
+    assert_eq!(
+        watch.elapsed(Instant::from_secs(12)).unwrap().since_last,
+        2.0
+    );
+    let now = watch.ride(sample(13_000, 0.0)).unwrap();
+    assert!((now.value - 3.0).abs() < 1e-9, "{}", now.value);
+    // What came before it is late.
+    assert!(watch.ride(sample(9_000, 0.0)).is_none());
+}
+
+#[test]
+fn what_is_not_there_is_left_out() {
+    let some = Sample::new(Instant::from_secs(1), Some(3)).give_or_take(Duration::from_millis(2));
+    assert_eq!(some.transpose(), Some(some.map(|_| 3)));
+    assert_eq!(some.map(|_| None::<u8>).transpose(), None);
 }

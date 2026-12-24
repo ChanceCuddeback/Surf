@@ -2,7 +2,8 @@
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::Input;
-use surf::{Sample, Source, imu::Start};
+use motion::Start;
+use surf::{Sample, Source};
 
 /// Yields once per press. Give it a rider of its own, because it must not be interrupted while it
 /// waits for the contacts to settle.
