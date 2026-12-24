@@ -19,8 +19,11 @@ postcard-schema.workspace = true
 serde.workspace = true
 skeg = { workspace = true, features = ["postcard-schema", "serde"] }
 
+# So that it can be tested on its own.
 [dev-dependencies]
 crabsurf = { workspace = true, features = ["std", "stream"] }
+critical-section.workspace = true
+embassy-time.workspace = true
 
 [lints]
 workspace = true

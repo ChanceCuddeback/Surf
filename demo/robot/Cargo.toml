@@ -14,5 +14,11 @@ crabsurf = { workspace = true, features = ["stream"] }
 embassy-time = "0.5"
 num-traits = { version = "0.2", default-features = false }
 
+# So that it can be tested on its own.
+[dev-dependencies]
+crabsurf = { workspace = true, features = ["std"] }
+critical-section.workspace = true
+embassy-time.workspace = true
+
 [lints]
 workspace = true

@@ -1165,6 +1165,7 @@ version = "0.0.0"
 dependencies = [
  "crabsurf",
  "crc",
+ "critical-section",
  "embassy-time",
  "heapless",
  "num-traits",
@@ -1773,6 +1774,7 @@ name = "robot"
 version = "0.0.0"
 dependencies = [
  "crabsurf",
+ "critical-section",
  "embassy-time",
  "num-traits",
 ]
