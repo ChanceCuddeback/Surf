@@ -4,6 +4,8 @@ use embassy_time::{Duration, Instant, Ticker, with_deadline};
 
 use crate::{Sample, Source};
 
+pub use crate::meter::{Meter, Metered, Timing};
+
 /// A sensor that can be read on demand.
 ///
 /// Implement this for your driver. If reads can fail, make `Value` a `Result`

@@ -167,6 +167,16 @@ launch!(spawner, control = Rider::new(
 The division of labor: skeg does the math and has no clock. crabsurf has the timestamps, moves the
 data, records it, and switches things off. See `surf::control`.
 
+### When a computation takes long
+
+A solver must not hold up a loop with a hard deadline, so they run apart. `Background` runs the solver in small
+portions, up to a time limit, and publishes a plan. `Follow` turns the newest plan into a command for each
+reading. It cannot be built without a fallback, for when the solver fails.
+
+On an emulated chip, a loop inside of an interrupt gave all of its commands on time, 1000 per second, while the solver next
+to it was slow, blocked the processor for 300 ms, got nonsense, or never finished. Each came within 39 µs. That is a
+measurement and no proof, so measure yours with a `Meter`. See `surf::background`.
+
 ## Deciding when it is safe to decide
 
 Each `Sample` states how far off its timestamp may be. Clock sync and slow reads fill
@@ -423,6 +433,8 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
 - **Camera images** in strips through `camera`: gray, color or JPEG.
 - **Laser scanners** in 2D and 3D through `lidar`, corrected for the motion of the robot.
 - **Uncertainty** in time and value that travels with the data.
+- **Slow computations** through `Background` and `Follow`, next to a loop that must never be late, and a
+  `Meter` that shows how late it ever was.
 - **Counters** for every reading that a filter, an alignment or a clock sync has to drop.
 - **Operators:** `RollingMean`, `RollingStats`, `LowPass`, `Latency`, `Rate`,
   `Decimate`, `map`, `Threshold` with hysteresis or a confidence level, and `Windowed` for your own math over

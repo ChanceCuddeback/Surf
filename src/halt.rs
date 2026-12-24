@@ -61,7 +61,8 @@
 //!
 //! A rider reacts the next time it gets the processor. That can take as long as the
 //! longest computation of any rider on the same executor. If that is too slow, run the
-//! guarded riders on an interrupt executor with a higher priority.
+//! guarded riders on an interrupt executor with a higher priority. For computations that take
+//! long, there is [`background`](crate::background).
 
 use core::{
     cell::RefCell,

@@ -30,8 +30,8 @@ mod swing;
 
 pub use rig::{Encoders, Motor, Rig, count};
 pub use swing::{
-    PLAN_ITERATIONS, PLAN_STEP, PLAN_STEPS, Pilot, PilotState, Planner, RAIL, SwingUp,
-    WATCH_ITERATIONS, WINDOW, Watched, Watcher, planner, watcher,
+    PLAN_PASSES, PLAN_STEP, PLAN_STEPS, Pilot, PilotState, Planner, RAIL, SwingUp, WATCH_PASSES,
+    WINDOW, Watched, Watcher, planner, watcher,
 };
 
 use embassy_executor::Spawner;
