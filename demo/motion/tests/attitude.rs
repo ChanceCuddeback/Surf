@@ -739,7 +739,6 @@ fn it_keeps_what_is_known_about_the_timing() {
 }
 
 #[test]
-#[expect(clippy::float_cmp, reason = "both compute the same thing")]
 fn the_brief_version_says_the_same_in_less_memory() {
     let mut filter = Timed::new(AttitudeFilter::new(Noise::default()));
     // It leans, and it turns.
@@ -751,12 +750,12 @@ fn the_brief_version_says_the_same_in_less_memory() {
     let brief = full.value.brief();
     assert_eq!(brief.up(), full.value.up());
     assert_eq!(
-        [brief.roll(), brief.pitch(), brief.yaw()],
-        [full.value.roll(), full.value.pitch(), full.value.yaw()]
+        [brief.roll(), brief.pitch(), brief.yaw()].map(f64::to_bits),
+        [full.value.roll(), full.value.pitch(), full.value.yaw()].map(f64::to_bits)
     );
     assert_eq!(
-        [brief.tilt_sigma, brief.yaw_sigma],
-        [full.value.tilt_sigma(), full.value.yaw_sigma()]
+        [brief.tilt_sigma, brief.yaw_sigma].map(f64::to_bits),
+        [full.value.tilt_sigma(), full.value.yaw_sigma()].map(f64::to_bits)
     );
     assert_eq!((brief.rate, brief.accepted), (full.value.rate, true));
     // The docs promise 56. The full one has 216 where addresses have 32 bits.

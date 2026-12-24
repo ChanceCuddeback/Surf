@@ -40,7 +40,7 @@ use esp_hal::{
 use gc9a01::AsyncSpiInterface;
 use horizon::{Director, Frame};
 use motion::{
-    Calibrate, Compensate, Level, Start,
+    Calibrate, Compensate, Leveler, Start,
     attitude::{Attitude, AttitudeFilter, Noise},
     imu::{Calibration, Calibrator, Imu, Progress},
 };
@@ -156,7 +156,7 @@ async fn main(spawner: Spawner) {
         estimate[offset_sigma: f32] = Rider::new(
             // A new calibration makes it start over.
             Merge::new(COMPENSATED.rx(), CALIBRATION.rx()),
-            Level::new(Timed::new(
+            Leveler::new(Timed::new(
                 AttitudeFilter::new(Noise::default()).with_bias(Vector3::zeros(), offset_sigma),
             )),
             ATTITUDE.tx(),

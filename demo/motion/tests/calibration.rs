@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 
 use embassy_time::Instant;
 use motion::{
-    Calibrate, Compensate, Level, Start,
+    Calibrate, Compensate, Leveler, Start,
     attitude::{AttitudeFilter, Noise},
     imu::{Calibrated, Calibration, Calibrator, Failure, GRAVITY, Imu, Poses, Progress, Side},
 };
@@ -541,7 +541,7 @@ fn a_whole_pipeline_finds_up_after_a_calibration() {
     bench.truth.accel_offset = Vector3::new(0.8, -0.6, 0.3);
     let mut calibrator = Calibrate::new(Calibrator::new());
     let mut compensate = Compensate::new(Calibration::none());
-    let mut filter = Level::new(Timed::new(AttitudeFilter::new(Noise::default())));
+    let mut filter = Leveler::new(Timed::new(AttitudeFilter::new(Noise::default())));
 
     let up = Vector3::new(0.3, -0.2, 0.93).normalize();
     let still = Imu {
@@ -551,7 +551,7 @@ fn a_whole_pipeline_finds_up_after_a_calibration() {
     let tilt_after = |seconds: u32,
                       bench: &mut Bench,
                       compensate: &mut Compensate<f64>,
-                      filter: &mut Level<f64>| {
+                      filter: &mut Leveler<f64>| {
         let mut last = None;
         for _ in 0..seconds * 100 {
             let raw = bench.reads(still);

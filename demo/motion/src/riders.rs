@@ -1,7 +1,7 @@
 //! The motion sensor as part of a whole: raw readings go in, and out comes which way is up.
 //!
 //! ```text
-//! sensor -> RAW -> Compensate -> COMPENSATED -> Level -> ATTITUDE
+//! sensor -> RAW -> Compensate -> COMPENSATED -> Leveler -> ATTITUDE
 //!            |         ^                          ^
 //!            |         +------ CALIBRATION -------+
 //!            v                     ^
@@ -90,28 +90,28 @@ impl<T: Real + Serialize + DeserializeOwned> Memory for Compensate<T> {
 /// [`Compensate`].
 ///
 /// ```
-/// use motion::{Level, attitude::{Attitude, AttitudeFilter, Noise}};
+/// use motion::{Leveler, attitude::{Attitude, AttitudeFilter, Noise}};
 /// use surf::{Counter, RideExt, control::Timed, ops::map};
 ///
 /// static DROPPED: Counter = Counter::new();
 ///
 /// // An `Attitude` is large. Most riders only need a `Brief`, so shorten it before it gets into a wave.
-/// let level = Level::new(Timed::new(AttitudeFilter::<f32>::new(Noise::default())).count_dropped(&DROPPED))
+/// let level = Leveler::new(Timed::new(AttitudeFilter::<f32>::new(Noise::default())).count_dropped(&DROPPED))
 ///     .then(map(|attitude: Attitude<f32>| attitude.brief()));
 /// ```
 #[derive(Clone, Copy, Debug)]
-pub struct Level<T> {
+pub struct Leveler<T> {
     filter: Timed<AttitudeFilter<T>>,
 }
 
-impl<T: Real> Level<T> {
+impl<T: Real> Leveler<T> {
     /// Runs this filter.
     pub const fn new(filter: Timed<AttitudeFilter<T>>) -> Self {
         Self { filter }
     }
 }
 
-impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for Level<T> {
+impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for Leveler<T> {
     type Out = Sample<Attitude<T>>;
 
     fn ride(&mut self, input: Either<Sample<Imu<T>>, Sample<Calibration<T>>>) -> Option<Self::Out> {
@@ -125,7 +125,7 @@ impl<T: Real> Ride<Either<Sample<Imu<T>>, Sample<Calibration<T>>>> for Level<T> 
     }
 }
 
-impl<T: Real + Serialize + DeserializeOwned> Memory for Level<T> {
+impl<T: Real + Serialize + DeserializeOwned> Memory for Leveler<T> {
     type State = TimedState<Option<AttitudeState<T>>>;
 
     fn state(&self) -> Self::State {

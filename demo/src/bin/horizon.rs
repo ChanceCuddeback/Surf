@@ -14,7 +14,7 @@ use embassy_time::Instant;
 use embedded_graphics::pixelcolor::RgbColor as _;
 use horizon::{Director, Frame, Mounting, News, Picture, SIZE, View};
 use motion::{
-    Calibrate, Compensate, Level, Start,
+    Calibrate, Compensate, Leveler, Start,
     attitude::{AttitudeFilter, Noise},
     imu::{Calibration, Calibrator, GRAVITY, Imu, Progress, Side},
 };
@@ -166,7 +166,7 @@ fn fly() -> anyhow::Result<()> {
 struct Board {
     calibrator: Calibrate<f32>,
     compensate: Compensate<f32>,
-    filter: Level<f32>,
+    filter: Leveler<f32>,
     director: Director,
     rng: Rng,
     readings: u64,
@@ -239,7 +239,7 @@ fn calibrate() -> anyhow::Result<()> {
     let mut board = Board {
         calibrator: Calibrate::new(Calibrator::new()),
         compensate: Compensate::new(Calibration::none()),
-        filter: Level::new(Timed::new(AttitudeFilter::new(Noise::default()))),
+        filter: Leveler::new(Timed::new(AttitudeFilter::new(Noise::default()))),
         director: Director::new(mounting),
         rng: Rng(0x1234_5678_9ABC_DEF1),
         readings: 0,

@@ -4,7 +4,7 @@ use std::fmt::Debug;
 
 use embassy_time::{Duration, Instant};
 use motion::{
-    Calibrate, Compensate, Level, Start,
+    Calibrate, Compensate, Leveler, Start,
     attitude::{AttitudeFilter, Noise},
     imu::{Calibration, Calibrator, GRAVITY, Imu, Side},
 };
@@ -106,7 +106,7 @@ fn a_calibration_replays_exactly() {
         .collect();
     replays_exactly(|| Compensate::new(Calibration::none()), &input);
     replays_exactly(
-        || Level::new(Timed::new(AttitudeFilter::new(Noise::default()))),
+        || Leveler::new(Timed::new(AttitudeFilter::new(Noise::default()))),
         &input,
     );
 }
@@ -172,7 +172,7 @@ fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
 #[test]
 fn the_attitude_filter_counts_useless_readings() {
     static DROPPED: Counter = Counter::new();
-    let mut filter = Level::new(
+    let mut filter = Leveler::new(
         Timed::new(AttitudeFilter::<f32>::new(Noise::default())).count_dropped(&DROPPED),
     );
     let up = [0.0, 0.0, GRAVITY as f32];

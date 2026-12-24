@@ -14,4 +14,4 @@ pub mod riders;
 mod schema;
 mod time;
 
-pub use riders::{Calibrate, Compensate, Level, Start};
+pub use riders::{Calibrate, Compensate, Leveler, Start};
