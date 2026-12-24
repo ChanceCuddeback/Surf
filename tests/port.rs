@@ -260,6 +260,25 @@ fn messages_of_several_viewers_do_not_get_mixed() {
     }
 }
 
+/// The threads above may run one after the other. This one cannot be lucky.
+#[test]
+fn half_a_message_waits_for_the_rest() {
+    let (listener, address) = listener();
+    let (_to, mut from) = Port::listen(listener).unwrap().split();
+    let [mut one, mut other] = [(); 2].map(|()| TcpStream::connect(address).unwrap());
+    let mut next = || {
+        let mut bytes = [0; 64];
+        let Ok(size) = wait_for(from.read(&mut bytes));
+        bytes[..size].to_vec()
+    };
+    one.write_all(b"whole\0ha").unwrap();
+    assert_eq!(next(), b"whole\0");
+    other.write_all(b"other\0").unwrap();
+    assert_eq!(next(), b"other\0");
+    one.write_all(b"lf\0").unwrap();
+    assert_eq!(next(), b"half\0");
+}
+
 /// Nothing is thrown away by the port, because the link knows better what is old.
 #[test]
 fn a_lost_connection_comes_back() {
