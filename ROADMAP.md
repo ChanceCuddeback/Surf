@@ -244,6 +244,19 @@ where, and every new filter would have needed another wrapper.
 3. Code for one kind of sensor is in the demos: `demo/motion` and `demo/robot`. **Done.**
 4. A library of its own for models of sensors and machines, on top of Skeg. `demo/motion` moves there first. **Open.**
 
+## Step 12: computers and simulations
+
+**Problem.** Riders also run on the computer inside of a robot, but there, every program had its own code for connections.
+And a lineup that controls something could only be tried in real time, with another result each time.
+
+1. Connections for a computer: `surf::port` with TCP, UDP and serial ports, behind `std` and `serial`. **Done.** The demos and the
+   viewer use it.
+2. A clock that belongs to the simulation: `surf::sim`. **Done.** A test launches all riders of `demo/cartpole` on an
+   Embassy executor, twice, and compares every bit. `demo/simulated` balances the pendulum for a minute, in about 0.2 seconds.
+
+**Still to do.** UDP in the viewer. A physics engine as the world, which belongs into another library. Try serial ports with real
+cables: so far, only simulated ones were unplugged.
+
 ## More from the review
 
 An independent review in December 2026 found the problems that led to steps in between. These points

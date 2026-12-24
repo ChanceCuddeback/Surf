@@ -43,7 +43,7 @@ On top of that:
 | `src/` | the library |
 | `tests/` | its tests, one file per topic |
 | `view/` | the viewer for streams, a package of its own |
-| `demo/` | programs that run without hardware, a workspace of its own. Models and code for sensors are in here too. |
+| `demo/` | programs that run without hardware, a workspace of its own. Models and code for sensors are in here too. `simulated` has a simulated clock, so it is built on its own. |
 | `boards/` | firmware for real boards, and for an emulated one. Each is a package of its own and may need its own compiler. |
 | [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) | the math of filters and controllers, in another repository. It has no clock and knows nothing about riders. |
 | `docs/RIDERS.md` | everything that plugs into a rider. A test fails if something is missing there. |
@@ -55,12 +55,13 @@ CI runs these. Run them before every push.
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --features std,flash,heatshrink,defmt
-cargo test --features std,flash,heatshrink
-cargo test --features std,flash,heatshrink --no-default-features
-cargo doc --no-deps --features std,flash,heatshrink
+cargo clippy --all-targets --features std,flash,heatshrink,serial,sim,defmt
+cargo test --features std,flash,heatshrink,serial,sim
+cargo test --features std,flash,heatshrink,serial,sim --no-default-features
+cargo doc --no-deps --features std,flash,heatshrink,serial,sim
 (cd view && cargo fmt --check && cargo clippy --all-targets && cargo test)
 (cd demo && cargo fmt --all --check && cargo clippy --all-targets && cargo test)
+(cd demo && cargo clippy --all-targets -p simulated && cargo test -p simulated)
 ```
 
 CI treats warnings as errors and also builds for four kinds of chips, and the firmware in `boards/`.

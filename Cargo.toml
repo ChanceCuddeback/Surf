@@ -27,6 +27,18 @@ black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra
 flash = ["black-box", "dep:embedded-storage-async", "dep:sequential-storage"]
 # Stream samples to a computer while running.
 stream = ["black-box", "dep:cobs", "dep:embedded-io-async", "dep:postcard-schema", "skeg/postcard-schema"]
+# Serial ports of a computer for streams (`surf::port`).
+serial = ["std", "stream", "dep:serialport"]
+# Riders in a simulated world with a simulated clock (`surf::sim`). Not together with a real clock, so never turn
+# this on in a program for a chip or in a library.
+sim = [
+    "std",
+    "dep:embassy-executor",
+    "embassy-executor/executor-thread",
+    "embassy-executor/platform-std",
+    "embassy-executor/scheduler-priority",
+    "embassy-time/mock-driver",
+]
 # Heatshrink compression for streams.
 heatshrink = ["stream", "dep:heatshrink-lib"]
 # `defmt::Format` for the public data types.
@@ -36,6 +48,7 @@ defmt = ["dep:defmt", "embassy-time/defmt", "skeg/defmt"]
 cobs = { version = "0.3", default-features = false, optional = true }
 crc = { version = "3", optional = true }
 defmt = { version = "1", optional = true }
+embassy-executor = { version = "0.10", optional = true }
 embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
@@ -49,6 +62,7 @@ postcard = { version = "1", default-features = false, optional = true }
 postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
+serialport = { version = "4", default-features = false, optional = true }
 # Only its interfaces, such as `Controller`, and never an algorithm. Without its default features, almost none are
 # in there, so the compiler watches over that. `tests/scope.rs` does the rest.
 skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09", default-features = false }
@@ -65,6 +79,7 @@ serde = { version = "1", features = ["derive"] }
 critical-section = { version = "1", features = ["std"] }
 embedded-io-async = "0.7"
 embedded-storage-async = "0.4"
+serialport = { version = "4", default-features = false }
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
 
 # What the rules in `.claude/skills/rust-skills` say, as far as a tool can check it. The
@@ -108,7 +123,7 @@ multiple_crate_versions = "allow"
 unused_async_trait_impl = "allow"
 
 [package.metadata.docs.rs]
-features = ["std", "flash", "heatshrink"]
+features = ["std", "flash", "heatshrink", "serial", "sim"]
 
 # The filter tests simulate thousands of runs.
 [profile.test]

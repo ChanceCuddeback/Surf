@@ -16,12 +16,11 @@ use super::{Answer, Difference, Event, Receipt, Receiver, Remote, SendError};
 use crate::{
     codec::Codec,
     def::{self, Messages},
+    port,
 };
 
 /// How long a device may take to describe itself.
 const INTRODUCTION: Duration = Duration::from_secs(5);
-/// How long one read may take.
-const TICK: Duration = Duration::from_millis(20);
 const CHUNK: usize = 16 * 1024;
 
 /// Talks to a device: hears what it sends, and sends messages to it.
@@ -54,8 +53,8 @@ const CHUNK: usize = 16 * 1024;
 ///
 /// # Other connections
 ///
-/// `P` can be anything that reads and writes, such as a serial port. Its reads have to give up
-/// after about 20 ms if nothing arrives. Without such a timeout, messages to the device wait until
+/// `P` can be anything that reads and writes. [`port`] opens serial ports and UDP sockets. For something
+/// else, its reads have to give up after about 20 ms if nothing arrives. Without such a timeout, messages to the device wait until
 /// it says something. If reads do not wait at all, [`poll`](Self::poll) returns at once, and your
 /// loop has to pause by itself.
 ///
@@ -103,11 +102,7 @@ impl Client<TcpStream> {
     ///
     /// [`ClientError`], if there is no connection or if the definitions are different.
     pub fn tcp(address: impl ToSocketAddrs, messages: &impl Messages) -> Result<Self, ClientError> {
-        let port = TcpStream::connect(address)?;
-        port.set_read_timeout(Some(TICK))?;
-        // Small messages should not wait for more.
-        port.set_nodelay(true)?;
-        Self::connect(port, messages)
+        Self::connect(port::tcp(address)?, messages)
     }
 }
 

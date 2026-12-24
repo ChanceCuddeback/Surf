@@ -250,8 +250,8 @@ let answer = pump.ask(PUMP.valve, &Valve::Close, limit, |_| {})?;
   the first `poll`.
 - `poll` hands over what has arrived and sends what is due. Call it all the time.
 - `send` does not wait, and `answer_to` gives you the answer later. `ask` waits for it.
-- The port has to give up reading after about 20 ms. `Client::tcp` sets that. For a serial port, do
-  it yourself: `serialport::new(path, 115_200).timeout(Duration::from_millis(20)).open()?`.
+- The port has to give up reading after about 20 ms. `Client::tcp` sets that. `surf::port` opens other ones that do
+  it: `Client::connect(port::serial("/dev/ttyACM0", 115_200)?, &PUMP)?`, with the feature `serial`.
 - If the cable was unplugged, put a new port in place: `*pump.port_mut() = port`.
 - For async programs, `Receiver` and `Remote` do the same without any input or output.
 
@@ -318,6 +318,33 @@ same clock tick as in the run before.
   `LINK.listen` side by side. The buffer for `listen` has to be as large as the largest message, plus
   48 bytes.
 - The black box does not record messages by itself. Record what your rider makes of them.
+
+## A computer as the device
+
+Riders can also run on a computer, such as the one inside of a robot. There, `surf::port` has connections for
+the link. Threads do the waiting, so they never hold up a rider.
+
+```rust
+let port = Port::listen(TcpListener::bind("0.0.0.0:9870")?)?;
+let (to, from) = port.count_lost(&LOST).split();
+LINK.connect(to, from).await; // does not end, because the port connects again by itself
+```
+
+| | Who connects | If the connection is lost |
+|---|---|---|
+| `Port::listen(listener)` | any number of programs, at any time | the others do not notice |
+| `Port::connect(address)` | the device, to one program | tries again once per second |
+| `Port::udp(socket)` | nobody, both know the address of the other | nobody can tell, and it goes on when the other is back |
+| `Port::serial(path, baud)`, with the feature `serial` | the cable | opens it again once it is back |
+
+- **What gets lost.** With a single connection that is too slow, the link drops its oldest records and says so. With
+  `listen`, each program has its own queue of 256 frames. Only the one that is too slow misses frames, and
+  `count_lost` counts them.
+- **UDP** sends each frame as one datagram. If one is lost, the receiver reports a gap and the next one is not
+  late. If two are swapped, the receiver takes that for a restart of the device, and skips samples for up to a second. So
+  use it in a network of your own, for example over a radio, and not across the internet.
+- Programs that listen over UDP or a serial port use `port::udp` or `port::serial` with `Client::connect`. The viewer
+  cannot do UDP yet.
 
 ## Still open
 

@@ -55,12 +55,16 @@ mod opaque;
 pub mod ops;
 #[cfg(feature = "stream")]
 pub mod pack;
+#[cfg(all(feature = "std", feature = "stream"))]
+pub mod port;
 pub mod prelude;
 pub mod replay;
 mod rider;
 #[cfg(feature = "black-box")]
 mod ring;
 mod sample;
+#[cfg(feature = "sim")]
+pub mod sim;
 #[cfg(feature = "std")]
 pub mod stress;
 pub mod time;

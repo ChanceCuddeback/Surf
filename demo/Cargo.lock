@@ -219,6 +219,7 @@ version = "0.1.0"
 dependencies = [
  "cobs",
  "crc",
+ "embassy-executor",
  "embassy-futures",
  "embassy-sync",
  "embassy-time",
@@ -249,7 +250,6 @@ dependencies = [
  "horizon",
  "motion",
  "png",
- "port",
  "robot",
 ]
 
@@ -755,7 +755,6 @@ dependencies = [
  "critical-section",
  "embassy-executor",
  "embassy-time",
- "port",
 ]
 
 [[package]]
@@ -1522,15 +1521,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "port"
-version = "0.0.0"
-dependencies = [
- "critical-section",
- "embassy-sync",
- "embedded-io-async",
-]
-
-[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1934,6 +1924,19 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simulated"
+version = "0.0.0"
+dependencies = [
+ "cartpole",
+ "crabsurf",
+ "critical-section",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-time",
+ "skeg",
+]
 
 [[package]]
 name = "siphasher"

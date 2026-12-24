@@ -5,13 +5,15 @@
 //! Like most small cameras, it exposes one line after the other. So the ball is a little
 //! slanted while it is fast.
 
+use std::net::TcpListener;
+
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
-use port::Port;
 use surf::{
     Sample,
     camera::{Pixels, Shot, Strip},
     link::Link,
+    port::Port,
     stress::Rng,
 };
 
@@ -19,6 +21,9 @@ const WIDTH: u16 = 320;
 const HEIGHT: u16 = 240;
 const LINE_TIME: Duration = Duration::from_micros(100);
 const SHOT: Shot = Shot::new(WIDTH, HEIGHT, Pixels::Gray).with_line_time(LINE_TIME);
+
+/// Where the viewer finds it.
+const ADDRESS: &str = "127.0.0.1:9870";
 
 /// With frames of 3 KB, a strip has 9 lines.
 static LINK: Link<16_384, 3_072> = Link::new(1);
@@ -77,5 +82,13 @@ async fn film() {
 async fn main(spawner: Spawner) {
     spawner.spawn(film().unwrap());
     println!("The camera runs. Watch it with `cargo run -- tcp:127.0.0.1:9870` in `view`.");
-    LINK.run(&mut Port::open("127.0.0.1:9870").0).await;
+    match TcpListener::bind(ADDRESS).and_then(Port::listen) {
+        Ok(port) => {
+            println!("streaming to {ADDRESS}");
+            LINK.run(port.split().0).await;
+        }
+        Err(error) => {
+            eprintln!("not streaming, because {ADDRESS} is not available: {error}");
+        }
+    }
 }

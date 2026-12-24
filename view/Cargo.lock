@@ -755,6 +755,7 @@ dependencies = [
  "postcard",
  "postcard-schema",
  "serde",
+ "serialport",
  "skeg",
  "thiserror",
 ]
@@ -774,7 +775,6 @@ dependencies = [
  "robot",
  "serde",
  "serde_json",
- "serialport",
  "skeg",
 ]
 
