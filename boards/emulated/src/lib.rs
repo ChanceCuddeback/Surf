@@ -20,7 +20,7 @@ use surf::{
 };
 
 /// What [`attitude`] returns.
-pub const ATTITUDE: u32 = 0xad1f_db38;
+pub const ATTITUDE: u32 = 0x3872_ccc0;
 /// What [`kalman`] returns.
 pub const KALMAN: u32 = 0x77fb_cf5a;
 /// What [`checks`] returns.
@@ -111,7 +111,8 @@ pub fn attitude() -> u32 {
             covariance,
             ..
         } = &out.value;
-        sum.all(orientation.coords.iter().chain(rate).chain(bias));
+        let (w, v) = orientation.quaternion();
+        sum.all(v.iter().chain([&w]).chain(rate).chain(bias));
         sum.all(covariance);
         let off = (out.value.roll() - roll(i)).abs();
         assert!(off < 0.1, "off by {off} rad at reading {i}");

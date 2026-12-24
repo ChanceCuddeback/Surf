@@ -49,7 +49,7 @@ Counted in December 2026 with Rust 1.100, optimized for speed. CI prints the pre
 
 | One reading | Instructions | Bytes kept |
 |---|---|---|
-| `AttitudeFilter` of `demo/motion`, all 6 axes | 10 388 | 312 |
+| `AttitudeFilter` of Trimline, all 6 axes | 10 388 | 312 |
 | `Kalman` of skeg with 2 states | 701 | 120 |
 | `RollingMean` with 16 readings | 314 | |
 | `Checks` with a window of 64 | 730 | 488 |

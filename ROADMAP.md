@@ -201,7 +201,7 @@ offsets and scales that are off by a few percent, and no filter can see all of t
    Both waves carry the same type, `Imu`, so the filter does not notice, and without a
    calibration it works as it does now.
 
-All of this was in the library at first. It is about one kind of sensor, so it is in `demo/motion` now, see step 11.
+All of this was in the library at first. It is about one kind of sensor, so its math is in Trimline and its riders are in `demo/motion` now, see step 11.
 The names changed a little there.
 
 **Shown so far.** Simulated sensors with known errors get the right coefficients within the
@@ -242,7 +242,8 @@ where, and every new filter would have needed another wrapper.
 2. One adapter for everything: `Timed` runs filters and their monitors as well as controllers. `surf::kalman` and
    `surf::health` are gone. A recording of a Kalman filter still has the same bytes. **Done.**
 3. Code for one kind of sensor is in the demos: `demo/motion` and `demo/robot`. **Done.**
-4. A library of its own for models of sensors and machines, on top of Skeg. `demo/motion` moves there first. **Open.**
+4. A library of its own for bodies in space, on top of Skeg: [Trimline](https://github.com/ChanceCuddeback/Trimline). It has the
+   math of `demo/motion` now, and only the riders are left in the demo. Recordings keep their bytes. **Done.**
 
 ## Step 12: computers and simulations
 

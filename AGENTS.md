@@ -15,7 +15,7 @@ Surf moves data on real systems: from sensors to logic to actuators, in time, an
 - **No code for one kind of sensor or machine:** no drivers, units, calibrations or models. Message formats that a
   viewer has to understand are fine, such as images and point clouds.
 - **Such code starts in the demo or the board that needs it.** If a second project wants it, it moves into a library
-  for that. `demo/motion` is the first candidate.
+  for that. For anything about bodies in space, that is [trimline](https://github.com/ChanceCuddeback/Trimline).
 
 ## Rules
 

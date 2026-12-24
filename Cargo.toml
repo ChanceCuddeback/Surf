@@ -65,12 +65,12 @@ serde = { version = "1", default-features = false, features = ["derive"], option
 serialport = { version = "4", default-features = false, optional = true }
 # Only its interfaces, such as `Controller`, and never an algorithm. Without its default features, almost none are
 # in there, so the compiler watches over that. `tests/scope.rs` does the rest.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09", default-features = false }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706", default-features = false }
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 # With its algorithms, to try the riders with something real.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1408855a989b29eca74e48c80e7d46e968e17a09" }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706" }
 embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 cobs = "0.3"
