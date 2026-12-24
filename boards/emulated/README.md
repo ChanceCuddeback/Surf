@@ -49,7 +49,7 @@ Counted in December 2026 with Rust 1.100, optimized for speed. CI prints the pre
 
 | One reading | Instructions | Bytes kept |
 |---|---|---|
-| `AttitudeFilter` of Trimline, all 6 axes | 10 388 | 312 |
+| `AttitudeFilter` of Trimline, all 6 axes | 7 415 | 312 |
 | `Kalman` of skeg with 2 states | 701 | 120 |
 | `RollingMean` with 16 readings | 314 | |
 | `Checks` with a window of 64 | 730 | 488 |
@@ -58,8 +58,8 @@ Counted in December 2026 with Rust 1.100, optimized for speed. CI prints the pre
 | of that to find the state, with `Mhe` | 147 000 | 2 428 |
 | if a `Ukf` did that | 7 800 | 88 |
 
-So 200 readings per second in the `AttitudeFilter` are about 2 million instructions per second. That
-is roughly 3 to 7 % of a chip with 64 MHz.
+So 200 readings per second in the `AttitudeFilter` are about 1.5 million instructions per second. That
+is roughly 2 to 5 % of a chip with 64 MHz.
 
 The plan has to be ready every 25 ms, so the longest one needs a chip with roughly 70 to 140 MHz, at one to
 two cycles for each instruction.
