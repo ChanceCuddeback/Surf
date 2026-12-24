@@ -12,7 +12,7 @@ use embassy_executor::SendSpawner;
 use embassy_futures::{join::join, yield_now};
 use embassy_time::{Duration, Instant, MockDriver};
 use surf::{
-    Counter, Either, Merge, Pass, Ride, RideExt, Rider, Sample, Sink, Source,
+    Counter, Either, Merge, Pass, Ride, RideExt, Rider, Sample, Sink,
     background::{Background, Follow},
     halt::{Halt, SafeState},
     launch,
@@ -359,6 +359,7 @@ fn riders_can_run_on_an_interrupt_executor() {
 
 #[cfg(feature = "nalgebra")]
 mod with_a_solver {
+    use surf::Source;
     use surf::{
         nalgebra::{Matrix1, Matrix2, SVector, Vector1, Vector2},
         skeg::{
