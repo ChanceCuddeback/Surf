@@ -32,7 +32,7 @@ mod chip {
     const PLANS: u32 = 200;
 
     #[embassy_executor::main]
-    async fn main(_spawner: Spawner) {
+    async fn main(spawner: Spawner) {
         let Some(chip) = cortex_m::Peripherals::take() else {
             panic!("somebody else has the timer");
         };
@@ -46,7 +46,7 @@ mod chip {
         for _ in 0..PLANS {
             let begin = Instant::now();
             let Some(decision) = planner.step(&state, time) else {
-                panic!("the state makes no sense: {:?}", state);
+                panic!("the state makes no sense: {state:?}");
             };
             let micros = (Instant::now() - begin).as_micros();
             all += micros;
