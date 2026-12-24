@@ -1,6 +1,6 @@
 //! Swings up in a world that computes more finely than the plan.
 
-use cartpole::{CART, Cart, FORCE, PLAN_STEP, Pilot, RAIL, STEPS, State, planner};
+use cartpole::{CART, Cart, FORCE, PLAN_STEP, Pilot, RAIL, State, count, planner};
 use surf::{
     nalgebra::Vector2,
     skeg::{Controller, Elapsed, sim::rk4},
@@ -62,12 +62,6 @@ fn it_swings_up_and_stays_on_the_rail() {
     }
 }
 
-/// What the encoders say: whole steps.
-fn read(state: &State<f32>) -> Vector2<f32> {
-    Vector2::new(state[0], state[2])
-        .zip_map(&STEPS.into(), |value, step| (value / step).round() * step)
-}
-
 /// With nothing but two encoders, and each force comes a whole step after its reading.
 #[test]
 fn it_swings_up_with_what_the_encoders_see() {
@@ -75,7 +69,9 @@ fn it_swings_up_with_what_the_encoders_see() {
         let mut pilot = Pilot::new();
         let mut next = 0.0;
         swing_up(rig, angle, |state, time| {
-            let coming = pilot.step(&read(state), time).expect("a valid reading");
+            let coming = pilot
+                .step(&count([state[0], state[2]]), time)
+                .expect("a valid reading");
             core::mem::replace(&mut next, coming)
         });
     }

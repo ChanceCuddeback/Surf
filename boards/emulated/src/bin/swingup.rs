@@ -17,7 +17,7 @@ const fn interrupt() {}
 mod chip {
     use core::panic::PanicInfo;
 
-    use cartpole::{CART, PLAN_STEP, Pilot, RAIL, STEPS, State, Watched, watcher};
+    use cartpole::{CART, PLAN_STEP, Pilot, RAIL, State, Watched, count, watcher};
     use cortex_m_semihosting::{
         debug::{self, EXIT_FAILURE, EXIT_SUCCESS},
         hprintln,
@@ -28,7 +28,6 @@ mod chip {
         nalgebra::{ComplexField, Matrix2, Matrix4, Vector1, Vector2},
         skeg::{
             Controller, Elapsed,
-            kalman::Estimate,
             optimize::{Observed, Seen},
             sim::rk4,
             ukf::Ukf,
@@ -63,9 +62,7 @@ mod chip {
 
         for i in 0..PLANS {
             // The encoders only know whole steps.
-            let reading = Vector2::new(state[0], state[2]).zip_map(&STEPS.into(), |value, step| {
-                ComplexField::round(value / step) * step
-            });
+            let reading = count([state[0], state[2]]);
             let Some(next) = all.count(|| pilot.step(&reading, time)) else {
                 panic!("the reading makes no sense: {reading:?}");
             };
