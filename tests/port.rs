@@ -401,6 +401,81 @@ fn threads_end_with_the_port() {
     until(|| TcpStream::connect(address).is_err());
 }
 
+/// A viewer that has read nothing for so long that one more frame is lost. 256 others wait, and another one is on its way.
+fn stuck_viewer(to: &mut PortTx, address: SocketAddr, lost: &Counter) -> TcpStream {
+    let mut viewer = TcpStream::connect(address).unwrap();
+    viewer
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .unwrap();
+    until(|| {
+        wait_for(send(to, b"1\0"));
+        viewer.read(&mut [0; 1_024]).is_ok()
+    });
+    // The system may take one more after a while, so it has to be full several times in a row.
+    let mut full = 0;
+    until(|| {
+        let before = lost.get();
+        wait_for(send(to, &frame(1, 32_768)));
+        let is_full = lost.get() > before;
+        full = if is_full { full + 1 } else { 0 };
+        if is_full {
+            sleep(Duration::from_millis(100));
+        }
+        full == 5
+    });
+    viewer
+}
+
+#[test]
+fn what_waits_for_a_viewer_that_leaves_is_lost() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::listen(listener).unwrap().count_lost(&LOST);
+    let (mut to, _from) = port.split();
+    let viewer = stuck_viewer(&mut to, address, &LOST);
+    let before = LOST.get();
+    drop(viewer);
+    until(|| LOST.get() > before);
+    sleep(Duration::from_millis(200));
+    assert_eq!(LOST.get() - before, 257);
+    // Nobody is there now, so nothing gets lost.
+    wait_for(send(&mut to, b"1\0"));
+    assert_eq!(LOST.get() - before, 257);
+}
+
+#[test]
+fn what_waits_when_the_port_is_dropped_is_lost() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::listen(listener).unwrap().count_lost(&LOST);
+    let (mut to, from) = port.split();
+    let _viewer = stuck_viewer(&mut to, address, &LOST);
+    let before = LOST.get();
+    drop((to, from));
+    until(|| LOST.get() > before);
+    sleep(Duration::from_millis(200));
+    assert_eq!(LOST.get() - before, 257);
+
+    // The same with a single connection, for which 4 wait.
+    static SINGLE: Counter = Counter::new();
+    let (listener, address) = self::listener();
+    let port = Port::connect(address).unwrap().count_lost(&SINGLE);
+    let (mut to, from) = port.split();
+    let _program = listener.accept().unwrap();
+    until(|| {
+        let mut stuck = || is_stuck(pin!(send(&mut to, &frame(1, 32_768))));
+        (0..5).all(|_| {
+            sleep(Duration::from_millis(50));
+            stuck()
+        })
+    });
+    assert_eq!(SINGLE.get(), 0);
+    drop((to, from));
+    until(|| SINGLE.get() > 0);
+    sleep(Duration::from_millis(200));
+    assert_eq!(SINGLE.get(), 5);
+}
+
 #[test]
 fn a_viewer_that_does_not_read_cannot_keep_the_port() {
     let (listener, address) = listener();

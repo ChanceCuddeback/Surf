@@ -35,7 +35,8 @@
 //! - If a connection is too slow, the link notices and drops its oldest records, which it
 //!   [counts](crate::link::Link::lost). If there are several viewers, that would punish all of them for the slowest.
 //!   So [`Port::listen`] keeps up to 256 frames for each, and one that needs more misses some.
-//! - A frame that was on its way when a connection broke is gone.
+//! - A frame that was on its way when a connection broke is gone. The same goes for those that still waited for a
+//!   viewer that left, or for a connection when the port was dropped.
 //!
 //! [`Port::count_lost`] counts both, and the receiver reports a gap. Two losses cannot be counted here: what
 //! a network does with a datagram, and what is still inside of the operating system when a connection breaks.
@@ -120,6 +121,8 @@ struct Queue {
 #[derive(Default)]
 struct Waiting {
     chunks: VecDeque<Chunk>,
+    /// Nobody will take anything out any more.
+    closed: bool,
     /// The rider at one of the ends, if it waits.
     rider: Option<core::task::Waker>,
 }
@@ -142,10 +145,10 @@ impl Queue {
         }
     }
 
-    /// `false` if it is full.
+    /// `false` if it is full or closed.
     fn offer(&self, chunk: &Chunk) -> bool {
         let mut waiting = lock(&self.chunks);
-        let fits = waiting.chunks.len() < self.room;
+        let fits = waiting.chunks.len() < self.room && !waiting.closed;
         if fits {
             waiting.chunks.push_back(chunk.clone());
             self.tell(waiting);
@@ -184,6 +187,20 @@ impl Queue {
         .await
     }
 
+    fn is_closed(&self) -> bool {
+        lock(&self.chunks).closed
+    }
+
+    /// Throws away what still waits, and says how much that was.
+    fn close(&self) -> usize {
+        let mut waiting = lock(&self.chunks);
+        waiting.closed = true;
+        let left = waiting.chunks.len();
+        waiting.chunks.clear();
+        self.tell(waiting);
+        left
+    }
+
     /// For threads. Waits for a [`TICK`] at most.
     fn wait_for_next(&self) -> Option<Chunk> {
         self.wait_while(|waiting| waiting.chunks.is_empty());
@@ -213,9 +230,11 @@ impl Queue {
 struct Lost(Arc<OnceLock<&'static Counter>>);
 
 impl Lost {
-    fn count(&self) {
+    fn count(&self, frames: usize) {
         if let Some(counter) = self.0.get() {
-            counter.count();
+            for _ in 0..frames {
+                counter.count();
+            }
         }
     }
 }
@@ -237,7 +256,7 @@ impl Inlet {
                 return;
             }
             if stop() {
-                self.lost.count();
+                self.lost.count(1);
                 return;
             }
             queue.wait_for_room();
@@ -457,6 +476,7 @@ impl Port {
                 }
                 ends = loop {
                     if unused(&in_use) {
+                        lost.count(queue.close());
                         return;
                     }
                     match open() {
@@ -497,7 +517,7 @@ fn send(
     while !broken() {
         if let Some(chunk) = queue.wait_for_next() {
             if send_all(&mut to, &chunk, || broken() || unused(port)).is_err() {
-                lost.count();
+                lost.count(1);
                 return;
             }
         } else if unused(port) {
@@ -522,14 +542,9 @@ fn send_all(to: &mut impl Write, mut bytes: &[u8], stop: impl Fn() -> bool) -> i
 /// The programs that are connected to [`Port::listen`].
 #[derive(Default)]
 struct Viewers {
-    all: Mutex<Vec<Viewer>>,
+    /// What waits for each of them. Closed together with the connection.
+    all: Mutex<Vec<Arc<Queue>>>,
     lost: Lost,
-}
-
-struct Viewer {
-    queue: Arc<Queue>,
-    /// Gone together with the connection.
-    connected: Weak<()>,
 }
 
 impl Viewers {
@@ -542,35 +557,32 @@ impl Viewers {
         viewer.set_write_timeout(Some(TICK))?;
 
         let from = viewer.try_clone()?;
-        let connected = Arc::new(());
         let queue = Queue::new(VIEWER_ROOM);
-        let entry = Viewer {
-            queue: queue.clone(),
-            connected: Arc::downgrade(&connected),
-        };
         {
-            let (port, lost) = (port.clone(), self.lost.clone());
+            let (queue, port, lost) = (queue.clone(), port.clone(), self.lost.clone());
             start(move || {
                 // One that sends nothing any more may still listen.
                 send(&mut viewer, &queue, &lost, || false, &port);
-                drop(connected);
+                lost.count(queue.close());
             })?;
         }
-        let (inlet, port, connected) = (inlet.clone(), port.clone(), entry.connected.clone());
-        lock(&self.all).push(entry);
+        lock(&self.all).push(queue.clone());
+        let (inlet, port) = (inlet.clone(), port.clone());
         start(move || {
-            receive_frames(from, &inlet, || unused(&connected) || unused(&port));
+            receive_frames(from, &inlet, || queue.is_closed() || unused(&port));
         })?;
         Ok(())
     }
 
     fn send(&self, frame: &Chunk) {
         lock(&self.all).retain(|viewer| {
-            let connected = viewer.connected.strong_count() > 0;
-            if connected && !viewer.queue.offer(frame) {
-                self.lost.count();
+            if !viewer.offer(frame) {
+                if viewer.is_closed() {
+                    return false;
+                }
+                self.lost.count(1);
             }
-            connected
+            true
         });
     }
 }
