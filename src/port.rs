@@ -66,6 +66,7 @@ use std::{
 };
 
 use embassy_futures::yield_now;
+use socket2::{SockRef, TcpKeepalive};
 
 use crate::{Counter, opaque::opaque};
 
@@ -74,8 +75,10 @@ use crate::{Counter, opaque::opaque};
 ///
 /// [`Client`]: crate::link::Client
 const TICK: Duration = Duration::from_millis(20);
-/// The pause between two attempts to connect again.
+/// From one attempt to connect again to the next, and how long one may take for each address.
 const RETRY: Duration = Duration::from_secs(1);
+/// After so long without a sign of life, the other computer is gone.
+const GONE: Duration = Duration::from_secs(30);
 /// How many frames wait for each viewer.
 const VIEWER_ROOM: usize = 256;
 /// How many frames wait for a single connection. Few, because the link keeps the newest ones by itself.
@@ -309,6 +312,10 @@ impl Port {
     /// They do not get into each other's way: one that is slow or gone does not hold up the others, and
     /// their messages arrive frame by frame.
     ///
+    /// A program may be as slow as it likes, and even stop reading for a while. If its computer was switched off or is out of
+    /// reach, that looks the same for a long time. The system gives up on it after about a quarter of an hour. Until then, its
+    /// frames count as lost.
+    ///
     /// # Errors
     ///
     /// If the system does not let it wait for them.
@@ -335,14 +342,18 @@ impl Port {
     /// If the connection breaks later, it connects again as soon as possible, and tries that once per second. The
     /// link goes on from there and keeps the newest records meanwhile.
     ///
-    /// This waits until there is a connection, so call it before there are riders that must not be late.
+    /// It also calls again if the other program has taken nothing for 30 seconds, because its computer may be off, or
+    /// out of reach. A program that has to pause for longer should go on reading meanwhile.
+    ///
+    /// This waits until there is a connection, for up to a second for each address that `address` stands for. If that is a
+    /// name, looking it up can take longer. So call it before there are riders that must not be late.
     ///
     /// # Errors
     ///
     /// If the first attempt fails. Try again if the other program may start later.
     pub fn connect(address: impl ToSocketAddrs + Send + 'static) -> io::Result<Self> {
-        Self::over(move || {
-            let stream = tcp(&address)?;
+        Self::over(Some(GONE), move || {
+            let stream = call(&address)?;
             stream.set_write_timeout(Some(TICK))?;
             Ok((Box::new(stream.try_clone()?), Box::new(stream)))
         })
@@ -374,7 +385,7 @@ impl Port {
     ///
     /// If the socket is not connected to an address, or cannot be used.
     pub fn udp(socket: UdpSocket) -> io::Result<Self> {
-        Self::over(move || {
+        Self::over(None, move || {
             let end = || udp(socket.try_clone()?);
             Ok((Box::new(end()?), Box::new(end()?)))
         })
@@ -390,7 +401,8 @@ impl Port {
     #[cfg(feature = "serial")]
     pub fn serial(path: impl Into<std::string::String>, baud: u32) -> io::Result<Self> {
         let path = path.into();
-        Self::over(move || {
+        // It takes nothing while nobody reads at the other end, and to open it again would not change that.
+        Self::over(None, move || {
             let port = serial(&path, baud)?;
             Ok((Box::new(Serial(port.0.try_clone()?)), Box::new(port)))
         })
@@ -440,8 +452,12 @@ impl Port {
         Arc::downgrade(&self.tx.in_use)
     }
 
-    /// A single connection, which `open` opens again if it breaks.
-    fn over(mut open: impl FnMut() -> io::Result<Ends> + Send + 'static) -> io::Result<Self> {
+    /// A single connection, which `open` opens again if it breaks, or if it takes nothing for as long as `patience`.
+    fn over(
+        patience: Option<Duration>,
+        mut open: impl FnMut() -> io::Result<Ends> + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut called = Instant::now();
         let first = open()?;
         let (queue, lost) = (Queue::new(ROOM), Lost::default());
         let (port, inlet) = Self::new(Outgoing::One(queue.clone()), lost.clone());
@@ -450,7 +466,6 @@ impl Port {
             let mut ends = first;
             loop {
                 let (from, to) = ends;
-                let opened = Instant::now();
                 let broken = Arc::new(AtomicBool::new(false));
                 let reader = {
                     let (broken, inlet, in_use) = (broken.clone(), inlet.clone(), in_use.clone());
@@ -462,7 +477,7 @@ impl Port {
                 };
                 if let Ok(reader) = reader {
                     let is_broken = || broken.load(Ordering::Relaxed);
-                    send(to, &queue, &lost, is_broken, &in_use);
+                    send(to, &queue, &lost, patience, is_broken, &in_use);
                     broken.store(true, Ordering::Relaxed);
                     // Nothing old may come behind something new. And a serial port can only be opened again
                     // after everybody has let go of it.
@@ -470,18 +485,19 @@ impl Port {
                 }
                 // Ends the frame that was cut off, so that it does not spoil the next one.
                 inlet.put(&[0], || unused(&in_use));
-                // Somebody who hangs up at once would otherwise be called without a break.
-                if opened.elapsed() < RETRY && !unused(&in_use) {
-                    thread::sleep(RETRY);
-                }
                 ends = loop {
                     if unused(&in_use) {
                         lost.count(queue.close());
                         return;
                     }
-                    match open() {
-                        Ok(ends) => break ends,
-                        Err(_) => thread::sleep(RETRY),
+                    // Not without a break either if somebody hangs up at once.
+                    if called.elapsed() < RETRY {
+                        thread::sleep(TICK);
+                        continue;
+                    }
+                    called = Instant::now();
+                    if let Ok(ends) = open() {
+                        break ends;
                     }
                 };
             }
@@ -511,12 +527,13 @@ fn send(
     mut to: impl Write,
     queue: &Queue,
     lost: &Lost,
+    patience: Option<Duration>,
     broken: impl Fn() -> bool,
     port: &Weak<()>,
 ) {
     while !broken() {
         if let Some(chunk) = queue.wait_for_next() {
-            if send_all(&mut to, &chunk, || broken() || unused(port)).is_err() {
+            if send_all(&mut to, &chunk, patience, || broken() || unused(port)).is_err() {
                 lost.count(1);
                 return;
             }
@@ -526,13 +543,26 @@ fn send(
     }
 }
 
-/// Like `write_all`, but goes on if the connection is just slow.
-fn send_all(to: &mut impl Write, mut bytes: &[u8], stop: impl Fn() -> bool) -> io::Result<()> {
+/// Like `write_all`, but goes on if the connection is just slow, unless not a single byte gets through for as long as
+/// `patience`.
+fn send_all(
+    to: &mut impl Write,
+    mut bytes: &[u8],
+    patience: Option<Duration>,
+    stop: impl Fn() -> bool,
+) -> io::Result<()> {
+    let mut last = Instant::now();
     while !bytes.is_empty() {
         match to.write(bytes) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(size) => bytes = &bytes[size..],
-            Err(error) if is_pause(&error) && !stop() => {}
+            Ok(size) => {
+                bytes = &bytes[size..];
+                last = Instant::now();
+            }
+            Err(error)
+                if is_pause(&error)
+                    && !stop()
+                    && patience.is_none_or(|patience| last.elapsed() < patience) => {}
             Err(error) => return Err(error),
         }
     }
@@ -555,6 +585,7 @@ impl Viewers {
         viewer.set_read_timeout(Some(TICK))?;
         // So that the thread can end although the viewer does not read.
         viewer.set_write_timeout(Some(TICK))?;
+        notice_silence(&viewer)?;
 
         let from = viewer.try_clone()?;
         let queue = Queue::new(VIEWER_ROOM);
@@ -562,7 +593,7 @@ impl Viewers {
             let (queue, port, lost) = (queue.clone(), port.clone(), self.lost.clone());
             start(move || {
                 // One that sends nothing any more may still listen.
-                send(&mut viewer, &queue, &lost, || false, &port);
+                send(&mut viewer, &queue, &lost, None, || false, &port);
                 lost.count(queue.close());
             })?;
         }
@@ -670,6 +701,42 @@ pub fn tcp(address: impl ToSocketAddrs) -> io::Result<TcpStream> {
     stream.set_read_timeout(Some(TICK))?;
     stream.set_nodelay(true)?;
     Ok(stream)
+}
+
+/// The same for a [`Port`], and without much patience: an unanswered call takes minutes otherwise, and the thread could not
+/// end meanwhile.
+fn call(address: impl ToSocketAddrs) -> io::Result<TcpStream> {
+    let mut last = ErrorKind::InvalidInput.into();
+    for address in address.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, RETRY) {
+            Ok(stream) => {
+                stream.set_read_timeout(Some(TICK))?;
+                stream.set_nodelay(true)?;
+                notice_silence(&stream)?;
+                // What the system has taken but nobody has confirmed. `send_all` cannot see that.
+                #[cfg(any(target_os = "android", target_os = "linux"))]
+                SockRef::from(&stream).set_tcp_user_timeout(Some(GONE))?;
+                return Ok(stream);
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// Lets the system ask the other computer from time to time whether it is still there. It only does that while there is
+/// nothing to send.
+fn notice_silence(stream: &TcpStream) -> io::Result<()> {
+    let questions = TcpKeepalive::new().with_time(GONE / 3);
+    // After 10 s without a word, 4 questions at intervals of 5 s.
+    #[cfg(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
+    let questions = questions.with_interval(GONE / 6).with_retries(4);
+    SockRef::from(stream).set_tcp_keepalive(&questions)
 }
 
 /// Exchanges datagrams with the address that `socket` is connected to, for a [`Client`](crate::link::Client).
@@ -806,5 +873,80 @@ impl Write for Serial {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes a byte once in a while, and otherwise nothing.
+    struct Slow {
+        pause: Duration,
+        next: Instant,
+        taken: usize,
+    }
+
+    impl Slow {
+        fn new(pause: Duration) -> Self {
+            Self {
+                pause,
+                next: Instant::now(),
+                taken: 0,
+            }
+        }
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            if self.next > Instant::now() {
+                thread::sleep(Duration::from_millis(1));
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            self.next = Instant::now() + self.pause;
+            self.taken += 1;
+            Ok(1)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_connection_is_kept_and_a_dead_one_is_not() {
+        let patience = Duration::from_millis(400);
+        // Longer than that in all, but there is always something.
+        let mut slow = Slow::new(patience / 8);
+        assert!(send_all(&mut slow, &[1; 12], Some(patience), || false).is_ok());
+
+        let mut dead = Slow::new(Duration::from_secs(3_600));
+        let start = Instant::now();
+        assert!(send_all(&mut dead, &[1; 12], Some(patience), || false).is_err());
+        assert!(start.elapsed() >= patience && dead.taken == 1);
+    }
+
+    /// Whether they work takes a network that swallows everything. This only makes sure that they are on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_system_looks_for_silence() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = call(listener.local_addr().unwrap()).unwrap();
+        let caller = SockRef::from(&caller);
+        assert_eq!(caller.tcp_user_timeout().unwrap(), Some(GONE));
+        assert!(caller.keepalive().unwrap());
+
+        let (viewer, _) = listener.accept().unwrap();
+        let viewers = Viewers::default();
+        let (_port, inlet) = Port::new(Outgoing::One(Queue::new(1)), Lost::default());
+        let copy = viewer.try_clone().unwrap();
+        viewers.welcome(viewer, &inlet, &Weak::new()).unwrap();
+        let viewer = SockRef::from(&copy);
+        assert!(viewer.keepalive().unwrap());
+        let asked = viewer.tcp_keepalive_time().unwrap()
+            + viewer.tcp_keepalive_interval().unwrap() * viewer.tcp_keepalive_retries().unwrap();
+        assert_eq!(asked, GONE);
+        // One that is alive and does not read has to be allowed to.
+        assert_eq!(viewer.tcp_user_timeout().unwrap(), None);
     }
 }

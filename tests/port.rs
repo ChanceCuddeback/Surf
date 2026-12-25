@@ -526,6 +526,28 @@ fn a_frame_that_was_cut_off_is_counted() {
     until(|| LOST.get() == 1);
 }
 
+/// A computer that is off does not answer. The system itself would wait for more than two minutes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_without_an_answer_is_short() {
+    use socket2::{Domain, Socket, Type};
+
+    // If nobody accepts and there is no room for more, Linux ignores those who call.
+    let full = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    full.bind(&any.into()).unwrap();
+    full.listen(0).unwrap();
+    let address = full.local_addr().unwrap().as_socket().unwrap();
+    let limit = Duration::from_millis(200);
+    let calls = (0..10).map(|_| TcpStream::connect_timeout(&address, limit));
+    let waiting: Vec<_> = calls.map_while(Result::ok).collect();
+    assert!(waiting.len() < 10, "there is still room");
+
+    let start = Instant::now();
+    assert!(Port::connect(address).is_err());
+    assert!(start.elapsed() < LIMIT, "{:?}", start.elapsed());
+}
+
 #[test]
 fn somebody_who_hangs_up_is_not_called_all_the_time() {
     let (listener, address) = listener();
