@@ -1379,13 +1379,11 @@ name = "motion"
 version = "0.0.0"
 dependencies = [
  "crabsurf",
- "crc",
  "embassy-time",
- "heapless",
- "num-traits",
  "postcard-schema",
  "serde",
  "skeg",
+ "trimline",
 ]
 
 [[package]]
@@ -1817,7 +1815,7 @@ dependencies = [
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1408855a989b29eca74e48c80e7d46e968e17a09#1408855a989b29eca74e48c80e7d46e968e17a09"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706#1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706"
 dependencies = [
  "heapless",
  "nalgebra",
@@ -2049,6 +2047,20 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trimline"
+version = "0.1.0"
+source = "git+https://github.com/ChanceCuddeback/Trimline?rev=c544015c8ef41cf9b902afacbae5f0dc78fd9b7e#c544015c8ef41cf9b902afacbae5f0dc78fd9b7e"
+dependencies = [
+ "crc",
+ "heapless",
+ "nalgebra",
+ "num-traits",
+ "postcard-schema",
+ "serde",
+ "skeg",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use motion::{
 use skeg::kalman::Verdict;
 use surf::{
     link::Value,
-    nalgebra::{Matrix3, Matrix6, Quaternion, Unit, Vector3},
+    nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3},
     postcard,
     postcard_schema::Schema,
     serde::Serialize,
@@ -63,9 +63,11 @@ fn motion_and_attitude_can_be_streamed() {
         let rows: Vec<_> = (0..6).map(|row| f64::from(row + 10 * column)).collect();
         numbers(&rows)
     });
+    // Half a turn about y.
+    let turned = UnitQuaternion::from_scaled_axis(Vector3::y() * std::f32::consts::PI);
+    let half = f64::from(turned.w);
     let attitude = Attitude {
-        // The scalar comes first here, and last in the stream.
-        orientation: Unit::new_unchecked(Quaternion::new(1.0, 2.0, 3.0, 4.0)),
+        orientation: turned.into(),
         rate: Vector3::new(5.0, 6.0, 7.0),
         bias: Vector3::new(8.0, 9.0, 10.0),
         covariance,
@@ -80,7 +82,13 @@ fn motion_and_attitude_can_be_streamed() {
     let expected = fields(
         "Attitude",
         &[
-            ("orientation", numbers(&[2.0, 3.0, 4.0, 1.0])),
+            (
+                "orientation",
+                fields(
+                    "Rotation",
+                    &[("v", numbers(&[0.0, 1.0, 0.0])), ("w", number(half))],
+                ),
+            ),
             ("rate", numbers(&[5.0, 6.0, 7.0])),
             ("bias", numbers(&[8.0, 9.0, 10.0])),
             ("covariance", Value::List(columns.collect())),

@@ -240,7 +240,8 @@ If a computation takes too long for the loop that needs it, see [Slow computatio
 | `pack::Quantize` | floats → integers | Rounds to steps that you choose, because noise cannot be compressed. |
 
 Logic for one kind of sensor is in the demos, to copy from: `demo/motion` for motion sensors (which way is up, and
-a calibration by hand) and `demo/robot` for laser scanners.
+a calibration by hand, with the math of [Trimline](https://github.com/ChanceCuddeback/Trimline)) and `demo/robot`
+for laser scanners.
 
 ### Recording
 
