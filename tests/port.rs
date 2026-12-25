@@ -2,6 +2,7 @@
 #![cfg(all(feature = "std", feature = "stream"))]
 
 use std::{
+    cell::Cell,
     future::Future,
     io::{Read as _, Write as _},
     net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -55,10 +56,13 @@ fn wait_for<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn is_stuck(future: Pin<&mut impl Future>) -> bool {
-    future
-        .poll(&mut Context::from_waker(Waker::noop()))
-        .is_pending()
+fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Whether a rider waits for somebody else, and does not only let others have a turn.
+fn is_stuck(mut future: Pin<&mut impl Future>) -> bool {
+    poll(future.as_mut()).is_pending() && poll(future).is_pending()
 }
 
 /// Waits for something that other threads do.
@@ -214,7 +218,7 @@ fn a_viewer_that_does_not_read_holds_up_nobody() {
     }
 
     for number in 1..=FRAMES {
-        // Polled once, so it did not wait for anybody.
+        // It did not wait for anybody.
         assert!(!is_stuck(pin!(send(&mut to, &frame(number, SIZE)))));
         assert_eq!(read(&mut good, 1, SIZE), [number]);
     }
@@ -277,6 +281,50 @@ fn half_a_message_waits_for_the_rest() {
     assert_eq!(next(), b"other\0");
     one.write_all(b"lf\0").unwrap();
     assert_eq!(next(), b"half\0");
+}
+
+/// However much there is to do, each turn of a rider has to be short. This counts bytes, because time depends on the
+/// computer.
+#[test]
+fn others_get_a_turn_while_somebody_sends_without_a_pause() {
+    const PIECE: usize = 4_096;
+    let (listener, address) = listener();
+    let (mut to, mut from) = Port::connect(address).unwrap().split();
+    let (mut stream, _) = listener.accept().unwrap();
+    let program = thread::spawn(move || {
+        stream.write_all(&vec![1; 1_000 * PIECE]).unwrap();
+        stream
+    });
+    // All queues get full.
+    sleep(Duration::from_millis(300));
+    let read = Cell::new(0);
+    let mut reading = pin!(async {
+        loop {
+            let Ok(size) = from.read(&mut [0; 64]).await;
+            read.set(read.get() + size);
+        }
+    });
+    let start = Instant::now();
+    while read.get() < 1_000 * PIECE {
+        let before = read.get();
+        assert!(poll(reading.as_mut()).is_pending());
+        assert!(read.get() - before <= PIECE, "{}", read.get() - before);
+        assert!(start.elapsed() < LIMIT);
+    }
+    drop(program.join().unwrap());
+
+    // The same for a link with much to send.
+    let sent = Cell::new(0);
+    let mut sending = pin!(async {
+        loop {
+            send(&mut to, &[0]).await;
+            sent.set(sent.get() + 1);
+        }
+    });
+    for turn in 0..100 {
+        assert!(poll(sending.as_mut()).is_pending());
+        assert!(sent.get() <= turn);
+    }
 }
 
 /// Nothing is thrown away by the port, because the link knows better what is old.

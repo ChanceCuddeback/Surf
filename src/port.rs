@@ -26,7 +26,8 @@
 //! | UDP | [`Port::udp`] | `Client::connect(port::udp(socket)?, …)` |
 //! | serial, with the feature `serial` | `Port::serial` | `Client::connect(port::serial(path, baud)?, …)` |
 //!
-//! A port never holds up a rider, because its own threads do the waiting. They end soon after both of its
+//! A port never holds up a rider, because its own threads do the waiting, and others get a turn after each piece, however
+//! much comes in. The threads end soon after both of its
 //! ends are dropped.
 //!
 //! # What can get lost
@@ -62,6 +63,8 @@ use std::{
     vec,
     vec::Vec,
 };
+
+use embassy_futures::yield_now;
 
 use crate::{Counter, opaque::opaque};
 
@@ -608,6 +611,8 @@ impl embedded_io_async::Write for PortTx {
         if self.frame.is_empty() {
             return Ok(());
         }
+        // There is nearly always room, so without this, a link with much to say would never let others have a turn.
+        yield_now().await;
         let frame = Chunk::from(&self.frame[..]);
         match &self.to {
             Outgoing::One(queue) => queue.put(&frame).await,
@@ -628,6 +633,8 @@ impl embedded_io_async::Read for PortRx {
             return Ok(0);
         }
         if self.read == self.chunk.len() {
+            // If the other side never stops to send, the next one is always there already. Others need a turn as well.
+            yield_now().await;
             self.chunk = self.queue.next().await;
             self.read = 0;
         }
