@@ -20,7 +20,7 @@ default = ["nalgebra"]
 # Interpolation and averaging for `nalgebra` vectors, matrices and rotations.
 nalgebra = ["dep:nalgebra"]
 # Host-side helpers for running pipelines in tests (`surf::replay::run_until_stalled`).
-std = ["postcard?/alloc", "postcard-schema?/use-std"]
+std = ["dep:socket2", "postcard?/alloc", "postcard-schema?/use-std"]
 # Record raw inputs into RAM and replay them exactly.
 black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std", "skeg/serde"]
 # Save recordings to flash.
@@ -63,6 +63,8 @@ postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 serialport = { version = "4", default-features = false, optional = true }
+# Two settings of sockets that `std` lacks, to notice that the other computer is gone.
+socket2 = { version = "0.6", features = ["all"], optional = true }
 # Only its interfaces, such as `Controller`, and never an algorithm. Without its default features, almost none are
 # in there, so the compiler watches over that. `tests/scope.rs` does the rest.
 skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706", default-features = false }
@@ -79,8 +81,9 @@ serde = { version = "1", features = ["derive"] }
 critical-section = { version = "1", features = ["std"] }
 embedded-io-async = "0.7"
 embedded-storage-async = "0.4"
+socket2 = { version = "0.6", features = ["all"] }
 serialport = { version = "4", default-features = false }
-embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-64"] }
 
 # What the rules in `.claude/skills/rust-skills` say, as far as a tool can check it. The
 # exceptions are explained in `docs/RUST_RULES.md`.

@@ -88,11 +88,18 @@
 //! - **Timers wake up with a step,** and never in between. Choose one that fits a whole number of times into all periods
 //!   and delays. Otherwise, riders are late by up to a step.
 //! - **Riders have to wait for something.** One that never does holds up the simulation forever, as it would hold up
-//!   a chip.
+//!   a chip. If the simulated clock stands still for 5 real seconds, a message on the standard error output says so.
+//! - **No `generic-queue-N` of `embassy-time`,** unless `N` is larger than the number of tasks that wait for a timer. With more of
+//!   them, tasks push each other out of that queue all the time, and the clock stands still as well. Without the feature,
+//!   there is no limit. Another package that is built together with yours can turn it on.
 //! - **The same result** needs a world that always does the same, with random numbers from a fixed seed. What comes from
 //!   other threads or a network, such as a [`Port`](crate::port), comes at a different simulated time in each run.
 //! - A task can be launched once per program, and so can a lineup made with [`launch!`](crate::launch). To run one twice,
 //!   start the program twice, or build the riders inside of the story and join them.
+//! - **Do not spawn a task in a second simulation,** even if it had finished in the first one. If it had left a timer behind, such
+//!   as that of a time limit that was not needed, Embassy still takes it for one that waits, and none of its timers wakes
+//!   it again. The clock goes on, so nothing can tell that from a task that has nothing to do. For that, too, start the
+//!   program twice.
 
 use core::{
     cell::{Cell, RefCell},
@@ -100,12 +107,25 @@ use core::{
     pin::{Pin, pin},
     task::Waker,
 };
-use std::{boxed::Box, rc::Rc};
+use std::{
+    boxed::Box,
+    eprintln,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::Instant as RealInstant,
+};
 
 use embassy_executor::{Executor, Spawner};
 use embassy_time::{Duration, Instant, MockDriver};
 
 use crate::opaque::opaque;
+
+/// How long a step may take in real time before somebody has to hear of it.
+const STANDSTILL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Something that changes as time passes, such as a robot in its surroundings.
 pub trait World {
@@ -182,6 +202,25 @@ impl<W: World + 'static> Sim<W> {
         let waker = Rc::new(Cell::new(Waker::noop().clone()));
         let mut now = Instant::now();
 
+        // No code of ours runs while riders keep the executor busy, so a thread looks after it.
+        let steps = Arc::new(AtomicU64::new(0));
+        let watch = {
+            let steps = Arc::downgrade(&steps);
+            thread::spawn(move || {
+                let mut last = (0, RealInstant::now());
+                while let Some(steps) = steps.upgrade() {
+                    let steps = steps.load(Ordering::Relaxed);
+                    if steps != last.0 {
+                        last = (steps, RealInstant::now());
+                    } else if last.1.elapsed() >= STANDSTILL {
+                        complain();
+                        return;
+                    }
+                    thread::park_timeout(STANDSTILL / 5);
+                }
+            })
+        };
+
         let init = |spawner: Spawner| {
             let (story, end, waker) = (story(spawner), end.clone(), waker.clone());
             let story = tell(Box::pin(async move {
@@ -208,16 +247,28 @@ impl<W: World + 'static> Sim<W> {
             self.with(|world| world.step(self.step));
             MockDriver::get().advance(self.step);
             now += self.step;
+            steps.fetch_add(1, Ordering::Relaxed);
             // If no timer has woken anybody, the executor would wait forever.
             waker.replace(Waker::noop().clone()).wake();
             false
         };
         Box::leak(Box::new(Executor::new())).run_until(init, next);
+        drop(steps);
+        watch.thread().unpark();
 
         let end = end.take();
         #[expect(clippy::expect_used, reason = "the executor only stops after the end")]
         end.expect("every story ends")
     }
+}
+
+fn complain() {
+    let now = Instant::now().as_micros();
+    eprintln!(
+        "the simulated clock has stood still at {now} µs for {} s. Does a rider never wait, does the world take that long, or \
+         do more tasks wait than `generic-queue-N` of `embassy-time` has room for? See \"What to look out for\" in `surf::sim`",
+        STANDSTILL.as_secs()
+    );
 }
 
 /// Embassy's tasks cannot be generic. There is room for some that have failed, as tests do.

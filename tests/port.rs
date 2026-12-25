@@ -2,6 +2,7 @@
 #![cfg(all(feature = "std", feature = "stream"))]
 
 use std::{
+    cell::Cell,
     future::Future,
     io::{Read as _, Write as _},
     net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -55,10 +56,13 @@ fn wait_for<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn is_stuck(future: Pin<&mut impl Future>) -> bool {
-    future
-        .poll(&mut Context::from_waker(Waker::noop()))
-        .is_pending()
+fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Whether a rider waits for somebody else, and does not only let others have a turn.
+fn is_stuck(mut future: Pin<&mut impl Future>) -> bool {
+    poll(future.as_mut()).is_pending() && poll(future).is_pending()
 }
 
 /// Waits for something that other threads do.
@@ -214,7 +218,7 @@ fn a_viewer_that_does_not_read_holds_up_nobody() {
     }
 
     for number in 1..=FRAMES {
-        // Polled once, so it did not wait for anybody.
+        // It did not wait for anybody.
         assert!(!is_stuck(pin!(send(&mut to, &frame(number, SIZE)))));
         assert_eq!(read(&mut good, 1, SIZE), [number]);
     }
@@ -277,6 +281,50 @@ fn half_a_message_waits_for_the_rest() {
     assert_eq!(next(), b"other\0");
     one.write_all(b"lf\0").unwrap();
     assert_eq!(next(), b"half\0");
+}
+
+/// However much there is to do, each turn of a rider has to be short. This counts bytes, because time depends on the
+/// computer.
+#[test]
+fn others_get_a_turn_while_somebody_sends_without_a_pause() {
+    const PIECE: usize = 4_096;
+    let (listener, address) = listener();
+    let (mut to, mut from) = Port::connect(address).unwrap().split();
+    let (mut stream, _) = listener.accept().unwrap();
+    let program = thread::spawn(move || {
+        stream.write_all(&vec![1; 1_000 * PIECE]).unwrap();
+        stream
+    });
+    // All queues get full.
+    sleep(Duration::from_millis(300));
+    let read = Cell::new(0);
+    let mut reading = pin!(async {
+        loop {
+            let Ok(size) = from.read(&mut [0; 64]).await;
+            read.set(read.get() + size);
+        }
+    });
+    let start = Instant::now();
+    while read.get() < 1_000 * PIECE {
+        let before = read.get();
+        assert!(poll(reading.as_mut()).is_pending());
+        assert!(read.get() - before <= PIECE, "{}", read.get() - before);
+        assert!(start.elapsed() < LIMIT);
+    }
+    drop(program.join().unwrap());
+
+    // The same for a link with much to send.
+    let sent = Cell::new(0);
+    let mut sending = pin!(async {
+        loop {
+            send(&mut to, &[0]).await;
+            sent.set(sent.get() + 1);
+        }
+    });
+    for turn in 0..100 {
+        assert!(poll(sending.as_mut()).is_pending());
+        assert!(sent.get() <= turn);
+    }
 }
 
 /// Nothing is thrown away by the port, because the link knows better what is old.
@@ -353,6 +401,84 @@ fn threads_end_with_the_port() {
     until(|| TcpStream::connect(address).is_err());
 }
 
+/// A viewer that has read nothing for so long that one more frame is lost. 256 others wait, and another one is on its way.
+fn stuck_viewer(to: &mut PortTx, address: SocketAddr, lost: &Counter) -> TcpStream {
+    let mut viewer = TcpStream::connect(address).unwrap();
+    viewer
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .unwrap();
+    until(|| {
+        wait_for(send(to, b"1\0"));
+        viewer.read(&mut [0; 1_024]).is_ok()
+    });
+    // The system may take one more after a while, so it has to be full several times in a row.
+    let mut full = 0;
+    until(|| {
+        let before = lost.get();
+        wait_for(send(to, &frame(1, 32_768)));
+        let is_full = lost.get() > before;
+        full = if is_full { full + 1 } else { 0 };
+        if is_full {
+            sleep(Duration::from_millis(100));
+        }
+        full == 5
+    });
+    viewer
+}
+
+#[test]
+fn what_waits_for_a_viewer_that_leaves_is_lost() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::listen(listener).unwrap().count_lost(&LOST);
+    let (mut to, _from) = port.split();
+    let viewer = stuck_viewer(&mut to, address, &LOST);
+    let before = LOST.get();
+    drop(viewer);
+    until(|| LOST.get() > before);
+    sleep(Duration::from_millis(200));
+    assert_eq!(LOST.get() - before, 257);
+    // Nobody is there now, so nothing gets lost.
+    wait_for(send(&mut to, b"1\0"));
+    assert_eq!(LOST.get() - before, 257);
+}
+
+#[test]
+fn what_waits_when_the_port_is_dropped_is_lost() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::listen(listener).unwrap().count_lost(&LOST);
+    let (mut to, from) = port.split();
+    let _viewer = stuck_viewer(&mut to, address, &LOST);
+    let before = LOST.get();
+    drop((to, from));
+    until(|| LOST.get() > before);
+    sleep(Duration::from_millis(200));
+    assert_eq!(LOST.get() - before, 257);
+}
+
+/// For a single connection, 4 frames wait, and another one is on its way.
+#[test]
+fn what_waits_for_a_single_connection_is_lost_with_the_port() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::connect(address).unwrap().count_lost(&LOST);
+    let (mut to, from) = port.split();
+    let _program = listener.accept().unwrap();
+    until(|| {
+        let mut stuck = || is_stuck(pin!(send(&mut to, &frame(1, 32_768))));
+        (0..5).all(|_| {
+            sleep(Duration::from_millis(50));
+            stuck()
+        })
+    });
+    assert_eq!(LOST.get(), 0);
+    drop((to, from));
+    until(|| LOST.get() > 0);
+    sleep(Duration::from_millis(200));
+    assert_eq!(LOST.get(), 5);
+}
+
 #[test]
 fn a_viewer_that_does_not_read_cannot_keep_the_port() {
     let (listener, address) = listener();
@@ -403,6 +529,28 @@ fn a_frame_that_was_cut_off_is_counted() {
     until(|| LOST.get() == 1);
 }
 
+/// A computer that is off does not answer. The system itself would wait for more than two minutes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_without_an_answer_is_short() {
+    use socket2::{Domain, Socket, Type};
+
+    // If nobody accepts and there is no room for more, Linux ignores those who call.
+    let full = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    full.bind(&any.into()).unwrap();
+    full.listen(0).unwrap();
+    let address = full.local_addr().unwrap().as_socket().unwrap();
+    let limit = Duration::from_millis(200);
+    let calls = (0..10).map(|_| TcpStream::connect_timeout(&address, limit));
+    let waiting: Vec<_> = calls.map_while(Result::ok).collect();
+    assert!(waiting.len() < 10, "there is still room");
+
+    let start = Instant::now();
+    assert!(Port::connect(address).is_err());
+    assert!(start.elapsed() < LIMIT, "{:?}", start.elapsed());
+}
+
 #[test]
 fn somebody_who_hangs_up_is_not_called_all_the_time() {
     let (listener, address) = listener();
@@ -434,6 +582,25 @@ fn a_device_talks_over_udp() {
     let (seen, level) = serve(port.split(), program);
     assert_in_order(&seen);
     assert_eq!(level, 8);
+}
+
+#[test]
+fn a_datagram_is_not_lost_because_of_an_earlier_one() {
+    let [device, program] = sockets();
+    let address = program.local_addr().unwrap();
+    let mut device = port::udp(device).unwrap();
+    // Nobody is there, and the system hears of that.
+    drop(program);
+    device.write_all(b"early\0").unwrap();
+    sleep(Duration::from_millis(100));
+    let program = UdpSocket::bind(address).unwrap();
+    program.set_read_timeout(Some(LIMIT)).unwrap();
+    device.write_all(b"first\0second\0").unwrap();
+    for expected in [&b"first\0"[..], b"second\0"] {
+        let mut bytes = [0; 64];
+        let size = program.recv(&mut bytes).unwrap();
+        assert_eq!(&bytes[..size], expected);
+    }
 }
 
 /// A network that loses every seventh datagram, in both directions.

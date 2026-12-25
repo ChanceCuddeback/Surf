@@ -3,9 +3,13 @@
 
 use std::{
     cell::RefCell,
+    env,
+    io::{BufRead as _, BufReader},
     panic::{AssertUnwindSafe, catch_unwind},
+    process::{self, Command, Stdio},
     rc::Rc,
     sync::{Mutex, MutexGuard, PoisonError},
+    thread,
 };
 
 use embassy_futures::join::join3;
@@ -240,6 +244,45 @@ fn a_command_on_its_way_does_not_survive_a_halt() {
     let expected = [(15, 1), (25, 1), (32, 0)];
     let expected = expected.map(|(at, speed)| (Instant::from_millis(at), speed));
     assert_eq!(commands, expected);
+}
+
+#[embassy_executor::task(pool_size = 100)]
+async fn tick() {
+    loop {
+        Timer::after_millis(10).await;
+    }
+}
+
+/// More timers than the queue in `Cargo.toml` has room for. That never ends, so another program does it.
+#[test]
+fn a_clock_that_stands_still_is_reported() {
+    const STUCK: &str = "SURF_STUCK";
+    const NAME: &str = "a_clock_that_stands_still_is_reported";
+    if env::var_os(STUCK).is_some() {
+        thread::spawn(|| {
+            thread::sleep(std::time::Duration::from_secs(30));
+            process::exit(1);
+        });
+        return Sim::new((), ms(1)).run(async |spawner| {
+            for _ in 0..100 {
+                spawner.spawn(tick().unwrap());
+            }
+            Timer::after_secs(1).await;
+        });
+    }
+    let mut program = Command::new(env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(STUCK, "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // This ends with the program, if it does not get stuck.
+    let mut lines = BufReader::new(program.stderr.take().unwrap()).lines();
+    let message = lines.find_map(|line| line.ok().filter(|line| line.contains("stood still")));
+    program.kill().unwrap();
+    program.wait().unwrap();
+    assert!(message.unwrap().contains("generic-queue-N"));
 }
 
 #[test]
