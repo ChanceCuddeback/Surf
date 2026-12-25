@@ -31,10 +31,10 @@ sensors, where a number that is limited to what fits is right.
 
 | Rules | What we do instead |
 | --- | --- |
-| `async-tokio-*`, `async-spawn-blocking`, `async-joinset-structured`, `test-tokio-async` | Embassy, and `run_until_stalled` with a simulated clock in tests |
+| `async-tokio-*`, `async-spawn-blocking`, `async-joinset-structured`, `test-tokio-async` | Embassy, and `run_until_stalled` or `surf::sim` with a simulated clock in tests. `surf::port` blocks in threads of its own. |
 | `api-types-send`, for futures | The traits do not ask for it, because most riders stay on one Embassy executor. The future of a rider is `Send` if its parts are, and an interrupt executor takes it then. `tests/background.rs` makes sure of that for ours. |
 | `mem-*` about the heap, `coll-*` | fixed sizes with `heapless`, except behind the `std` feature |
-| `conc-*`, `test-loom-concurrency` | No threads. Everything shared is behind an Embassy mutex, except for one flag in `run_until_stalled`. |
+| `conc-*`, `test-loom-concurrency` | Everything shared is behind an Embassy mutex, except for one flag in `run_until_stalled`. Only `surf::port` has threads, because it runs on computers, and `surf::sim` has one that reports a standstill. They meet riders in one small queue, behind a mutex of `std`. |
 | `unsafe-*` | `unsafe_code = "forbid"` |
 | `obs-*` | the `defmt` feature, and `Warning` for the data itself |
 | `test-mockall-mocking` | Small fakes by hand. Inputs and outputs are injected anyway. |

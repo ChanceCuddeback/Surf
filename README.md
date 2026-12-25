@@ -258,6 +258,28 @@ It can also lose samples, cut gaps, freeze values, reorder, drift the clock, and
 noise, offsets and glitches. A margin is evidence from the runs that were made, not a
 guarantee.
 
+## Simulating a whole system
+
+With the `sim` feature, riders control a simulated world, and the simulation has the clock. A minute passes in a
+fraction of a second, and every run gives the same result, down to the last bit:
+
+```rust,ignore
+let sim = Sim::new(rig, Duration::from_millis(1)); // any `World`, such as a physics engine
+let (encoders, motor, rig) = (Encoders(sim.clone()), Motor(sim.clone()), sim.clone());
+let angle = sim.run(async move |spawner| {
+    launch!(spawner, control[encoders: Encoders, motor: Motor] = Rider::new(
+        Sampler::every(Duration::from_millis(10), encoders),
+        my_controller(),
+        motor,
+    ));
+    Timer::after_secs(60).await;
+    rig.with(|rig| rig.angle)
+});
+```
+
+Riders, timers and `launch!` are the same as on a chip. How long a chip computes is up to you to state, because a
+simulation cannot know. See `surf::sim`, and `demo/simulated` for a pendulum that balances for a minute.
+
 ## Turning everything off
 
 A `Halt` is a latch that any code can trip, including an interrupt. Guarded riders then drop
@@ -337,6 +359,9 @@ Then open it with the viewer in [`view/`](https://github.com/ChanceCuddeback/Sur
 which is built on [Rerun](https://rerun.io). Channels describe their own types, so it works
 with any firmware. Sending never holds up the device. It needs the `stream` feature.
 
+Riders also run on a computer, such as the one inside of a robot. `surf::port` has the connections for that: TCP in both
+directions, UDP and, with the `serial` feature, serial ports.
+
 Laser scans show up as points in space. Every point keeps the time at which it was measured,
 so walls stay straight although the robot moves during a scan. See `surf::lidar`, and
 try it without hardware: `cd demo && cargo run --bin robot`.
@@ -388,7 +413,7 @@ See [docs/SHARED_MESSAGES.md](https://github.com/ChanceCuddeback/Surf/blob/main/
 Your own program on the computer needs only a few lines:
 
 ```rust,ignore
-let mut pump = Client::tcp("192.168.1.20:9870", &PUMP)?; // or `connect` with a serial port
+let mut pump = Client::tcp("192.168.1.20:9870", &PUMP)?; // or `Client::connect(port::serial(path, baud)?, &PUMP)`
 loop {
     pump.poll(|event| {
         if let Some(reading) = PUMP.temperature.read(event) {
@@ -444,9 +469,11 @@ re-exported as `surf::nalgebra`. Turn off default features to leave it out.
   history.
 - **Safe shutdown** through `Halt`, with time limits and supervision.
 - **Live streaming** to a viewer, over any connection.
+- **Connections** for programs on a computer through `port`: TCP, UDP and serial ports.
 - **Black box:** record the last moments on the device and replay them exactly.
 - **Replay:** run a whole lineup against recorded data on your computer, and `stress` to
   find out how much trouble it can take.
+- **Simulation:** run it against a simulated world through `sim`, faster than real time.
 
 ## Good to know
 
@@ -475,7 +502,7 @@ crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
 ## Developing
 
 ```sh
-cargo test --features std,flash,heatshrink
+cargo test --features std,flash,heatshrink,serial,sim
 cd demo && cargo run
 ```
 
@@ -495,6 +522,7 @@ These run on a computer without any hardware, in the `demo` folder:
 | a robot with a laser scanner | `cargo run --bin robot` | the viewer in `view` |
 | a camera | `cargo run --bin camera` | the viewer in `view` |
 | a pendulum that balances on a cart | `cargo run --bin cartpole` | it draws itself |
+| the same pendulum in simulated time | `cargo run -p simulated` | it prints a table |
 | an artificial horizon | `cargo run --bin horizon` | look at `horizon.png` and `calibration.png` |
 
 The horizon also has firmware for a real board with a motion sensor and a round screen, the

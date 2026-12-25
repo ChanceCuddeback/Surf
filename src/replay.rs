@@ -121,6 +121,9 @@ pub fn run_until_stalled<F: Future>(
 /// `advance` moves the clock. With `embassy-time`'s `mock-driver` feature, pass
 /// `|step| MockDriver::get().advance(step)`. That clock is shared by the whole program, so
 /// do not let tests that use it run at the same time.
+///
+/// If the riders should change what they measure, or if they are launched on an executor, use `surf::sim`. That needs
+/// the `sim` feature.
 #[cfg(feature = "std")]
 pub fn run_for<F: Future>(
     mut future: core::pin::Pin<&mut F>,

@@ -1,8 +1,9 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "port", "computer", "force", "motion", "horizon", "robot", "cartpole"]
-# So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "port", "computer", "force", "motion", "horizon", "robot", "cartpole"]
+members = ["messages", "computer", "force", "motion", "horizon", "robot", "cartpole", "simulated"]
+# So that `cargo run --bin plotter` works from here. `simulated` is missing, because it has a simulated clock and
+# the others have a real one. A program can only have one of them, so it has to be built with `-p simulated`.
+default-members = [".", "messages", "computer", "force", "motion", "horizon", "robot", "cartpole"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -19,7 +20,6 @@ fan-messages = { path = "messages" }
 horizon = { path = "horizon" }
 motion = { path = "motion" }
 png = "0.18"
-port = { path = "port" }
 postcard-schema = { version = "0.2.6", features = ["derive"] }
 ratatui = "0.30"
 robot = { path = "robot" }
@@ -91,7 +91,6 @@ fan-messages.workspace = true
 horizon.workspace = true
 motion.workspace = true
 png.workspace = true
-port.workspace = true
 robot.workspace = true
 
 [lints]
@@ -105,4 +104,7 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.robot]
+opt-level = 2
+
+[profile.dev.package.simulated]
 opt-level = 2

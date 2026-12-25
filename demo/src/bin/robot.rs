@@ -5,17 +5,17 @@
 //! The scanner turns 10 times per second while the robot drives at 1 m/s. Still, the walls
 //! are straight in the viewer, because every point has its own time.
 
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, net::TcpListener};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
-use port::Port;
 use robot::{Scanner, Twist};
 use surf::{
     Pass, Rider, Sample, Source, launch,
     lidar::{Beam, Pose, Scan},
     link::Link,
     nalgebra::{Isometry2, Vector2},
+    port::Port,
     stress::Rng,
     time::{Sampler, Sensor},
 };
@@ -27,6 +27,9 @@ const EVERY: Duration = Duration::from_micros(250);
 /// Half the size of the room in meters, and pillars with their position and radius.
 const ROOM: [f32; 2] = [4.0, 3.0];
 const PILLARS: [[f32; 3]; 3] = [[2.8, 1.8, 0.3], [-2.5, 0.8, 0.2], [0.0, 0.0, 0.25]];
+
+/// Where the viewer finds it.
+const ADDRESS: &str = "127.0.0.1:9870";
 
 static LINK: Link<16_384> = Link::new(1);
 
@@ -118,5 +121,13 @@ async fn main(spawner: Spawner) {
         )
     );
     println!("The robot drives. Watch it with `cargo run -- tcp:127.0.0.1:9870` in `view`.");
-    LINK.run(&mut Port::open("127.0.0.1:9870").0).await;
+    match TcpListener::bind(ADDRESS).and_then(Port::listen) {
+        Ok(port) => {
+            println!("streaming to {ADDRESS}");
+            LINK.run(port.split().0).await;
+        }
+        Err(error) => {
+            eprintln!("not streaming, because {ADDRESS} is not available: {error}");
+        }
+    }
 }

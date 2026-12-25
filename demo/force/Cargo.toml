@@ -13,7 +13,6 @@ crabsurf = { workspace = true, features = ["std", "stream"] }
 critical-section.workspace = true
 embassy-executor.workspace = true
 embassy-time.workspace = true
-port.workspace = true
 
 [lints]
 workspace = true

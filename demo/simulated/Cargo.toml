@@ -1,0 +1,24 @@
+[package]
+name = "simulated"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs riders in simulated time, faster than a clock"
+
+[dependencies]
+cartpole.workspace = true
+crabsurf = { workspace = true, features = ["sim"] }
+critical-section.workspace = true
+embassy-futures.workspace = true
+# Not the workspace's, which has a real clock.
+embassy-time = "0.5"
+skeg.workspace = true
+
+[dev-dependencies]
+# `launch!` needs it.
+embassy-executor = "0.10"
+
+[lints]
+workspace = true

@@ -12,6 +12,7 @@
 //! driver, and use them in its place.
 //!
 //! - `cargo run --bin cartpole` in the `demo` folder shows it.
+//! - `cargo run -p simulated` does the same in simulated time, and its tests run all riders of this package.
 //! - `boards/emulated` runs it on an emulated Cortex-M4F.
 //!
 //! It starts close to upright. [`Pilot`] can also swing the pendulum up from below, but it is not a rider yet.

@@ -272,6 +272,7 @@ A slow output only holds up its own rider.
 |---|---|
 | a wave was full | `WAVE.lost()` |
 | a link was too slow | the viewer and `Receiver` report it for each channel |
+| a program that listens was too slow for `Port::listen`, or a connection broke | a `Counter`, with `Port::count_lost` |
 | a reading was late, or useless in another way | a `Counter` that you hand over |
 | a computation had to stop early | a `Counter`, with `Background::count_out_of_time` |
 | nobody had a plan, so the fallback had to do | a `Counter`, with `Follow::count_fallbacks` |
@@ -390,6 +391,23 @@ assert_eq!(events, [Crossing::Falling, Crossing::Rising, Crossing::Falling]);
 ```
 
 Logic is an ordinary function, so `logic.ride(sample)` works too.
+
+If the output changes what the input measures, a recording is not enough. With the `sim` feature, riders
+run in a simulated world whose clock belongs to the simulation:
+
+```rust,ignore
+let sim = Sim::new(tank, Duration::from_millis(1));           // anything that is a `World`
+let (gauge, pump) = (Gauge(sim.clone()), Pump(sim.clone())); // a `Sensor` and a `Sink`
+sim.run(async move |spawner| {
+    launch!(spawner, fill[gauge: Gauge, pump: Pump] = Rider::new(
+        Sampler::every(Duration::from_millis(100), gauge), logic(), pump));
+    Timer::after_secs(60).await;                              // takes a moment
+});
+```
+
+The sensor and the sink look like those for hardware: `self.0.with(|tank| tank.water)` reads the world, and
+`self.0.with(|tank| tank.inflow = flow)` changes it. `Timer::after(delay).await` in front of that
+stands for the time that a chip computes. `surf::sim` has the whole example.
 
 ## Rules
 
