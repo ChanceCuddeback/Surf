@@ -920,7 +920,7 @@ mod tests {
         let mut slow = Slow::new(patience / 8);
         assert!(send_all(&mut slow, &[1; 12], Some(patience), || false).is_ok());
 
-        let mut dead = Slow::new(Duration::from_secs(3_600));
+        let mut dead = Slow::new(Duration::from_hours(1));
         let start = Instant::now();
         assert!(send_all(&mut dead, &[1; 12], Some(patience), || false).is_err());
         assert!(start.elapsed() >= patience && dead.taken == 1);
