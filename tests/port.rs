@@ -559,6 +559,25 @@ fn a_device_talks_over_udp() {
     assert_eq!(level, 8);
 }
 
+#[test]
+fn a_datagram_is_not_lost_because_of_an_earlier_one() {
+    let [device, program] = sockets();
+    let address = program.local_addr().unwrap();
+    let mut device = port::udp(device).unwrap();
+    // Nobody is there, and the system hears of that.
+    drop(program);
+    device.write_all(b"early\0").unwrap();
+    sleep(Duration::from_millis(100));
+    let program = UdpSocket::bind(address).unwrap();
+    program.set_read_timeout(Some(LIMIT)).unwrap();
+    device.write_all(b"first\0second\0").unwrap();
+    for expected in [&b"first\0"[..], b"second\0"] {
+        let mut bytes = [0; 64];
+        let size = program.recv(&mut bytes).unwrap();
+        assert_eq!(&bytes[..size], expected);
+    }
+}
+
 /// A network that loses every seventh datagram, in both directions.
 #[test]
 fn a_lost_datagram_is_a_gap() {

@@ -707,7 +707,7 @@ impl fmt::Debug for Udp {
     }
 }
 
-/// Some systems report that nobody took the last datagram. The next one may arrive.
+/// Some systems report that nobody took an earlier datagram. The next one may arrive.
 fn is_nobody_there(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -738,7 +738,12 @@ impl Write for Udp {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.frames.extend(bytes);
         while let Some(end) = self.frames.iter().position(|byte| *byte == 0) {
-            let sent = self.socket.send(&self.frames[..=end]);
+            let frame = &self.frames[..=end];
+            let sent = match self.socket.send(frame) {
+                // This was about an earlier one, and the system has not sent this one in its place.
+                Err(error) if is_nobody_there(&error) => self.socket.send(frame),
+                sent => sent,
+            };
             // Not kept if that fails. A datagram is sent once.
             self.frames.drain(..=end);
             match sent {
