@@ -333,13 +333,13 @@ LINK.connect(to, from).await; // does not end, because the port connects again b
 | | Who connects | If the connection is lost |
 |---|---|---|
 | `Port::listen(listener)` | any number of programs, at any time | the others do not notice |
-| `Port::connect(address)` | the device, to one program | tries again once per second |
+| `Port::connect(address)` | the device, to one program | tries again once per second. The same if the other program has taken nothing for 30 s. |
 | `Port::udp(socket)` | nobody, both know the address of the other | nobody can tell, and it goes on when the other is back |
 | `Port::serial(path, baud)`, with the feature `serial` | the cable | opens it again once it is back |
 
 - **What gets lost.** With a single connection that is too slow, the link drops its oldest records and says so. With
   `listen`, each program has its own queue of 256 frames. Only the one that is too slow misses frames, and
-  `count_lost` counts them.
+  `count_lost` counts them, and also those that still waited when a program left.
 - **UDP** sends each frame as one datagram. If one is lost, the receiver reports a gap and the next one is not
   late. If two are swapped, the receiver takes that for a restart of the device, and skips samples for up to a second. So
   use it in a network of your own, for example over a radio, and not across the internet.

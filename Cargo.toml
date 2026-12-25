@@ -83,7 +83,7 @@ embedded-io-async = "0.7"
 embedded-storage-async = "0.4"
 socket2 = { version = "0.6", features = ["all"] }
 serialport = { version = "4", default-features = false }
-embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-64"] }
 
 # What the rules in `.claude/skills/rust-skills` say, as far as a tool can check it. The
 # exceptions are explained in `docs/RUST_RULES.md`.

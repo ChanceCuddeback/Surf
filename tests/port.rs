@@ -455,11 +455,14 @@ fn what_waits_when_the_port_is_dropped_is_lost() {
     until(|| LOST.get() > before);
     sleep(Duration::from_millis(200));
     assert_eq!(LOST.get() - before, 257);
+}
 
-    // The same with a single connection, for which 4 wait.
-    static SINGLE: Counter = Counter::new();
-    let (listener, address) = self::listener();
-    let port = Port::connect(address).unwrap().count_lost(&SINGLE);
+/// For a single connection, 4 frames wait, and another one is on its way.
+#[test]
+fn what_waits_for_a_single_connection_is_lost_with_the_port() {
+    static LOST: Counter = Counter::new();
+    let (listener, address) = listener();
+    let port = Port::connect(address).unwrap().count_lost(&LOST);
     let (mut to, from) = port.split();
     let _program = listener.accept().unwrap();
     until(|| {
@@ -469,11 +472,11 @@ fn what_waits_when_the_port_is_dropped_is_lost() {
             stuck()
         })
     });
-    assert_eq!(SINGLE.get(), 0);
+    assert_eq!(LOST.get(), 0);
     drop((to, from));
-    until(|| SINGLE.get() > 0);
+    until(|| LOST.get() > 0);
     sleep(Duration::from_millis(200));
-    assert_eq!(SINGLE.get(), 5);
+    assert_eq!(LOST.get(), 5);
 }
 
 #[test]
