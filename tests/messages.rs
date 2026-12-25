@@ -586,7 +586,7 @@ fn answers_wake_the_link() {
     let mut listen = pin!(link.listen(&mut ear, &mut buffer));
     let mut run = pin!(link.run(from.clone()));
     let mut orders = valve;
-    let mut next = Box::pin(async move { orders.next().await });
+    let mut next = pin!(async move { orders.next().await });
     let (mut receiver, mut remote, now) = (Receiver::new(), Remote::new(), Host::now());
 
     let flags = [(); 2].map(|()| Arc::new(Woken(AtomicBool::new(true))));

@@ -1,0 +1,27 @@
+[package]
+name = "motion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Riders for a motion sensor: calibrate it, correct it, and find out how the device is held"
+
+# This also has to compile for chips, so nothing here may need `std`.
+[dependencies]
+crabsurf = { workspace = true, features = ["black-box"] }
+# Without the workspace's clock, which needs `std`.
+embassy-time = "0.5"
+postcard-schema.workspace = true
+serde.workspace = true
+skeg = { workspace = true, features = ["postcard-schema", "serde"] }
+trimline.workspace = true
+
+# So that it can be tested on its own.
+[dev-dependencies]
+crabsurf = { workspace = true, features = ["std", "stream"] }
+critical-section.workspace = true
+embassy-time.workspace = true
+
+[lints]
+workspace = true

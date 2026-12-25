@@ -1,8 +1,16 @@
 name: CI
 
+# Once for each commit. Without the branches, a commit in a pull request would run everything twice.
 on:
   push:
+    branches: [main, dev]
   pull_request:
+  workflow_dispatch:
+
+# A new commit makes the run for the last one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -18,14 +26,17 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets --features std,flash,heatshrink,defmt
+      - run: cargo clippy --locked --all-targets --features std,flash,heatshrink,serial,sim,defmt
       - run: cargo clippy --locked
-      - run: cargo test --locked --features std,flash,heatshrink
-      - run: cargo test --locked --features std,flash,heatshrink --no-default-features
-      - run: cargo doc --locked --no-deps --features std,flash,heatshrink
+      - run: cargo test --locked --features std,flash,heatshrink,serial,sim
+      - run: cargo test --locked --features std,flash,heatshrink,serial,sim --no-default-features
+      - run: cargo doc --locked --no-deps --features std,flash,heatshrink,serial,sim
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --all --check && cargo clippy --locked --all-targets && cargo test --locked
+        working-directory: demo
+      # It has another clock than the rest.
+      - run: cargo clippy --locked --all-targets -p simulated && cargo test --locked -p simulated
         working-directory: demo
 
   viewer:
@@ -47,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.93 --profile minimal
       - run: cargo +1.93 check --locked
-      - run: cargo +1.93 check --locked --features std,flash,heatshrink,defmt
+      - run: cargo +1.93 check --locked --features std,flash,heatshrink,serial,sim,defmt
 
   # Needs Espressif's version of Rust, because LLVM's support for this chip is not complete.
   board:
@@ -83,6 +94,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-system-arm
       - run: timeout 120 cargo run --locked --release --target thumbv7em-none-eabihf
       - run: timeout 120 cargo run --locked --release --target thumbv7em-none-eabihf --bin cartpole
+      - run: timeout 300 cargo run --locked --release --target thumbv7em-none-eabihf --bin swingup
+      - run: timeout 300 cargo run --locked --release --target thumbv7em-none-eabihf --bin deadlines
 
   # Proves the library builds without `std`, for real chips.
   embedded:

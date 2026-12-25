@@ -2,25 +2,23 @@
 //!
 //! A scanner that turns 10 times per second takes 100 ms for one picture. If it moves in the
 //! meantime, the picture is bent: at 1 m/s, the last point is off by 10 cm. Here every point
-//! keeps its time, so that this can be [corrected](Scan::positions).
+//! keeps its time, so that this can be corrected. `demo/robot` does that, with the speed of the robot.
 //!
 //! ```no_run
 //! # use embassy_time::Instant;
 //! # use surf::{
-//! #     Rider, Sample, launch, lidar::{Beam, Pose, Scan, Scanner}, link::Link, nalgebra::Isometry2,
-//! #     wave::{Broadcast, Overflow},
+//! #     Sample, lidar::{Beam, Pose, Scan}, link::Link, nalgebra::Isometry2,
 //! # };
-//! # static BEAMS: Broadcast<Sample<Beam>, 64, 1> = Broadcast::new(Overflow::DropOldest);
 //! # static LINK: Link<8_192> = Link::new(1);
-//! # fn start(spawner: embassy_executor::Spawner, now: Instant, isometry: Isometry2<f32>) {
-//! // The driver delivers beams. Collect them and send every sector as soon as it is full.
-//! launch!(spawner, scan = Rider::new(
-//!     BEAMS.rx(),
-//!     Scanner::<100>::new(0.001), // ranges in mm
-//!     LINK.tx("robot/lidar").with(Scan::<100>::CODEC),
-//! ));
+//! # fn send(beams: [Beam; 100], start: Instant, duration: embassy_time::Duration, isometry: Isometry2<f32>) {
+//! // The driver delivers beams. Collect them, and send every sector as soon as it is full.
+//! let mut scan = Scan::<100>::new(0.001, 1); // ranges in mm, turn number 1
+//! for beam in beams {
+//!     scan.push(beam);
+//! }
+//! LINK.tx("robot/lidar").with(Scan::<100>::CODEC).send(&Sample::new(start, scan.with_duration(duration)));
 //! // Where the robot is. The viewer moves everything below "robot/" along.
-//! LINK.tx("robot").send(&Sample::new(now, Pose::from(isometry)));
+//! LINK.tx("robot").send(&Sample::new(start, Pose::from(isometry)));
 //! # }
 //! ```
 //!
@@ -43,9 +41,9 @@
 
 use core::{f32::consts::TAU, marker::PhantomData};
 
-use embassy_time::{Duration, Instant};
+use embassy_time::Duration;
 use heapless::Vec;
-use nalgebra::{Isometry2, Isometry3, Point2, Point3, Vector2};
+use nalgebra::{Isometry2, Isometry3, Point3};
 use num_traits::float::FloatCore;
 use postcard_schema::{
     Schema,
@@ -58,7 +56,6 @@ use serde::{
 };
 
 use crate::{
-    Ride, Sample, TimeError,
     codec::Rice,
     narrow,
     pack::{Bytes, Collect, Integer, Join, Packable, bytes},
@@ -87,42 +84,9 @@ fn parts(angle: f32) -> u16 {
     FloatCore::round(angle / TAU * PARTS) as i32 as u16
 }
 
-/// How a scanner moves while it measures: constant speed and turning, seen from itself.
-///
-/// Good for the duration of one turn. Get it from wheel sensors, a motion sensor or a filter.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Twist {
-    /// Speed forward, in m/s.
-    pub forward: f32,
-    /// Speed to the left, in m/s.
-    pub left: f32,
-    /// Turning counterclockwise, in rad/s.
-    pub turning: f32,
-}
-
-impl Twist {
-    /// Where the scanner is after `time`, seen from where it was.
-    #[must_use]
-    pub fn after(&self, time: Duration) -> Isometry2<f32> {
-        let time = time.as_micros() as f32 / 1e6;
-        let angle = self.turning * time;
-        // It drives along an arc. For small angles the formulas would divide by almost zero.
-        let (along, aside) = if FloatCore::abs(angle) < 1e-2 {
-            (1.0 - angle * angle / 6.0, angle / 2.0)
-        } else {
-            let (sin, cos) = nalgebra::ComplexField::sin_cos(angle);
-            (sin / angle, (1.0 - cos) / angle)
-        };
-        let (x, y) = (self.forward * time, self.left * time);
-        let moved = Vector2::new(along * x - aside * y, aside * x + along * y);
-        Isometry2::new(moved, angle)
-    }
-}
-
 /// A sector of a flat scan with up to `N` points.
 ///
-/// As a [`Sample`], its timestamp is that of the first point. The others follow at even
+/// As a [`Sample`](crate::Sample), its timestamp is that of the first point. The others follow at even
 /// distances over its [`duration`](Self::duration).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scan<const N: usize> {
@@ -190,6 +154,12 @@ impl<const N: usize> Scan<N> {
         self.turn
     }
 
+    /// Multiplied by this, its ranges are in meters.
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.scale
+    }
+
     /// How many points it has, including those without an echo.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -220,156 +190,6 @@ impl<const N: usize> Scan<N> {
             );
             (*range != 0).then_some(echo)
         })
-    }
-
-    /// Where the points are, seen from where the scanner was at `reference`.
-    ///
-    /// `start` is the timestamp of this sector, and `motion` how the scanner moved. Take the
-    /// start of the turn as `reference` for all sectors of a turn, and they fit together. With
-    /// `Twist::default()` it did not move.
-    pub fn positions(
-        &self,
-        start: Instant,
-        reference: Instant,
-        motion: Twist,
-    ) -> impl Iterator<Item = Point2<f32>> {
-        self.echoes().map(move |(time, angle, range)| {
-            let (sin, cos) = nalgebra::ComplexField::sin_cos(angle);
-            let seen = Point2::new(range * cos, range * sin);
-            let at = start + time;
-            match at.checked_duration_since(reference) {
-                Some(after) => motion.after(after) * seen,
-                None => motion.after(reference - at).inverse() * seen,
-            }
-        })
-    }
-
-    /// Turns it into a cloud with the scanner's height as zero. See
-    /// [`positions`](Self::positions) for the arguments. Points that are too far away for the
-    /// scale are left out.
-    #[must_use]
-    pub fn cloud(&self, start: Instant, reference: Instant, motion: Twist) -> Cloud<[i16; 3], N> {
-        let mut cloud = Cloud::new(self.scale, self.turn);
-        for point in self.positions(start, reference, motion) {
-            cloud.push_at(Point3::new(point.x, point.y, 0.0));
-        }
-        cloud
-    }
-}
-
-/// Logic that collects beams into sectors.
-///
-/// It emits a [`Scan`] when it is full and when the scanner has completed a turn, in either
-/// direction. A turn is counted from the first beam, not from a certain angle.
-///
-/// A sector also ends early when beams are missing, because its points have to be evenly
-/// spaced in time. So pass on beams without an echo too, with a range of zero.
-#[derive(Clone, Debug)]
-pub struct Scanner<const N: usize> {
-    /// The time of the first and last beam, and the largest timing error.
-    span: Option<(Instant, Instant, TimeError)>,
-    scan: Scan<N>,
-    /// How far it has turned, in parts of a turn, and the last angle.
-    turned: i32,
-    angle: Option<u16>,
-}
-
-impl<const N: usize> Scanner<N> {
-    /// Multiplied by `scale`, ranges are in meters.
-    #[must_use]
-    pub const fn new(scale: f32) -> Self {
-        const { assert!(N > 1, "a sector needs at least two points") };
-        Self {
-            span: None,
-            // Turn 0 is for scans that stand alone.
-            scan: Scan::new(scale, 1),
-            turned: 0,
-            angle: None,
-        }
-    }
-
-    fn take(&mut self) -> Option<Sample<Scan<N>>> {
-        let (start, last, timing) = self.span.take()?;
-        let next = Scan::new(self.scan.scale, self.scan.turn);
-        let scan = core::mem::replace(&mut self.scan, next).with_duration(last - start);
-        Some(Sample::new(start, scan).give_or_take(timing))
-    }
-
-    /// Whether a beam at this time does not continue the sector: beams got lost, or the clock
-    /// was set back. The points of a sector have to be evenly spaced in time.
-    fn breaks(&self, at: Instant) -> bool {
-        let Some((start, last, _)) = self.span else {
-            return false;
-        };
-        let Some(gap) = at.checked_duration_since(last) else {
-            return true;
-        };
-        // More than 4 times the usual distance, and more than coarse ticks explain.
-        let steps = self.scan.len() as u64 - 1;
-        let usual = (last - start).as_ticks();
-        steps > 0 && gap.as_ticks().saturating_mul(steps) > 4 * (usual + steps)
-    }
-
-    /// Follows the scanner, and returns whether it completes a turn with this beam.
-    fn completes(&mut self, angle: f32) -> bool {
-        if !FloatCore::is_finite(angle) {
-            return false;
-        }
-        let angle = parts(angle);
-        let last = self.angle.replace(angle).unwrap_or(angle);
-        // The short way round, forwards or backwards.
-        self.turned += i32::from(angle.wrapping_sub(last).cast_signed());
-        let full = i32::from(u16::MAX) + 1;
-        let complete = self.turned.abs() >= full;
-        if complete {
-            self.turned -= self.turned.signum() * full;
-        }
-        complete
-    }
-}
-
-impl<const N: usize> Ride<Sample<Beam>> for Scanner<N> {
-    type Out = Sample<Scan<N>>;
-
-    fn ride(&mut self, input: Sample<Beam>) -> Option<Self::Out> {
-        let mut done = None;
-        if self.completes(input.value.angle) {
-            done = self.take();
-            self.scan.turn = self.scan.turn.wrapping_add(1).max(1);
-        } else if self.breaks(input.at) {
-            done = self.take();
-        }
-        self.scan.push(input.value);
-        let (start, _, timing) = self.span.unwrap_or((input.at, input.at, input.timing));
-        self.span = Some((start, input.at, timing.max(input.timing)));
-        // With room for two, it cannot be full right after a sector was taken out.
-        if self.scan.len() == N {
-            self.take()
-        } else {
-            done
-        }
-    }
-}
-
-impl<const N: usize> crate::black_box::Memory for Scanner<N> {
-    /// First and last time in ticks, the timing error, the points so far, and the direction.
-    type State = (Option<(u64, u64, TimeError)>, Scan<N>, (i32, Option<u16>));
-
-    fn state(&self) -> Self::State {
-        let ticks = |(a, b, error): (Instant, Instant, _)| (a.as_ticks(), b.as_ticks(), error);
-        (
-            self.span.map(ticks),
-            self.scan.clone(),
-            (self.turned, self.angle),
-        )
-    }
-
-    fn restore(&mut self, (span, scan, (turned, angle)): Self::State) {
-        let time = Instant::from_ticks;
-        self.span = span.map(|(start, last, error)| (time(start), time(last), error));
-        self.scan = scan;
-        self.turned = turned;
-        self.angle = angle;
     }
 }
 

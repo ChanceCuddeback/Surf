@@ -2,10 +2,10 @@
 
 use cartpole::{CART, Cart, Decision, GAIN, LOST, PERIOD, Reading, STEPS, State, control, count};
 use embassy_time::Instant;
+use skeg::{design, sim};
 use surf::{
     Ride as _, Sample,
     nalgebra::{Matrix1, Matrix4, RowVector4, Vector1, Vector4},
-    skeg::{design, sim},
 };
 
 /// How much each error costs. An error of this size is as bad as the largest one of any other: 10 cm,

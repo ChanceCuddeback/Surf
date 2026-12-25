@@ -4,7 +4,8 @@ use esp_bootloader_esp_idf::partitions::{
     DataPartitionSubType, Error, FlashStorage, PARTITION_TABLE_MAX_LEN, PartitionType,
     read_partition_table,
 };
-use surf::{Sample, Sink, imu::Calibration};
+use motion::imu::Calibration;
+use surf::{Sample, Sink};
 
 /// Flash can only be erased in pieces of this size.
 const SECTOR: u32 = 4096;

@@ -18,15 +18,27 @@ name = "surf"
 [features]
 default = ["nalgebra"]
 # Interpolation and averaging for `nalgebra` vectors, matrices and rotations.
-nalgebra = ["dep:nalgebra", "skeg/nalgebra"]
+nalgebra = ["dep:nalgebra"]
 # Host-side helpers for running pipelines in tests (`surf::replay::run_until_stalled`).
-std = ["postcard?/alloc", "postcard-schema?/use-std"]
+std = ["dep:socket2", "postcard?/alloc", "postcard-schema?/use-std"]
 # Record raw inputs into RAM and replay them exactly.
-black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std", "skeg/bytes", "skeg/serde"]
+black-box = ["dep:crc", "dep:postcard", "dep:serde", "heapless/serde", "nalgebra?/serde-serialize-no-std", "skeg/serde"]
 # Save recordings to flash.
 flash = ["black-box", "dep:embedded-storage-async", "dep:sequential-storage"]
 # Stream samples to a computer while running.
 stream = ["black-box", "dep:cobs", "dep:embedded-io-async", "dep:postcard-schema", "skeg/postcard-schema"]
+# Serial ports of a computer for streams (`surf::port`).
+serial = ["std", "stream", "dep:serialport"]
+# Riders in a simulated world with a simulated clock (`surf::sim`). Not together with a real clock, so never turn
+# this on in a program for a chip or in a library.
+sim = [
+    "std",
+    "dep:embassy-executor",
+    "embassy-executor/executor-thread",
+    "embassy-executor/platform-std",
+    "embassy-executor/scheduler-priority",
+    "embassy-time/mock-driver",
+]
 # Heatshrink compression for streams.
 heatshrink = ["stream", "dep:heatshrink-lib"]
 # `defmt::Format` for the public data types.
@@ -36,6 +48,7 @@ defmt = ["dep:defmt", "embassy-time/defmt", "skeg/defmt"]
 cobs = { version = "0.3", default-features = false, optional = true }
 crc = { version = "3", optional = true }
 defmt = { version = "1", optional = true }
+embassy-executor = { version = "0.10", optional = true }
 embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
@@ -49,11 +62,17 @@ postcard = { version = "1", default-features = false, optional = true }
 postcard-schema = { version = "0.2.6", features = ["derive"], optional = true }
 sequential-storage = { version = "8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
-# The math of filters and controllers.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1c7003d21ec35efec9c52a394d63b361ac73bbf9", default-features = false }
+serialport = { version = "4", default-features = false, optional = true }
+# Two settings of sockets that `std` lacks, to notice that the other computer is gone.
+socket2 = { version = "0.6", features = ["all"], optional = true }
+# Only its interfaces, such as `Controller`, and never an algorithm. Without its default features, almost none are
+# in there, so the compiler watches over that. `tests/scope.rs` does the rest.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706", default-features = false }
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
+# With its algorithms, to try the riders with something real.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706" }
 embassy-executor = { version = "0.10", features = ["platform-std", "executor-thread"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 cobs = "0.3"
@@ -62,7 +81,9 @@ serde = { version = "1", features = ["derive"] }
 critical-section = { version = "1", features = ["std"] }
 embedded-io-async = "0.7"
 embedded-storage-async = "0.4"
-embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+socket2 = { version = "0.6", features = ["all"] }
+serialport = { version = "4", default-features = false }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-64"] }
 
 # What the rules in `.claude/skills/rust-skills` say, as far as a tool can check it. The
 # exceptions are explained in `docs/RUST_RULES.md`.
@@ -105,7 +126,7 @@ multiple_crate_versions = "allow"
 unused_async_trait_impl = "allow"
 
 [package.metadata.docs.rs]
-features = ["std", "flash", "heatshrink"]
+features = ["std", "flash", "heatshrink", "serial", "sim"]
 
 # The filter tests simulate thousands of runs.
 [profile.test]

@@ -4,7 +4,8 @@ use core::cell::Cell;
 
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::Instant;
-use surf::{Sample, Sink, halt::SafeState, nalgebra::Vector1, skeg::sim::rk4, time::Sensor};
+use skeg::sim::rk4;
+use surf::{Sample, Sink, halt::SafeState, nalgebra::Vector1, time::Sensor};
 
 use crate::{Cart, FORCE, Reading, STEPS, State};
 

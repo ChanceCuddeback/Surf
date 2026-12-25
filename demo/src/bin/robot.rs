@@ -5,16 +5,17 @@
 //! The scanner turns 10 times per second while the robot drives at 1 m/s. Still, the walls
 //! are straight in the viewer, because every point has its own time.
 
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, net::TcpListener};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
-use port::Port;
+use robot::{Scanner, Twist};
 use surf::{
     Pass, Rider, Sample, Source, launch,
-    lidar::{Beam, Pose, Scan, Scanner, Twist},
+    lidar::{Beam, Pose, Scan},
     link::Link,
     nalgebra::{Isometry2, Vector2},
+    port::Port,
     stress::Rng,
     time::{Sampler, Sensor},
 };
@@ -27,10 +28,13 @@ const EVERY: Duration = Duration::from_micros(250);
 const ROOM: [f32; 2] = [4.0, 3.0];
 const PILLARS: [[f32; 3]; 3] = [[2.8, 1.8, 0.3], [-2.5, 0.8, 0.2], [0.0, 0.0, 0.25]];
 
+/// Where the viewer finds it.
+const ADDRESS: &str = "127.0.0.1:9870";
+
 static LINK: Link<16_384> = Link::new(1);
 
 /// Where the robot is. A real one would ask its wheels or a filter.
-fn robot(at: Instant) -> Isometry2<f32> {
+fn place(at: Instant) -> Isometry2<f32> {
     let motion = Twist {
         forward: 1.0,
         left: 0.0,
@@ -79,7 +83,7 @@ impl Source for Lidar {
         self.next += EVERY;
         self.beam = (self.beam + 1) % BEAMS;
         let angle = self.beam as f32 / BEAMS as f32 * TAU;
-        let range = distance(robot(at), angle) + 0.01 * self.noise.normal() as f32;
+        let range = distance(place(at), angle) + 0.01 * self.noise.normal() as f32;
         let range = (range * 1_000.0) as u16;
         Sample::new(at, Beam { range, angle })
     }
@@ -92,7 +96,7 @@ impl Sensor for Position {
     type Value = Pose;
 
     async fn read(&mut self) -> Pose {
-        robot(Instant::now()).into()
+        place(Instant::now()).into()
     }
 }
 
@@ -117,5 +121,13 @@ async fn main(spawner: Spawner) {
         )
     );
     println!("The robot drives. Watch it with `cargo run -- tcp:127.0.0.1:9870` in `view`.");
-    LINK.run(&mut Port::open("127.0.0.1:9870").0).await;
+    match TcpListener::bind(ADDRESS).and_then(Port::listen) {
+        Ok(port) => {
+            println!("streaming to {ADDRESS}");
+            LINK.run(port.split().0).await;
+        }
+        Err(error) => {
+            eprintln!("not streaming, because {ADDRESS} is not available: {error}");
+        }
+    }
 }

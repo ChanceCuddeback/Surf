@@ -14,7 +14,7 @@
 )]
 #![expect(
     async_fn_in_trait,
-    reason = "riders run on one Embassy executor, so their futures need not be `Send`"
+    reason = "that of a rider is `Send` if its parts are, and only an interrupt executor needs it"
 )]
 
 #[cfg(feature = "std")]
@@ -26,8 +26,7 @@ extern crate std;
 struct Guide;
 
 pub mod align;
-#[cfg(feature = "nalgebra")]
-pub mod attitude;
+pub mod background;
 #[cfg(feature = "black-box")]
 pub mod black_box;
 #[cfg(feature = "stream")]
@@ -35,7 +34,6 @@ pub mod camera;
 pub mod clock;
 #[cfg(feature = "stream")]
 pub mod codec;
-#[cfg(feature = "nalgebra")]
 pub mod control;
 mod counter;
 #[cfg(feature = "stream")]
@@ -43,31 +41,30 @@ pub mod def;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod halt;
-#[cfg(feature = "nalgebra")]
-pub mod health;
-#[cfg(feature = "nalgebra")]
-pub mod imu;
 mod interpolate;
-#[cfg(feature = "nalgebra")]
-pub mod kalman;
 mod launch;
 #[cfg(all(feature = "stream", feature = "nalgebra"))]
 pub mod lidar;
 #[cfg(feature = "stream")]
 pub mod link;
 mod merge;
+mod meter;
 #[cfg(feature = "black-box")]
 mod narrow;
 mod opaque;
 pub mod ops;
 #[cfg(feature = "stream")]
 pub mod pack;
+#[cfg(all(feature = "std", feature = "stream"))]
+pub mod port;
 pub mod prelude;
 pub mod replay;
 mod rider;
 #[cfg(feature = "black-box")]
 mod ring;
 mod sample;
+#[cfg(feature = "sim")]
+pub mod sim;
 #[cfg(feature = "std")]
 pub mod stress;
 pub mod time;
@@ -87,7 +84,6 @@ pub use postcard_schema;
 pub use embassy_time::TICK_HZ;
 pub use rider::{Pass, PutInto, Ride, RideExt, RideFn, Rider, Sink, Source, Then, ride_fn};
 pub use sample::{Sample, TimeError};
-pub use skeg;
 pub use uncertain::Uncertain;
 pub use wake::Wake;
 #[cfg(feature = "black-box")]

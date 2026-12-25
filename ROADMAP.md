@@ -198,8 +198,11 @@ offsets and scales that are off by a few percent, and no filter can see all of t
                \-> Calibrator -> coefficients -^
    ```
 
-   Both waves carry the same type, `imu::Imu`, so the filter does not notice, and without a
+   Both waves carry the same type, `Imu`, so the filter does not notice, and without a
    calibration it works as it does now.
+
+All of this was in the library at first. It is about one kind of sensor, so its math is in Trimline and its riders are in `demo/motion` now, see step 11.
+The names changed a little there.
 
 **Shown so far.** Simulated sensors with known errors get the right coefficients within the
 uncertainty that the calibration states. A device that turns is refused, and so is a push, but the
@@ -219,10 +222,41 @@ belong together, in a library that does not depend on Embassy.
 2. `Timed` runs any of its controllers in a rider, and recordings of them can be replayed. **Done.**
 3. A demo that balances a pendulum, on a computer and on the emulated chip. **Done**, see
    `demo/cartpole`.
+4. A plan that swings the pendulum up, with skeg's `optimize`. `demo/cartpole` has the logic, and the
+   emulated chip counts what it costs. **Done.** It only needs the encoders, because skeg's `Mhe` finds
+   the speeds.
+5. Solvers next to a loop with a hard deadline: `Background`, `Follow` and `Meter`. **Done**, see
+   `surf::background`. On the emulated chip, a loop with 1 kHz gives every command on time, whatever the solver
+   does. Still to do: the same on real hardware, and on a second core.
 
 Clock sync stays here, because what it estimates is the timestamps themselves.
 
 **Still to do.** Real hardware.
+
+## Step 11: one job for each library
+
+**Problem.** Surf had wrappers for filters, and both libraries had code for motion sensors. So it was unclear what belongs
+where, and every new filter would have needed another wrapper.
+
+1. **Surf moves data, and Skeg does the math.** `AGENTS.md` says what that means, and `tests/scope.rs` checks it. **Done.**
+2. One adapter for everything: `Timed` runs filters and their monitors as well as controllers. `surf::kalman` and
+   `surf::health` are gone. A recording of a Kalman filter still has the same bytes. **Done.**
+3. Code for one kind of sensor is in the demos: `demo/motion` and `demo/robot`. **Done.**
+4. A library of its own for bodies in space, on top of Skeg: [Trimline](https://github.com/ChanceCuddeback/Trimline). It has the
+   math of `demo/motion` now, and only the riders are left in the demo. Recordings keep their bytes. **Done.**
+
+## Step 12: computers and simulations
+
+**Problem.** Riders also run on the computer inside of a robot, but there, every program had its own code for connections.
+And a lineup that controls something could only be tried in real time, with another result each time.
+
+1. Connections for a computer: `surf::port` with TCP, UDP and serial ports, behind `std` and `serial`. **Done.** The demos and the
+   viewer use it.
+2. A clock that belongs to the simulation: `surf::sim`. **Done.** A test launches all riders of `demo/cartpole` on an
+   Embassy executor, twice, and compares every bit. `demo/simulated` balances the pendulum for a minute, in about 0.2 seconds.
+
+**Still to do.** UDP in the viewer. A physics engine as the world, which belongs into another library. Try serial ports with real
+cables: so far, only simulated ones were unplugged.
 
 ## More from the review
 

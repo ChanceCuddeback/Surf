@@ -3,15 +3,11 @@
 use std::{
     fs::File,
     io::{self, ErrorKind, Read, Write},
-    net::TcpStream,
     path::PathBuf,
-    time::Duration,
 };
 
 use anyhow::Context;
-
-/// How often to look for something to send.
-const TICK: Duration = Duration::from_millis(20);
+use surf::port;
 
 /// Where the stream comes from.
 pub(crate) enum Source {
@@ -37,30 +33,29 @@ impl Source {
         })
     }
 
-    fn open(&self) -> anyhow::Result<Ends> {
+    fn open(&self) -> io::Result<End> {
         Ok(match self {
-            Self::Tcp(address) => {
-                let stream = TcpStream::connect(address)?;
-                stream.set_read_timeout(Some(TICK))?;
-                stream.set_nodelay(true)?;
-                (Box::new(stream.try_clone()?), Some(Box::new(stream)))
-            }
-            Self::Serial(port, baud) => {
-                let port = serialport::new(port, *baud).timeout(TICK).open()?;
-                (Box::new(port.try_clone()?), Some(Box::new(port)))
-            }
-            Self::File(path) => (Box::new(File::open(path)?), None),
+            Self::Tcp(address) => End::Device(Box::new(port::tcp(address)?)),
+            Self::Serial(path, baud) => End::Device(Box::new(port::serial(path, *baud)?)),
+            Self::File(path) => End::File(File::open(path)?),
         })
     }
 }
 
-/// The second one is missing if messages cannot be sent there.
-type Ends = (Box<dyn Read>, Option<Box<dyn Write>>);
+trait Device: Read + Write {}
+
+impl<T: Read + Write> Device for T {}
+
+/// What is at the other end.
+enum End {
+    Device(Box<dyn Device>),
+    File(File),
+}
 
 /// A connection that can be plugged in again, and that keeps a copy of what comes in.
 #[derive(Default)]
 pub(crate) struct Cable {
-    ends: Option<Ends>,
+    end: Option<End>,
     record: Option<File>,
     /// Why the copy could not be written. This should end the program.
     failed: Option<io::Error>,
@@ -75,7 +70,7 @@ impl Cable {
     }
 
     pub(crate) fn plug(&mut self, source: &Source) -> anyhow::Result<()> {
-        self.ends = Some(source.open()?);
+        self.end = Some(source.open()?);
         Ok(())
     }
 
@@ -90,8 +85,11 @@ impl Cable {
 
 impl Read for Cable {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
-        let (from, _) = self.ends.as_mut().ok_or(ErrorKind::NotConnected)?;
-        let size = from.read(to)?;
+        let size = match &mut self.end {
+            Some(End::Device(device)) => device.read(to)?,
+            Some(End::File(file)) => file.read(to)?,
+            None => return Err(ErrorKind::NotConnected.into()),
+        };
         if let Some(file) = &mut self.record
             && let Err(error) = file.write_all(&to[..size])
         {
@@ -103,16 +101,16 @@ impl Read for Cable {
 
 impl Write for Cable {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match &mut self.ends {
-            Some((_, Some(to))) => to.write(bytes),
-            Some((_, None)) => Err(io::Error::other("a file does not take messages")),
+        match &mut self.end {
+            Some(End::Device(device)) => device.write(bytes),
+            Some(End::File(_)) => Err(io::Error::other("a file does not take messages")),
             None => Err(ErrorKind::NotConnected.into()),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match &mut self.ends {
-            Some((_, Some(to))) => to.flush(),
+        match &mut self.end {
+            Some(End::Device(device)) => device.flush(),
             _ => Ok(()),
         }
     }

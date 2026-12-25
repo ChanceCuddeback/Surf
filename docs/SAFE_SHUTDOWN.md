@@ -145,6 +145,7 @@ Set the hardware watchdog to more than both times together.
 A rider reacts the next time it gets the processor. So the reaction time is the longest
 stretch that any rider on the same executor computes without waiting. If that is too
 long, run the guarded riders on an Embassy interrupt executor with a higher priority.
+Long computations belong into a `Background`, which makes that stretch short, see `surf::background`.
 We should measure this on real chips.
 
 ## Decisions we made

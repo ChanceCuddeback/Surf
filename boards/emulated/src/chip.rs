@@ -10,10 +10,11 @@ use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_futures::poll_once;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
+use motion::attitude::{Attitude, AttitudeFilter, Brief, Noise};
 use numbers::Rng;
 use surf::{
     Counter, Pass, Ride, Rider, Sample, Sink, Source,
-    attitude::{Attitude, AttitudeFilter, Brief, Noise},
+    control::Timed,
     halt::{Halt, SafeState},
     launch,
     ops::RollingMean,
@@ -303,7 +304,7 @@ fn measure() {
 
     let mut rng = Rng(1);
     let readings: [_; 200] = core::array::from_fn(|i| numbers::imu(i as u16, &mut rng));
-    let mut attitude = AttitudeFilter::<f32>::new(Noise::default());
+    let mut attitude = Timed::new(AttitudeFilter::<f32>::new(Noise::default()));
     instructions("a reading of 6 axes in AttitudeFilter", 200, |i| {
         black_box(attitude.ride(readings[usize::from(i)]));
     });

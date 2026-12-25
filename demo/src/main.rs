@@ -15,10 +15,11 @@
 //! On a chip, only `Thermometer`, `Fan`, `Port`, the watchdog and the executor setup would
 //! change.
 
+use std::net::TcpListener;
+
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant};
 use fan_messages::{FAN, Fault};
-use port::{Ear, Port};
 use surf::{
     Either, Merge, Pass, Ride, RideExt, Rider, Sample, Sink, Uncertain,
     codec::Heatshrink,
@@ -26,11 +27,15 @@ use surf::{
     launch,
     link::{Commands, Link, Order, Setting, State},
     ops::{Decimate, RollingStats, Stats, map},
+    port::Port,
     ride_fn,
     time::{Sampler, Sensor},
     watch::{Check, Checks, Warning},
     wave::{Broadcast, Overflow, Queue},
 };
+
+/// Where other programs find it.
+const ADDRESS: &str = "127.0.0.1:9870";
 
 static HALT: Halt<Fault, 1> = Halt::new();
 static LINK: Link<8_192> = Link::new(1);
@@ -249,7 +254,7 @@ async fn main(spawner: Spawner) {
     LINK.show(FAN.on, &ON);
     LINK.show(FAN.fault, &FAULT);
     LINK.rx(FAN.limit, &LIMIT);
-    spawner.spawn(stream(Port::open("127.0.0.1:9870")).unwrap());
+    spawner.spawn(stream().unwrap());
 
     // On a chip, the closure would feed the hardware watchdog.
     let every = Duration::from_millis(100);
@@ -258,7 +263,16 @@ async fn main(spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn stream(ends: (Port, Ear)) {
-    // On a chip, this would be in a loop, because cables get unplugged.
-    LINK.connect(ends.0, ends.1).await;
+async fn stream() {
+    match TcpListener::bind(ADDRESS).and_then(Port::listen) {
+        Ok(port) => {
+            println!("streaming to {ADDRESS}");
+            // On a chip, this would be in a loop, because cables get unplugged.
+            let (to, from) = port.split();
+            LINK.connect(to, from).await;
+        }
+        Err(error) => {
+            eprintln!("not streaming, because {ADDRESS} is not available: {error}");
+        }
+    }
 }

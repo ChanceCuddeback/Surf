@@ -15,7 +15,7 @@ gets that. Then the rider waits for the next item.
 
 **Contents:** [Example](#example) · [Write your own](#write-your-own) · [Inputs](#inputs) ·
 [Logic](#logic) · [Outputs](#outputs) · [Losses](#nothing-gets-lost-in-silence) ·
-[Around a rider](#around-a-rider) · [Tests](#tests) ·
+[Around a rider](#around-a-rider) · [Slow computations](#slow-computations) · [Tests](#tests) ·
 [Rules](#rules)
 
 ## Example
@@ -215,25 +215,22 @@ assert_eq!(logic.ride(Sample::new(at, 2.0)), Some(Sample::new(at, 16.0)));
 | `WithSigma::new(sigma)` | `Sample<T>` → `Sample<Uncertain<T>>` | Adds how much the sensor scatters. |
 | `Latency::new(delay)` | `Sample<T>` → `Sample<T>` | Corrects the timestamp of a sensor that always answers late. |
 
-### Sensor fusion and clocks
-
-Except for `Synced`, the math of these is in [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg).
-They are riders here.
+### Clocks
 
 | Logic | Takes → gives | How it works |
 |---|---|---|
-| `kalman::Kalman` | readings → `Sample<Fused>` | Combines sensors with a model of the motion, and says how sure it is. |
-| `attitude::AttitudeFilter` | `Sample<Imu>` → `Sample<Attitude>` | Which way is up, from a gyroscope and an accelerometer. Finds the gyroscope's offset by itself. Add `.then(map(\|a: Attitude<f32>\| a.brief()))` on small chips, which makes the output almost four times smaller. |
-| `imu::Compensate` | readings and calibrations → `Sample<Imu>` | Takes the known errors of a motion sensor out of its readings. |
-| `imu::Calibrator` | raw readings and `Start` → `Sample<Progress>` | Finds these errors while somebody holds the device with each side up once. Says what is still missing, and refuses a result that does not fit. |
-| `health::Health` | `Sample<Fused>` → `Sample<Report>` | Notices sensors that read too high or low, scatter too much, or are frozen. |
 | `clock::Synced` | `Stamped<T>` → `Sample<T>` | Translates timestamps of another clock into ours, with a limit for the error. |
 
-### Control
+### Control and estimation
+
+Surf has none, but it runs what [skeg](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg) has.
 
 | Logic | Takes → gives | How it works |
 |---|---|---|
-| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command | Runs any controller from `surf::skeg`, such as `Pid`, `StateFeedback` (LQR), `Lqg` or `ExtremumSeeker`, and tells it how much time has passed. No command for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
+| `control::Timed::new(controller)` | what the controller measures → `Sample` of its command or estimate | Runs any `Controller`, such as `Pid`, `StateFeedback` (LQR), `Kalman`, `Mhe` or `Mpc`, and tells it how much time has passed. Nothing comes out for a reading that makes no sense, so use `trip_if_idle` on the actuator. |
+| `background::Follow::new(fallback)` | `Either` of a state and a policy → `Sample` of a command | Does what the newest policy says, such as a plan with feedback that a solver has made in the background. Without a policy that still counts, it uses the fallback, and `count_fallbacks` counts that. |
+
+If a computation takes too long for the loop that needs it, see [Slow computations](#slow-computations).
 
 ### Preparing data for a link
 
@@ -241,7 +238,10 @@ They are riders here.
 |---|---|---|
 | `pack::Batcher` | `Sample<T>` → `Sample<Batch<T, N>>` | Collects `N` readings, which compress far better than single ones. |
 | `pack::Quantize` | floats → integers | Rounds to steps that you choose, because noise cannot be compressed. |
-| `lidar::Scanner` | `Sample<Beam>` → `Sample<Scan<N>>` | Collects single distances into one turn of a laser scanner. |
+
+Logic for one kind of sensor is in the demos, to copy from: `demo/motion` for motion sensors (which way is up, and
+a calibration by hand, with the math of [Trimline](https://github.com/ChanceCuddeback/Trimline)) and `demo/robot`
+for laser scanners.
 
 ### Recording
 
@@ -260,6 +260,7 @@ Anything with `Sink<T>`.
 | `&State<T>` | `Sample<T>` | Something that holds until it changes. `LINK.show` repeats it for computers that connect late. |
 | `&Halt<F>` | `F` or `Sample<F>` | Trips it. All guarded riders become safe. |
 | `BLACK_BOX.tx(channel)` (`BlackBoxTx`) | `T` | Writes it into the black box. |
+| `METER.on(output)` (`Metered`) | `Sample<T>` | Notes how long it took from the timestamp until `output` had the sample, and counts those over a limit. `METER.timing()` has the longest delay and the longest gap so far. |
 | `Collect(&mut list)` | `T` | Adds it to a list. For tests. |
 | `logic.put_into(output)` (`PutInto`) | what the logic takes | Puts logic in front of an output, without a wave in between. For a decision that must not get lost, such as `ride_fn(decide).put_into(&HALT)`. |
 | `(a, b)` | what both take | Delivers to `a` and then to `b`. Nest them for more: `(a, (b, c))`. |
@@ -272,9 +273,13 @@ A slow output only holds up its own rider.
 |---|---|
 | a wave was full | `WAVE.lost()` |
 | a link was too slow | the viewer and `Receiver` report it for each channel |
+| a program that listens was too slow for `Port::listen`, or a connection broke | a `Counter`, with `Port::count_lost` |
 | a reading was late, or useless in another way | a `Counter` that you hand over |
+| a computation had to stop early | a `Counter`, with `Background::count_out_of_time` |
+| nobody had a plan, so the fallback had to do | a `Counter`, with `Follow::count_fallbacks` |
+| a command came too late | `METER.timing().late` |
 
-`Kalman`, `AttitudeFilter`, `Timed`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
+`Timed`, `Background`, `Synced`, `InOrder`, `Point` and `Averaged` have to drop readings that come
 late, and some others that they cannot use. Give them a counter, and any rider can see how many:
 
 ```rust
@@ -342,6 +347,25 @@ fn start(spawner: embassy_executor::Spawner) {
 }
 ```
 
+## Slow computations
+
+Logic computes its answer at once, and nothing else on the same executor happens meanwhile. For a solver that
+takes 100 ms, that is too long. `background::Background` is a rider for that:
+
+```rust,ignore
+launch!(spawner, plan = Background::new(
+    STATE.rx(),                // a `Latest`, so it always starts with the newest one
+    mpc,                       // anything from skeg that is `Anytime`
+    |mpc, _| Some(mpc.plan()), // what the others get
+    PLAN.tx(),
+).stop_after(Duration::from_millis(80)));
+```
+
+It works in small portions and lets others have a turn in between. When time is up, it takes the best answer so
+far. A `Follow` in a fast rider turns the newest plan into commands. If a deadline is hard, run that rider
+in an interrupt or on an interrupt executor. `surf::background` explains the choices and what can still
+go wrong.
+
 ## Tests
 
 Swap the input and the output, and keep the logic. No hardware and no waiting:
@@ -369,6 +393,23 @@ assert_eq!(events, [Crossing::Falling, Crossing::Rising, Crossing::Falling]);
 
 Logic is an ordinary function, so `logic.ride(sample)` works too.
 
+If the output changes what the input measures, a recording is not enough. With the `sim` feature, riders
+run in a simulated world whose clock belongs to the simulation:
+
+```rust,ignore
+let sim = Sim::new(tank, Duration::from_millis(1));           // anything that is a `World`
+let (gauge, pump) = (Gauge(sim.clone()), Pump(sim.clone())); // a `Sensor` and a `Sink`
+sim.run(async move |spawner| {
+    launch!(spawner, fill[gauge: Gauge, pump: Pump] = Rider::new(
+        Sampler::every(Duration::from_millis(100), gauge), logic(), pump));
+    Timer::after_secs(60).await;                              // takes a moment
+});
+```
+
+The sensor and the sink look like those for hardware: `self.0.with(|tank| tank.water)` reads the world, and
+`self.0.with(|tank| tank.inflow = flow)` changes it. `Timer::after(delay).await` in front of that
+stands for the time that a chip computes. `surf::sim` has the whole example.
+
 ## Rules
 
 - **Logic does not touch hardware or clocks.** Then a recording gives the same result every time.
@@ -376,6 +417,6 @@ Logic is an ordinary function, so `logic.ride(sample)` works too.
   black box refuses them, because it cannot save what they remember.
 - **Errors are values.** Let a sensor yield a `Result` and decide in the next rider.
 - **One rider or two?** Use `then` if both parts always run at the same rate. Use a wave if somebody
-  else needs the result as well, or if one part is slow.
+  else needs the result as well, or if one part is slow. If it computes for long, make it a `Background`.
 - **Only guard the rider that holds the actuator.** Waves do not have `SafeState`, because making a
   wave safe would leave the motor running.

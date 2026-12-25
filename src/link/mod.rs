@@ -36,6 +36,8 @@
 //! # }
 //! ```
 //!
+//! In a program on a computer, `surf::port` has the connections. That needs the `std` feature.
+//!
 //! Then open it with the viewer in `view/`. Every channel describes its own name and type, so
 //! the viewer needs to know nothing about your firmware.
 //!

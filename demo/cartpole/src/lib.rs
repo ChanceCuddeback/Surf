@@ -12,7 +12,10 @@
 //! driver, and use them in its place.
 //!
 //! - `cargo run --bin cartpole` in the `demo` folder shows it.
+//! - `cargo run -p simulated` does the same in simulated time, and its tests run all riders of this package.
 //! - `boards/emulated` runs it on an emulated Cortex-M4F.
+//!
+//! It starts close to upright. [`Pilot`] can also swing the pendulum up from below, but it is not a rider yet.
 //!
 //! # How to adapt it
 //!
@@ -24,25 +27,30 @@
 #![no_std]
 
 mod rig;
+mod swing;
 
 pub use rig::{Encoders, Motor, Rig, count};
+pub use swing::{
+    PLAN_PASSES, PLAN_STEP, PLAN_STEPS, Pilot, PilotState, Planner, RAIL, SwingUp, WATCH_PASSES,
+    WINDOW, Watched, Watcher, planner, watcher,
+};
 
 use embassy_executor::Spawner;
 use embassy_time::Duration;
+use skeg::{
+    feedback::{Lqg, StateFeedback, Steering},
+    kalman::{Actuated, Estimate, Kalman, LinearMotion, LinearSensor},
+    optimize::Number,
+    real::Real,
+};
 use surf::{
     Pass, Ride, RideExt, Rider, Sample,
     control::Timed,
     halt::Halt,
-    kalman::{Actuated, Estimate, LinearMotion, LinearSensor},
     launch,
     nalgebra::{Matrix2, Matrix2x4, Matrix4, RowVector4, Vector1, Vector2, Vector4},
     ops::map,
     ride_fn,
-    skeg::{
-        feedback::{Lqg, StateFeedback, Steering},
-        kalman::Kalman,
-        real::Real,
-    },
     time::Sampler,
     wave::{Latest, Overflow, Queue},
 };
@@ -94,20 +102,22 @@ pub type Reading = Vector2<f32>;
 
 impl Cart {
     /// How fast the state changes under a force in N. It is exact also for a pendulum that hangs down.
+    ///
+    /// `T` is `f32`, `f64`, or a number with slopes for a plan.
     #[must_use]
-    pub fn rates<T: Real>(&self, state: &State<T>, force: T) -> State<T> {
+    pub fn rates<S: Real, T: Number<S>>(&self, state: &State<T>, force: T) -> State<T> {
         let [cart, pendulum, length, friction, gravity] =
             [self.cart, self.pendulum, self.length, self.friction, 9.81]
-                .map(surf::nalgebra::convert::<f64, T>);
+                .map(surf::nalgebra::convert::<f64, S>);
         let [_, speed, angle, turning] = (*state).into();
-        let (sin, cos) = (angle.sin(), angle.cos());
-        let pull = pendulum * (length * turning * turning - gravity * cos) * sin;
-        let speeding = (force - friction * speed + pull) / (cart + pendulum * sin * sin);
+        let (sin, cos) = angle.sin_cos();
+        let pull = (turning * turning * length - cos * gravity) * sin * pendulum;
+        let speeding = (force - speed * friction + pull) / (sin * sin * pendulum + cart);
         State::new(
             speed,
             speeding,
             turning,
-            (gravity * sin - speeding * cos) / length,
+            (sin * gravity - speeding * cos) / length,
         )
     }
 

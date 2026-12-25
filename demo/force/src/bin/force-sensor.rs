@@ -3,18 +3,23 @@
 //! It reads a load cell, turns the raw counts into newtons and streams them. The load cell is
 //! simulated. On a chip, only `LoadCell` and `Port` would change.
 
+use std::net::TcpListener;
+
 use embassy_executor::Spawner;
 use embassy_time::Duration;
 use force::FORCE;
-use port::Port;
 use surf::{
     Rider, launch,
     link::Link,
     ops::map,
+    port::Port,
     stress::Rng,
     time::{Sampler, Sensor},
     watch::Checks,
 };
+
+/// Where the subscriber finds it.
+const ADDRESS: &str = "127.0.0.1:9871";
 
 static LINK: Link<8_192> = Link::new(1);
 
@@ -65,5 +70,13 @@ async fn main(spawner: Spawner) {
     .watched("force", LINK.tx(FORCE.warnings), CHECKS));
 
     println!("Listen to it with `cargo run --bin force-subscriber`.");
-    LINK.run(&mut Port::open("127.0.0.1:9871").0).await;
+    match TcpListener::bind(ADDRESS).and_then(Port::listen) {
+        Ok(port) => {
+            println!("streaming to {ADDRESS}");
+            LINK.run(port.split().0).await;
+        }
+        Err(error) => {
+            eprintln!("not streaming, because {ADDRESS} is not available: {error}");
+        }
+    }
 }

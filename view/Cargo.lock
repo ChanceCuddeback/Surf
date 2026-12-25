@@ -755,7 +755,9 @@ dependencies = [
  "postcard",
  "postcard-schema",
  "serde",
+ "serialport",
  "skeg",
+ "socket2",
  "thiserror",
 ]
 
@@ -771,9 +773,10 @@ dependencies = [
  "embedded-io-async",
  "postcard-schema",
  "rerun",
+ "robot",
  "serde",
  "serde_json",
- "serialport",
+ "skeg",
 ]
 
 [[package]]
@@ -3859,6 +3862,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "robot"
+version = "0.0.0"
+dependencies = [
+ "crabsurf",
+ "embassy-time",
+ "num-traits",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4157,9 +4169,8 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 [[package]]
 name = "skeg"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1c7003d21ec35efec9c52a394d63b361ac73bbf9#1c7003d21ec35efec9c52a394d63b361ac73bbf9"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706#1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706"
 dependencies = [
- "crc",
  "heapless",
  "nalgebra",
  "num-traits",

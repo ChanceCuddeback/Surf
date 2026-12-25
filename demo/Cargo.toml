@@ -1,8 +1,9 @@
 # Standalone, because it needs a real clock and the library's tests use a mock one.
 [workspace]
-members = ["messages", "port", "computer", "force", "horizon", "cartpole"]
-# So that `cargo run --bin plotter` works from here.
-default-members = [".", "messages", "port", "computer", "force", "horizon", "cartpole"]
+members = ["messages", "computer", "force", "motion", "horizon", "robot", "cartpole", "simulated"]
+# So that `cargo run --bin plotter` works from here. `simulated` is missing, because it has a simulated clock and
+# the others have a real one. A program can only have one of them, so it has to be built with `-p simulated`.
+default-members = [".", "messages", "computer", "force", "motion", "horizon", "robot", "cartpole"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -17,11 +18,17 @@ embedded-graphics = "0.8"
 embedded-io-async = { version = "0.7", features = ["std"] }
 fan-messages = { path = "messages" }
 horizon = { path = "horizon" }
+motion = { path = "motion" }
 png = "0.18"
-port = { path = "port" }
 postcard-schema = { version = "0.2.6", features = ["derive"] }
 ratatui = "0.30"
+robot = { path = "robot" }
 serde = { version = "1", default-features = false, features = ["derive"] }
+# The same version as the library.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706" }
+
+# The motion sensor's math. It has to use the same version of Skeg.
+trimline = { git = "https://github.com/ChanceCuddeback/Trimline", rev = "c544015c8ef41cf9b902afacbae5f0dc78fd9b7e", features = ["postcard-schema", "serde"] }
 
 # The same as for the library.
 [workspace.lints.rust]
@@ -85,8 +92,22 @@ embassy-time.workspace = true
 embedded-graphics.workspace = true
 fan-messages.workspace = true
 horizon.workspace = true
+motion.workspace = true
 png.workspace = true
-port.workspace = true
+robot.workspace = true
 
 [lints]
 workspace = true
+
+# Their tests plan or simulate thousands of times.
+[profile.dev.package.cartpole]
+opt-level = 2
+
+[profile.dev.package.motion]
+opt-level = 2
+
+[profile.dev.package.robot]
+opt-level = 2
+
+[profile.dev.package.simulated]
+opt-level = 2
