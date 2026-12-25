@@ -25,10 +25,10 @@ ratatui = "0.30"
 robot = { path = "robot" }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # The same version as the library.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706" }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", tag = "v0.1.0" }
 
 # The motion sensor's math. It has to use the same version of Skeg.
-trimline = { git = "https://github.com/ChanceCuddeback/Trimline", rev = "c544015c8ef41cf9b902afacbae5f0dc78fd9b7e", features = ["postcard-schema", "serde"] }
+trimline = { git = "https://github.com/ChanceCuddeback/Trimline", rev = "ca135feb6123e7a855337368a3de179a7235ffd0", features = ["postcard-schema", "serde"] }
 
 # The same as for the library.
 [workspace.lints.rust]

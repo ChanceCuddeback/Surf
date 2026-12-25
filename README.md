@@ -169,8 +169,8 @@ launch!(spawner, control = Rider::new(
 ```
 
 The division of labor: skeg does the math and has no clock. crabsurf has the timestamps, moves the
-data, records it, and switches things off. See `surf::control`. Add `skeg` to your `Cargo.toml` in the version that Surf
-uses, see [its own](Cargo.toml).
+data, records it, and switches things off. See `surf::control`. Add `skeg` to your `Cargo.toml` with the same tag
+that Surf uses, see [Using it](#using-it).
 
 ### When a computation takes long
 
@@ -496,7 +496,9 @@ The package is `crabsurf`, and you import it as `surf`:
 
 ```toml
 [dependencies]
-crabsurf = { git = "https://github.com/ChanceCuddeback/Surf" }
+crabsurf = { git = "https://github.com/ChanceCuddeback/Surf", tag = "v0.1.0" }
+# Only for controllers and filters. It has to be this tag, or Surf does not recognize them.
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", tag = "v0.1.0" }
 ```
 
 ## Developing
