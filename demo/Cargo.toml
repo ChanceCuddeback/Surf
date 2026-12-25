@@ -28,7 +28,7 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "1e93f24b81ca4fb2bb8b71a8aaa17e388c9a8706" }
 
 # The motion sensor's math. It has to use the same version of Skeg.
-trimline = { git = "https://github.com/ChanceCuddeback/Trimline", rev = "5c57c06080cbd8961dd8394f91f60718f27deeeb", features = ["postcard-schema", "serde"] }
+trimline = { git = "https://github.com/ChanceCuddeback/Trimline", rev = "c544015c8ef41cf9b902afacbae5f0dc78fd9b7e", features = ["postcard-schema", "serde"] }
 
 # The same as for the library.
 [workspace.lints.rust]

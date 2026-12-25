@@ -2052,7 +2052,7 @@ dependencies = [
 [[package]]
 name = "trimline"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Trimline?rev=5c57c06080cbd8961dd8394f91f60718f27deeeb#5c57c06080cbd8961dd8394f91f60718f27deeeb"
+source = "git+https://github.com/ChanceCuddeback/Trimline?rev=c544015c8ef41cf9b902afacbae5f0dc78fd9b7e#c544015c8ef41cf9b902afacbae5f0dc78fd9b7e"
 dependencies = [
  "crc",
  "heapless",
