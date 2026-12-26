@@ -20,7 +20,7 @@ crabsurf = { path = "../.." }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 motion = { path = "../../demo/motion" }
 # The same version as the library.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "260537724bc3299ebd10c0c558177bdb265a42c8" }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "93a5dfa4fd67802e90788256c6fd232055c99aee" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
