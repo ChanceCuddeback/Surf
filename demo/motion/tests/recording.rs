@@ -133,6 +133,7 @@ fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
         drift: 0.0,
         accel: 0.0,
         arm: 0.0,
+        rest: 0.0,
     };
     let mut filter =
         Timed::new(AttitudeFilter::new(noise).with_bias(Vector3::new(1.0, 2.0, 3.0), 0.5));
@@ -140,15 +141,21 @@ fn the_memory_of_motion_sensor_logic_has_a_fixed_layout() {
     let mut expected = vec![1]; // it knows something
     floats(&mut expected, &[0.0, 0.0, 0.0, 1.0]); // the orientation: x, y, z, w
     floats(&mut expected, &[1.0, 2.0, 3.0]); // the bias
-    for i in 0..36 {
-        // The covariance. Only the bias is uncertain.
-        let bias = [21, 28, 35].contains(&i);
-        floats(&mut expected, &[if bias { 0.25 } else { 0.0 }]);
+    for size in [0.25, 0.5] {
+        // The covariance, and its square root. Only the bias is uncertain.
+        for i in 0..36 {
+            let bias = [21, 28, 35].contains(&i);
+            floats(&mut expected, &[if bias { size } else { 0.0 }]);
+        }
     }
     floats(&mut expected, &numbers[..3]); // the gyroscope
     floats(&mut expected, &[0.0; 3]); // how it changes
+    floats(&mut expected, &[0.0; 9]); // what was read since the last correction
     expected.extend([0, 1]); // at rest for 0 µs, with 1 reading
     floats(&mut expected, &numbers);
+    expected.extend([0, 1]); // the first sensor was accepted
+    floats(&mut expected, &[0.0; 2]); // without any surprise
+    expected.push(0); // because there was nothing to compare
     expected.extend([1, 0xAC, 0x02]); // the last reading was at 300 µs, in groups of 7 bits
     expected.push(0); // late readings
     assert_eq!(postcard::to_allocvec(&filter.state()).unwrap(), expected);
