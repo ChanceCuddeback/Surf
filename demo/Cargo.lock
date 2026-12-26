@@ -1946,7 +1946,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 [[package]]
 name = "skeg"
 version = "0.1.1"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=8c535e1b6752038e348a633656eb6875377916c4#8c535e1b6752038e348a633656eb6875377916c4"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=4fd4e876c17fd10fbe976fd2ae9b0a8766975402#4fd4e876c17fd10fbe976fd2ae9b0a8766975402"
 dependencies = [
  "heapless",
  "nalgebra",
@@ -2272,7 +2272,7 @@ dependencies = [
 [[package]]
 name = "trimline"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Trimline?rev=72b687e26ee2d352aa3390a1c30f8ba8871aa427#72b687e26ee2d352aa3390a1c30f8ba8871aa427"
+source = "git+https://github.com/ChanceCuddeback/Trimline?rev=377cc8a31060b9fc520495011b6ce662d6316211#377cc8a31060b9fc520495011b6ce662d6316211"
 dependencies = [
  "crc",
  "heapless",
