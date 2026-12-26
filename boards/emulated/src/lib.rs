@@ -20,9 +20,9 @@ use surf::{
 };
 
 /// What [`attitude`] returns.
-pub const ATTITUDE: u32 = 0x3872_ccc0;
+pub const ATTITUDE: u32 = 0x5932_1033;
 /// What [`kalman`] returns.
-pub const KALMAN: u32 = 0x77fb_cf5a;
+pub const KALMAN: u32 = 0xbdb4_53d5;
 /// What [`checks`] returns.
 pub const CHECKS: u32 = 0x697c_3aef;
 
