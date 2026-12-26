@@ -28,7 +28,7 @@ postcard-schema = { version = "0.2.6", features = ["derive"] }
 robot = { path = "../demo/robot" }
 serde = { version = "1", features = ["derive"] }
 # The same version as the library.
-skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "4fd4e876c17fd10fbe976fd2ae9b0a8766975402" }
+skeg = { git = "https://github.com/ChanceCuddeback/Skeg", rev = "260537724bc3299ebd10c0c558177bdb265a42c8" }
 
 # The same as for the library.
 [lints.rust]
