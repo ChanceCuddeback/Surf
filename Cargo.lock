@@ -888,7 +888,7 @@ dependencies = [
 [[package]]
 name = "skeg"
 version = "0.1.1"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=d7410e420382f63d0445871c22eb5c303967957f#d7410e420382f63d0445871c22eb5c303967957f"
+source = "git+https://github.com/ChanceCuddeback/Skeg?rev=46876176195d7dfd2b9949fb8b713bec92b7a7f9#46876176195d7dfd2b9949fb8b713bec92b7a7f9"
 dependencies = [
  "defmt",
  "heapless",
