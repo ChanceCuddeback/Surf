@@ -1814,8 +1814,8 @@ dependencies = [
 
 [[package]]
 name = "skeg"
-version = "0.1.1"
-source = "git+https://github.com/ChanceCuddeback/Skeg?rev=d7410e420382f63d0445871c22eb5c303967957f#d7410e420382f63d0445871c22eb5c303967957f"
+version = "0.2.0"
+source = "git+https://github.com/ChanceCuddeback/Skeg?tag=v0.2.0#aee1d2c10eeb5d1bb9314f96db1582c608ccfe18"
 dependencies = [
  "heapless",
  "nalgebra",
@@ -2052,7 +2052,7 @@ dependencies = [
 [[package]]
 name = "trimline"
 version = "0.1.0"
-source = "git+https://github.com/ChanceCuddeback/Trimline?rev=c640224cfd8551ae9770d3cd6f1f3eac3f8bd549#c640224cfd8551ae9770d3cd6f1f3eac3f8bd549"
+source = "git+https://github.com/ChanceCuddeback/Trimline?rev=08a43bf13991a8b549a1f0383be022a59a9e91c7#08a43bf13991a8b549a1f0383be022a59a9e91c7"
 dependencies = [
  "crc",
  "heapless",

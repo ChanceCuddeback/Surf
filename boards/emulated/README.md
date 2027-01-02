@@ -50,13 +50,13 @@ Counted in December 2026 with Rust 1.101, optimized for speed. CI prints the pre
 | One reading | Instructions | Bytes kept |
 |---|---|---|
 | `AttitudeFilter` of Trimline, all 6 axes | 8 200, and 22 000 ten times per second | 512 |
-| `Kalman` of skeg with 2 states | 1 214 | 136 |
+| `Kalman` of skeg with 2 states | 1 281 | 136 |
 | `RollingMean` with 16 readings | 314 | |
 | `Checks` with a window of 64 | 742 | 488 |
 | through a wave | 152 | 168 for 4 readings |
-| swinging up: finding the state, and a plan of 30 steps | 1 009 000, and 1 725 000 at most | 7 268 |
-| of that to find the state, with `Mhe` | 149 000 | 2 492 |
-| if a `Ukf` did that | 10 600 | 236 |
+| swinging up: finding the state, and a plan of 30 steps | 946 000, and 1 588 000 at most | 7 268 |
+| of that to find the state, with `Mhe` | 142 000 | 2 492 |
+| if a `Ukf` did that | 10 400 | 236 |
 
 So 200 readings per second in the `AttitudeFilter` are about 1.5 million instructions per second. That
 is roughly 2 to 5 % of a chip with 64 MHz.
